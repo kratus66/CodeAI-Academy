@@ -1,0 +1,1324 @@
+{
+  "code": "AWS-U3.6.3",
+  "lessons": [
+    {
+      "slug": "aws-u3-6-3-codepipeline-codebuild-buildspec-y-codedeploy-appspec-y-hooks",
+      "title": "CodePipeline, CodeBuild (buildspec) y CodeDeploy (appspec y hooks)",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-codebuild-buildspec",
+          "order": 0,
+          "note": "Referencia del archivo buildspec de CodeBuild."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-conceptos",
+          "order": 1,
+          "note": "Conceptos de CodePipeline: etapas, acciones y ejecuciones."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-appspec",
+          "order": 2,
+          "note": "Referencia del archivo AppSpec de CodeDeploy."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-hooks",
+          "order": 3,
+          "note": "Sección hooks del AppSpec: eventos del ciclo de vida del despliegue."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 4,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "La entrega continua en AWS reparte el trabajo en tres servicios: CodeBuild compila y prueba el código según un archivo buildspec; CodeDeploy lo despliega según un archivo AppSpec y sus hooks; y CodePipeline orquesta ambos, junto con el origen y las aprobaciones, como una secuencia de etapas. En el examen DVA-C03, dominio 3, en la tarea de desplegar código con servicios de CI/CD, el enunciado describe un paso del proceso o un fallo y tú eliges el servicio, el archivo o el hook. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "buildspec: YAML con version, env, phases (install, pre_build, build, post_build), artifacts y cache; buildspec.yml en la raíz por defecto; uno por proyecto.",
+            "CodePipeline: etapas con acciones source, build, test, deploy, approval e invoke; una etapa procesa una ejecución a la vez.",
+            "Transición: paso a la siguiente etapa; se puede deshabilitar y solo continúa la ejecución más reciente.",
+            "AppSpec: YAML o JSON; en EC2 se llama appspec.yml y está en la raíz de la revisión.",
+            "Hooks de EC2: ApplicationStop, BeforeInstall, AfterInstall, ApplicationStart, ValidateService; DownloadBundle e Install, reservados.",
+            "Hooks de Lambda: BeforeAllowTraffic y AfterAllowTraffic; en ECS se añaden AfterAllowTestTraffic y los de instalación.",
+            "Reversión: un hook de validación que falle puede provocar la reversión del despliegue."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "CodeBuild y el buildspec",
+          "text": "Un buildspec es una colección de comandos y ajustes de compilación en YAML que CodeBuild usa para ejecutar una compilación. Se incluye en el código fuente o se define al crear el proyecto; por defecto se llama buildspec.yml y está en la raíz, aunque se puede usar otro nombre o ubicación, incluso un bucket de S3 de la misma Región, y solo se puede especificar uno por proyecto. Su sintaxis empieza por version (0.2) y puede declarar env (variables, valores de Parameter Store y de Secrets Manager), phases (install, pre_build, build y post_build, cada una con commands y finally y una acción ante fallos), reports, artifacts (qué archivos entrega) y cache. Los valores secretos se leen de Parameter Store o Secrets Manager en lugar de escribirlos en el archivo."
+        },
+        {
+          "type": "paragraph",
+          "title": "CodePipeline",
+          "text": "Una canalización de CodePipeline es un flujo de trabajo que describe cómo los cambios pasan por un proceso de entrega, formado por etapas, cada una con acciones en serie o en paralelo que operan sobre los artefactos (como el código fuente). Los tipos de acción son source, build, test, deploy, approval e invoke. Una ejecución es un conjunto de cambios publicado por la canalización, con su propio identificador; la canalización puede procesar varias ejecuciones a la vez, pero una etapa procesa solo una, porque se bloquea mientras la procesa. Una transición es el paso de una ejecución a la etapa siguiente: se puede deshabilitar la entrada a una etapa y, al habilitarla, continúa solo la ejecución más reciente."
+        },
+        {
+          "type": "paragraph",
+          "title": "CodeDeploy: AppSpec y hooks",
+          "text": "El AppSpec es un archivo YAML o JSON que CodeDeploy usa para gestionar un despliegue. En EC2 y local debe ser YAML, llamarse appspec.yml y estar en la raíz de la revisión (un archivo comprimido con el AppSpec y el contenido, que se sube a S3 o a un repositorio Git); indica qué instalar y qué hooks ejecutar. En Lambda indica la versión que desplegar y las funciones de validación, y en ECS la definición de tarea y el balanceador de carga. La sección hooks asocia eventos del ciclo de vida con scripts (EC2) o con funciones de Lambda de validación (Lambda y ECS), y cada hook se ejecuta una vez. En EC2 los eventos programables son ApplicationStop (antes de descargar la revisión), BeforeInstall, AfterInstall, ApplicationStart y ValidateService (el último, para verificar el despliegue); DownloadBundle e Install están reservados al agente. En Lambda hay BeforeAllowTraffic y AfterAllowTraffic, y en ECS también AfterAllowTestTraffic; los resultados de varios hooks pueden provocar una reversión."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una canalización para una API sin servidor",
+          "text": "Un equipo entrega una API de Lambda. Paso 1: una canalización con etapas Origen (source), Compilar (build con CodeBuild), Aprobar (approval) y Desplegar (deploy con CodeDeploy). Paso 2: el buildspec instala dependencias en install, ejecuta pruebas en build y entrega los artefactos; las claves salen de Secrets Manager. Paso 3: el AppSpec de Lambda indica la versión nueva y un hook BeforeAllowTraffic que valida antes de enviar tráfico. Paso 4: si el hook falla, el despliegue se revierte. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una canalización como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const canalizacion = {\n  etapas: [\"Origen\", \"Compilar\", \"Aprobar\", \"Desplegar\"],\n  compilar: { archivo: \"buildspec.yml\", fases: [\"install\", \"build\"] },\n  desplegar: { plataforma: \"lambda\", hooks: [\"BeforeAllowTraffic\"] },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Una canalización de entrega",
+          "code": "flowchart TB\n  S[\"Origen: source\"] --> B[\"Compilar: build con buildspec\"]\n  B --> T[\"Pruebas: test\"]\n  T --> A[\"Aprobación: approval\"]\n  A --> D[\"Desplegar: deploy con AppSpec y hooks\"]\n  D -->|\"Un hook de validación falla\"| R[\"Reversión\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: confundir los archivos buildspec y appspec",
+          "text": "El enunciado describe compilar o desplegar y ofrece el archivo de la otra herramienta. Comprueba primero el paso: compilar y probar es buildspec de CodeBuild; desplegar y validar es AppSpec de CodeDeploy."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: varios buildspec en un proyecto",
+          "text": "Causa: intentar usar a la vez más de un archivo. Consecuencia: solo se admite un buildspec por proyecto. Solución: usa un único buildspec y, si hace falta, otro por proyecto o con una sustitución."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: scripts en eventos reservados",
+          "text": "Causa: poner un script en DownloadBundle o Install. Consecuencia: están reservados al agente y no ejecutan scripts. Solución: usa BeforeInstall, AfterInstall u otros eventos programables."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: hooks de EC2 en un despliegue de Lambda",
+          "text": "Causa: copiar ApplicationStop y ApplicationStart a un AppSpec de Lambda. Consecuencia: Lambda solo tiene BeforeAllowTraffic y AfterAllowTraffic. Solución: usa los hooks propios de la plataforma de despliegue."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Distinguir el papel de CodeBuild, CodePipeline y CodeDeploy y elegir el archivo, la acción o el hook correcto en cada paso de la entrega. Esta unidad prepara el examen DVA-C03, dominio 3. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el servicio y el dato que lo determina. Explica con tus palabras el diagrama «Una canalización de entrega». Después responde: ¿qué ocurre cuando una etapa de una canalización falla?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «Los hooks que no se pueden programar»: la función devuelve eventos reservados y una sola lista. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La canalización que sigue tras un fallo». Decide qué etapas se ejecutan al fallar una. Criterio de paso: las pruebas pasan y justificas el comportamiento con la página de conceptos de CodePipeline."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de CI/CD. Audítala en «Auditar una guía de CI/CD generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué nombre y lugar tiene el buildspec, qué fases tiene, qué tipos de acción existen, qué hooks tiene Lambda y cuáles tiene EC2. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un despliegue en ECS debe probar la versión nueva con tráfico de prueba antes de enviar el tráfico real. Decide qué hook usas. Pregunta de cierre: un compañero guarda una contraseña en claro en el buildspec; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una colección de comandos y ajustes de compilación en YAML que CodeBuild usa para ejecutar una compilación. Por defecto se llama buildspec.yml y está en la raíz del código fuente; se puede cambiar el nombre y el lugar (otra ruta o un bucket de S3 de la misma Región). Solo se puede especificar un buildspec por proyecto."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-3-tarjeta-01",
+      "title": "Tarjeta: archivo buildspec",
+      "statement": "¿Qué es un buildspec y dónde se guarda?",
+      "concepts": [
+        "buildspec.yml",
+        "YAML"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Empieza por version (0.2) y puede incluir env (variables, parameter-store, secrets-manager), phases (install, pre_build, build y post_build, cada una con commands y finally), reports, artifacts (files y base-directory) y cache. Las variables secretas se leen de Parameter Store o Secrets Manager en lugar de escribirlas en el archivo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-3-tarjeta-02",
+      "title": "Tarjeta: estructura del buildspec",
+      "statement": "¿Qué estructura tiene un buildspec?",
+      "concepts": [
+        "phases",
+        "artifacts"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una canalización es un flujo de trabajo que describe cómo los cambios pasan por un proceso de entrega; se compone de etapas, y cada etapa, de acciones en serie o en paralelo sobre los artefactos. Los tipos de acción son source, build, test, deploy, approval e invoke. Una etapa procesa una sola ejecución a la vez."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-3-tarjeta-03",
+      "title": "Tarjeta: CodePipeline",
+      "statement": "¿Cómo se organiza una canalización de CodePipeline?",
+      "concepts": [
+        "etapa",
+        "acción"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una ejecución es un conjunto de cambios publicados por la canalización, con su propio identificador. Una transición es el paso de una ejecución a la siguiente etapa; se puede deshabilitar la entrada a una etapa y, mientras tanto, solo la ejecución más reciente continúa cuando se habilite."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-3-tarjeta-04",
+      "title": "Tarjeta: transiciones y ejecuciones",
+      "statement": "¿Qué son las transiciones y las ejecuciones?",
+      "concepts": [
+        "ejecución",
+        "transición"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un archivo YAML o JSON que usa CodeDeploy para gestionar un despliegue. En EC2 y local debe ser YAML, llamarse appspec.yml y estar en la raíz de la revisión (que se empaqueta en un archivo y se sube a S3 o Git). En Lambda indica la versión que desplegar y las funciones de validación; en ECS, la definición de tarea y el balanceador."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-3-tarjeta-05",
+      "title": "Tarjeta: AppSpec",
+      "statement": "¿Qué es el archivo AppSpec de CodeDeploy?",
+      "concepts": [
+        "appspec.yml",
+        "revisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En EC2: ApplicationStop, BeforeInstall, AfterInstall, ApplicationStart y ValidateService, con scripts (DownloadBundle e Install están reservados al agente). En Lambda: BeforeAllowTraffic y AfterAllowTraffic, funciones de validación. En ECS: BeforeInstall, AfterInstall, AfterAllowTestTraffic, BeforeAllowTraffic y AfterAllowTraffic. Cada hook se ejecuta una vez."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-3-tarjeta-06",
+      "title": "Tarjeta: hooks del despliegue",
+      "statement": "¿Qué hooks tiene un despliegue?",
+      "concepts": [
+        "ApplicationStop",
+        "BeforeAllowTraffic"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function hooksProgramables(plataforma: \"ec2\" | \"lambda\" | \"ecs\"): string[] {\n  return [\"ApplicationStop\", \"DownloadBundle\", \"BeforeInstall\", \"Install\", \"AfterInstall\", \"ApplicationStart\", \"ValidateService\"];\n}\n",
+      "solution": {
+        "code": "export function hooksProgramables(plataforma: \"ec2\" | \"lambda\" | \"ecs\"): string[] {\n  if (plataforma === \"lambda\") return [\"BeforeAllowTraffic\", \"AfterAllowTraffic\"];\n  if (plataforma === \"ecs\") return [\"BeforeInstall\", \"AfterInstall\", \"AfterAllowTestTraffic\", \"BeforeAllowTraffic\", \"AfterAllowTraffic\"];\n  return [\"ApplicationStop\", \"BeforeInstall\", \"AfterInstall\", \"ApplicationStart\", \"ValidateService\"];\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Los hooks cambian según la plataforma, y algunos eventos no se pueden programar. ¿Cuáles son los reservados?"
+        },
+        {
+          "level": 2,
+          "text": "DownloadBundle e Install los usa el agente de CodeDeploy en EC2; Lambda y ECS tienen sus propios eventos."
+        },
+        {
+          "level": 3,
+          "text": "Devuelve una lista distinta para cada plataforma y quita DownloadBundle e Install de la de ec2."
+        }
+      ],
+      "tests": [
+        {
+          "name": "en EC2 no incluye los eventos reservados al agente",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ec2 = hooksProgramables(\"ec2\");\nassert.ok(!ec2.includes(\"DownloadBundle\") && !ec2.includes(\"Install\"));\nassert.deepStrictEqual(ec2, [\"ApplicationStop\", \"BeforeInstall\", \"AfterInstall\", \"ApplicationStart\", \"ValidateService\"]);"
+          }
+        },
+        {
+          "name": "en Lambda solo hay dos hooks",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(hooksProgramables(\"lambda\"), [\"BeforeAllowTraffic\", \"AfterAllowTraffic\"]);"
+          }
+        },
+        {
+          "name": "en ECS hay cinco hooks en su orden",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(hooksProgramables(\"ecs\"), [\"BeforeInstall\", \"AfterInstall\", \"AfterAllowTestTraffic\", \"BeforeAllowTraffic\", \"AfterAllowTraffic\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-6-3-debug-01",
+      "title": "Los hooks que no se pueden programar",
+      "statement": "La función `hooksProgramables` recibe la plataforma de despliegue de CodeDeploy (`ec2`, `lambda` o `ecs`) y devuelve, en orden, los eventos del ciclo de vida en los que se puede ejecutar un script o una función de validación. En `ec2`: `ApplicationStop`, `BeforeInstall`, `AfterInstall`, `ApplicationStart` y `ValidateService` (`DownloadBundle` e `Install` están reservados para el agente). En `lambda`: `BeforeAllowTraffic` y `AfterAllowTraffic`. En `ecs`: `BeforeInstall`, `AfterInstall`, `AfterAllowTestTraffic`, `BeforeAllowTraffic` y `AfterAllowTraffic`. Hoy incluye también los eventos reservados y usa la misma lista para todas las plataformas. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "hooks de CodeDeploy",
+        "ciclo de vida"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function ejecutarCanalizacion(etapas: string[], ejecutar: (etapa: string) => boolean): { ejecutadas: string[]; estado: \"Exito\" | \"Fallo\"; fallida: string | null } {\n  const ejecutadas: string[] = [];\n  let fallida: string | null = null;\n  for (const etapa of etapas) {\n    ejecutadas.push(etapa);\n    if (!ejecutar(etapa) && fallida === null) {\n      fallida = etapa;\n    }\n  }\n  return { ejecutadas, estado: fallida === null ? \"Exito\" : \"Fallo\", fallida };\n}\n",
+      "solution": {
+        "code": "export function ejecutarCanalizacion(etapas: string[], ejecutar: (etapa: string) => boolean): { ejecutadas: string[]; estado: \"Exito\" | \"Fallo\"; fallida: string | null } {\n  const ejecutadas: string[] = [];\n  for (const etapa of etapas) {\n    ejecutadas.push(etapa);\n    if (!ejecutar(etapa)) {\n      return { ejecutadas, estado: \"Fallo\", fallida: etapa };\n    }\n  }\n  return { ejecutadas, estado: \"Exito\", fallida: null };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "si todas las etapas tienen éxito se ejecutan todas",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(ejecutarCanalizacion([\"Origen\", \"Compilar\", \"Desplegar\"], () => true), { ejecutadas: [\"Origen\", \"Compilar\", \"Desplegar\"], estado: \"Exito\", fallida: null });"
+          }
+        },
+        {
+          "name": "al fallar una etapa no se ejecutan las siguientes",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = ejecutarCanalizacion([\"Origen\", \"Compilar\", \"Desplegar\"], (e) => e !== \"Compilar\");\nassert.deepStrictEqual(r, { ejecutadas: [\"Origen\", \"Compilar\"], estado: \"Fallo\", fallida: \"Compilar\" });"
+          }
+        },
+        {
+          "name": "se llama a ejecutar una vez por etapa y en orden",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const vistas: string[] = [];\nejecutarCanalizacion([\"A\", \"B\", \"C\"], (e) => { vistas.push(e); return e !== \"B\"; });\nassert.deepStrictEqual(vistas, [\"A\", \"B\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-6-3-debug-02",
+      "title": "La canalización que sigue tras un fallo",
+      "statement": "La función `ejecutarCanalizacion` simula una ejecución de CodePipeline. Recibe la lista de nombres de `etapas` y la función `ejecutar(etapa)`, que devuelve `true` si la etapa tiene éxito. Las etapas se procesan en orden y de una en una. Devuelve `{ ejecutadas, estado, fallida }`: `ejecutadas` son las etapas que se llegaron a ejecutar (incluida la fallida), `estado` es `Exito` si todas tuvieron éxito o `Fallo` si alguna falló, y `fallida` es el nombre de la etapa que falló (o `null`). Al fallar una etapa, no se ejecuta ninguna posterior. Hoy sigue ejecutando todas las etapas. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "etapas",
+        "ejecución de una canalización"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de CI/CD (borrador generado por un asistente)\nEscenario: una canalización que compila, prueba y despliega una función de Lambda y una aplicación en EC2.\n1. El buildspec de CodeBuild está en YAML y por defecto se llama buildspec.yml, en la raíz del código fuente.\n2. Un proyecto de CodeBuild puede usar varios archivos buildspec a la vez en una misma compilación.\n3. En CodePipeline, una etapa procesa una sola ejecución a la vez.\n4. Los tipos de acción válidos de CodePipeline son source, build, test, deploy, approval e invoke.\n5. En un despliegue de Lambda con CodeDeploy se usan los hooks BeforeInstall y ApplicationStart.\n6. En un despliegue en EC2, el AppSpec debe llamarse appspec.yml y estar en la raíz de la revisión.\n7. Los eventos DownloadBundle e Install se pueden usar para ejecutar scripts propios."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Nombre y lugar del buildspec",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: por defecto el buildspec está en YAML, se llama buildspec.yml y está en la raíz del código fuente, aunque se puede cambiar."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Varios buildspec a la vez",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: solo se puede especificar un buildspec por proyecto, sea cual sea su nombre."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Una ejecución por etapa",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: una etapa se bloquea mientras procesa una ejecución y no puede procesar dos a la vez."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Tipos de acción",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: los tipos de acción válidos son source, build, test, deploy, approval e invoke."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Hooks de Lambda",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: en un despliegue de Lambda los hooks son BeforeAllowTraffic y AfterAllowTraffic, que ejecutan funciones de validación."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "AppSpec en EC2",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: en EC2 y local el AppSpec debe ser YAML, llamarse appspec.yml y estar en la raíz de la revisión."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Eventos reservados",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: DownloadBundle e Install están reservados al agente de CodeDeploy y no pueden usarse para ejecutar scripts."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-6-3-auditoria-01",
+      "title": "Auditar una guía de CI/CD generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre CodeBuild, CodePipeline y CodeDeploy. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "CodeBuild",
+        "CodePipeline",
+        "CodeDeploy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "AWS CodeDeploy con un appspec",
+            "explanation": "Descartada: despliega revisiones, no compila el código."
+          },
+          {
+            "id": "b",
+            "text": "AWS CodeBuild con un archivo buildspec",
+            "explanation": "Es la correcta: ejecuta los comandos del buildspec y genera artefactos."
+          },
+          {
+            "id": "c",
+            "text": "Amazon CloudFront con una función de borde",
+            "explanation": "Descartada: es una red de entrega de contenido."
+          },
+          {
+            "id": "d",
+            "text": "AWS KMS con una clave propia",
+            "explanation": "Descartada: es un servicio de claves de cifrado."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-01",
+      "title": "Compilar y probar el código",
+      "statement": "Un equipo debe compilar el código, ejecutar pruebas y generar artefactos con comandos definidos en un archivo. ¿Qué servicio es el MÁS adecuado?",
+      "concepts": [
+        "CodeBuild",
+        "buildspec"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "AWS CodePipeline, con etapas y acciones",
+            "explanation": "Es la correcta: orquesta el flujo de entrega con acciones como source, build, approval y deploy."
+          },
+          {
+            "id": "b",
+            "text": "AWS CodeBuild solo",
+            "explanation": "Descartada: ejecuta compilaciones, no orquesta todo el proceso."
+          },
+          {
+            "id": "c",
+            "text": "Amazon SQS con una cola por etapa",
+            "explanation": "Descartada: no es un servicio de entrega continua."
+          },
+          {
+            "id": "d",
+            "text": "AWS AppSync con un resolver",
+            "explanation": "Descartada: es un servicio de API GraphQL."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-02",
+      "title": "Orquestar el proceso de entrega",
+      "statement": "Un equipo quiere modelar el proceso de entrega con origen, compilación, aprobación manual y despliegue. ¿Qué servicio es el MÁS adecuado?",
+      "concepts": [
+        "CodePipeline"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "ApplicationStop",
+            "explanation": "Descartada: es un hook de despliegues en EC2."
+          },
+          {
+            "id": "b",
+            "text": "ValidateService",
+            "explanation": "Descartada: es el último evento de un despliegue en EC2."
+          },
+          {
+            "id": "c",
+            "text": "AfterAllowTraffic",
+            "explanation": "Descartada: se ejecuta después de enviar todo el tráfico a la versión nueva."
+          },
+          {
+            "id": "d",
+            "text": "BeforeAllowTraffic",
+            "explanation": "Es la correcta: se ejecuta antes de desplazar el tráfico a la versión desplegada."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-03",
+      "title": "Validar antes de enviar tráfico a la nueva versión",
+      "statement": "En un despliegue de una función de Lambda con CodeDeploy se quiere ejecutar una validación antes de enviar tráfico a la versión nueva. ¿Qué hook es el MÁS adecuado?",
+      "concepts": [
+        "BeforeAllowTraffic",
+        "Lambda"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Install, con un script propio",
+            "explanation": "Descartada: está reservado al agente y no ejecuta scripts."
+          },
+          {
+            "id": "b",
+            "text": "ValidateService, con un script de parada",
+            "explanation": "Descartada: es el último evento y sirve para verificar el despliegue."
+          },
+          {
+            "id": "c",
+            "text": "ApplicationStop, con un script que detiene la aplicación",
+            "explanation": "Es la correcta: ocurre antes de descargar la nueva revisión."
+          },
+          {
+            "id": "d",
+            "text": "DownloadBundle, con un script de parada",
+            "explanation": "Descartada: está reservado al agente de CodeDeploy."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-04",
+      "title": "Parar la aplicación antes de instalar la revisión",
+      "statement": "En un despliegue en EC2 se quiere parar la aplicación actual de forma ordenada antes de instalar la revisión nueva. ¿Qué evento es el MÁS adecuado?",
+      "concepts": [
+        "ApplicationStop"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "compilar.json dentro de una carpeta config",
+            "explanation": "Descartada: no es el nombre por defecto."
+          },
+          {
+            "id": "b",
+            "text": "buildspec.yml en la raíz del código fuente",
+            "explanation": "Es la correcta: es el nombre y el lugar por defecto."
+          },
+          {
+            "id": "c",
+            "text": "appspec.yml en la raíz del código fuente",
+            "explanation": "Descartada: es el archivo de CodeDeploy."
+          },
+          {
+            "id": "d",
+            "text": "Cualquier nombre dentro de un bucket de otra Región",
+            "explanation": "Descartada: el bucket debe estar en la misma Región."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-05",
+      "title": "Nombre y lugar por defecto del buildspec",
+      "statement": "Un proyecto de CodeBuild incluye el buildspec en el código sin cambiar ningún ajuste. ¿Qué nombre y ubicación debe tener con MAYOR exactitud?",
+      "concepts": [
+        "buildspec.yml"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una acción de tipo approval",
+            "explanation": "Es la correcta: pausa la canalización hasta que alguien apruebe."
+          },
+          {
+            "id": "b",
+            "text": "Una acción de tipo source",
+            "explanation": "Descartada: obtiene el código, no pide aprobación."
+          },
+          {
+            "id": "c",
+            "text": "Una acción de tipo build",
+            "explanation": "Descartada: compila el código, no pide aprobación."
+          },
+          {
+            "id": "d",
+            "text": "Una acción de tipo invoke",
+            "explanation": "Descartada: invoca un recurso, no pide aprobación humana."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-06",
+      "title": "Aprobación manual antes de producción",
+      "statement": "Un equipo necesita una aprobación manual antes de la etapa de producción. ¿Qué tipo de acción de CodePipeline es el MÁS adecuado?",
+      "concepts": [
+        "approval"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Las ejecuciones no tienen identificador propio",
+            "explanation": "No cumple: cada ejecución tiene su propio identificador."
+          },
+          {
+            "id": "b",
+            "text": "Cada etapa solo puede tener una acción",
+            "explanation": "No cumple: puede tener varias acciones."
+          },
+          {
+            "id": "c",
+            "text": "Una etapa procesa una sola ejecución a la vez",
+            "explanation": "Cumple: se bloquea mientras procesa una ejecución."
+          },
+          {
+            "id": "d",
+            "text": "Una canalización se compone de etapas, cada una con acciones en serie o en paralelo",
+            "explanation": "Cumple: las acciones se ejecutan sobre los artefactos."
+          },
+          {
+            "id": "e",
+            "text": "Al habilitar una transición, continúan todas las ejecuciones en espera",
+            "explanation": "No cumple: solo continúa la ejecución más reciente."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-07",
+      "title": "Dos hechos sobre CodePipeline",
+      "statement": "Un equipo revisa los conceptos de CodePipeline. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "CodePipeline"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El AppSpec de Lambda solo puede estar en formato YAML",
+            "explanation": "No cumple: puede ser YAML o JSON."
+          },
+          {
+            "id": "b",
+            "text": "En Lambda y ECS los hooks son funciones de Lambda de validación",
+            "explanation": "Cumple: se indican como una cadena tras el nombre del evento."
+          },
+          {
+            "id": "c",
+            "text": "En EC2 los hooks son funciones de Lambda",
+            "explanation": "No cumple: son scripts del agente de CodeDeploy."
+          },
+          {
+            "id": "d",
+            "text": "Cada hook se ejecuta varias veces por despliegue",
+            "explanation": "No cumple: cada hook se ejecuta una vez por despliegue."
+          },
+          {
+            "id": "e",
+            "text": "En EC2 los hooks asocian eventos con scripts",
+            "explanation": "Cumple: se ejecutan durante los eventos del ciclo de vida."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-3-quiz-08",
+      "title": "Dos hechos sobre los hooks de CodeDeploy",
+      "statement": "Un equipo configura los hooks del AppSpec. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "hooks",
+        "AppSpec"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "buildspec.yml",
+            "definition": "Archivo YAML de comandos de compilación; por defecto en la raíz del código"
+          },
+          {
+            "id": "p2",
+            "term": "phases",
+            "definition": "Fases del buildspec: install, pre_build, build y post_build"
+          },
+          {
+            "id": "p3",
+            "term": "Etapa",
+            "definition": "Unidad lógica de una canalización; procesa una sola ejecución a la vez"
+          },
+          {
+            "id": "p4",
+            "term": "Acción approval",
+            "definition": "Pausa la canalización hasta que una persona apruebe"
+          },
+          {
+            "id": "p5",
+            "term": "Ejecución",
+            "definition": "Conjunto de cambios que publica una canalización, con su propio identificador"
+          },
+          {
+            "id": "p6",
+            "term": "appspec.yml",
+            "definition": "Archivo de CodeDeploy; en EC2 va en la raíz de la revisión"
+          },
+          {
+            "id": "p7",
+            "term": "BeforeAllowTraffic",
+            "definition": "Hook de Lambda que valida antes de enviar tráfico a la versión nueva"
+          },
+          {
+            "id": "p8",
+            "term": "ApplicationStop",
+            "definition": "Hook de EC2 para parar la aplicación antes de instalar la revisión"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, recuerda: buildspec compila, la canalización orquesta y el appspec despliega.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "CodeBuild y su archivo",
+              "CodePipeline y sus piezas",
+              "CodeDeploy y su archivo",
+              "Los hooks"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-6-3-memoria-01",
+      "title": "CI/CD en AWS: concepto y significado",
+      "statement": "Empareja cada concepto de CodeBuild, CodePipeline y CodeDeploy con lo que significa.",
+      "concepts": [
+        "CodeBuild",
+        "CodePipeline",
+        "CodeDeploy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-6-3-reflexion-01",
+      "title": "Reflexión: cómo sería mi canalización de entrega",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una API sin servidor) y escribe un registro breve de decisión sobre cómo sería su canalización de entrega, en 5 a 7 líneas:\n\n1) Decisión: qué etapas y acciones tendría (origen, compilación, pruebas, aprobación, despliegue), qué haría el buildspec y qué hooks usaría el despliegue, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, desplegar a mano o sin pruebas) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (buildspec, permisos, aprobaciones, reversión).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Excelencia operativa) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el servicio y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "CI/CD",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
