@@ -1,0 +1,1307 @@
+{
+  "code": "AWS-U3.2.1",
+  "lessons": [
+    {
+      "slug": "aws-u3-2-1-lambda-invocacion-sincrona-asincrona-y-mapeo-de-origen-de-eventos",
+      "title": "Lambda: invocación síncrona, asíncrona y mapeo de origen de eventos",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-lambda-invocacion-sincrona",
+          "order": 0,
+          "note": "Invocación síncrona: Lambda espera la respuesta de la función."
+        },
+        {
+          "resourceSlug": "aws-lambda-invocacion-asincrona",
+          "order": 1,
+          "note": "Invocación asíncrona: se entrega el evento a una cola y no se espera respuesta."
+        },
+        {
+          "resourceSlug": "aws-lambda-event-source-mapping",
+          "order": 2,
+          "note": "Mapeo de origen de eventos: Lambda sondea flujos y colas e invoca con lotes."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 3,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una función de Lambda se puede invocar de tres maneras que cambian quién espera, qué recibe y qué garantías hay. En la invocación síncrona Lambda ejecuta la función y espera la respuesta. En la asíncrona deja el evento en una cola y responde de inmediato. Con un mapeo de origen de eventos Lambda sondea un flujo o una cola y llama a la función con lotes de registros, al menos una vez. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para Lambda, el enunciado describe quién llama y qué necesita; tú eliges el modelo y cómo manejar errores y duplicados. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los tres modelos frente a frente",
+          "items": [
+            "Síncrona: Lambda ejecuta y espera; devuelve la respuesta; el código de estado es 200 si pudo ejecutarla, aunque la función falle.",
+            "Asíncrona: InvocationType = Event; Lambda encola el evento y responde 202; no se espera el resultado.",
+            "Mapeo de origen de eventos: recurso de Lambda que sondea DynamoDB, Kinesis, SQS, MQ, MSK, Kafka o DocumentDB e invoca con lotes.",
+            "Disparador directo: el servicio de origen empuja el evento (S3, SNS, API Gateway); lo gestiona el servicio de origen.",
+            "Lote: se invoca al cumplirse la ventana (0 a 300 s), el tamaño de lote (BatchSize) o los 6 MB de carga.",
+            "Garantía del mapeo: cada evento se procesa al menos una vez; hay que escribir código idempotente.",
+            "Error en el mapeo: por defecto se reprocesa el lote entero hasta tener éxito o expirar, y se pausa el fragmento."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Invocación síncrona",
+          "text": "Al invocar una función de forma síncrona, Lambda la ejecuta y espera la respuesta; cuando termina, devuelve la respuesta del código con datos adicionales, como la versión ejecutada (útil con alias). Si el código devuelve un objeto o un error, el cuerpo es ese objeto o error en JSON; si termina sin error, el cuerpo es null. Si Lambda pudo ejecutar la función, el código de estado es 200 incluso cuando la función devolvió un error. Una invocación síncrona puede durar hasta 30 minutos, así que conviene configurar el cliente con un tiempo de lectura mayor que el de la función y activar TCP keep-alive. Cuando invocas una función directamente, debes comprobar los errores y reintentar; la CLI y el SDK reintentan solos ante tiempos agotados del cliente, limitación y errores del servicio."
+        },
+        {
+          "type": "paragraph",
+          "title": "Invocación asíncrona",
+          "text": "Servicios como S3 y SNS invocan las funciones de forma asíncrona, y también puedes hacerlo con la CLI o un SDK poniendo InvocationType en Event. Lambda coloca el evento en una cola y devuelve una respuesta de éxito sin información adicional (código 202); un proceso aparte lee la cola y llama a la función. No esperas respuesta del código, pero puedes configurar cómo se tratan los errores y enviar registros de invocación a otro recurso, como una cola de SQS o EventBridge, para encadenar componentes. Cada invocación puede durar hasta el tiempo límite de la función, de hasta 30 minutos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Mapeo de origen de eventos, lotes y duplicados",
+          "text": "Un mapeo de origen de eventos es un recurso de Lambda que lee elementos de servicios de flujo y de cola y llama a la función con lotes de registros mediante pollers; lo usan DocumentDB, DynamoDB, Kinesis, Amazon MQ, MSK, Kafka autogestionado y SQS. A diferencia de un disparador directo (S3, SNS, API Gateway), que el servicio de origen gestiona y empuja de forma inmediata, el mapeo lo gestiona Lambda y está pensado para datos de gran volumen. Lambda invoca la función cuando se cumple uno de tres criterios: la ventana de tiempo (MaximumBatchingWindowInSeconds, de 0 a 300 s; 0 por defecto en SQS, Kinesis y DynamoDB), el tamaño de lote (BatchSize) o los 6 MB de carga, que no se puede modificar. Cada evento se procesa al menos una vez, por lo que pueden repetirse registros y se recomienda código idempotente. Por defecto, si la función devuelve un error, el mapeo reprocesa el lote entero hasta que la función tenga éxito o los elementos expiren y, para mantener el orden, pausa el fragmento afectado."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una aplicación con tres orígenes",
+          "text": "Una aplicación recibe objetos de S3, mensajes de SQS y llamadas de un cliente web. Paso 1: la llamada del cliente web necesita la respuesta, así que usa invocación síncrona. Paso 2: la subida a S3 no tiene a nadie esperando; S3 invoca de forma asíncrona y Lambda responde 202. Paso 3: los mensajes de SQS se procesan en lotes con un mapeo de origen de eventos y un BatchSize mayor. Paso 4: como el mapeo entrega al menos una vez, la función guarda los identificadores vistos para no contar dos veces. Resultado: cada origen usa el modelo que describe la guía."
+        },
+        {
+          "type": "code",
+          "title": "Un consumidor idempotente como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const consumidor = {\n  origen: \"cola-de-pedidos\",\n  modelo: \"mapeo-de-origen-de-eventos\",\n  garantia: \"al-menos-una-vez\",\n  siElIdYaSeVio: \"ignorar-el-registro\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Quién espera la respuesta",
+          "code": "flowchart TB\n  Q{\"Quién llama a la función\"} -->|\"Un cliente que espera\"| S[\"Invocación síncrona: devuelve la respuesta\"]\n  Q -->|\"Un servicio que avisa de un evento\"| A[\"Invocación asíncrona: encola y devuelve 202\"]\n  Q -->|\"Una cola o un flujo\"| M[\"Mapeo de origen de eventos: invoca con lotes\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: suponer que el mapeo entrega exactamente una vez",
+          "text": "El enunciado describe un consumidor de una cola o un flujo que cuenta registros y ofrece opciones que olvidan los duplicados. Comprueba primero si el origen entrega al menos una vez y si el código es idempotente antes de elegir."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: esperar el resultado de una invocación asíncrona",
+          "text": "Causa: usar InvocationType Event y leer la respuesta de la función. Consecuencia: la respuesta está vacía porque solo confirma que el evento quedó en la cola. Solución: usa invocación síncrona si necesitas el resultado."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: leer el código 200 como éxito de la función",
+          "text": "Causa: creer que un 200 significa que la función no falló. Consecuencia: se pasan por alto errores de la función que Lambda sí pudo ejecutar. Solución: revisa el cuerpo de la respuesta para ver si la función devolvió un error."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: no tolerar duplicados en un mapeo",
+          "text": "Causa: suponer que cada registro llega una sola vez. Consecuencia: se cuentan o cobran dos veces los registros reentregados. Solución: escribe código idempotente, por ejemplo guardando los identificadores ya procesados."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre invocación síncrona, asíncrona y mapeo de origen de eventos y escribir consumidores tolerantes a duplicados. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada origen el modelo y el dato que decide. Explica con tus palabras el diagrama «Quién espera la respuesta». Después responde: ¿por qué un lote puede invocarse con menos registros que el tamaño de lote?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El lote que nunca se envía a tiempo»: una función solo mira el tamaño de lote. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El consumidor que cuenta dos veces». Decide cómo evitar el doble conteo en un lote repetido y con duplicados internos. Criterio de paso: las pruebas pasan y justificas el cambio con la página del mapeo de origen de eventos."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de modelos de invocación. Audítala en «Auditar una guía de modelos de invocación de Lambda generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: quién espera en cada modelo, qué código devuelve la invocación asíncrona, qué tres criterios disparan un lote y qué garantía da un mapeo. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un flujo de DynamoDB alimenta una función que actualiza un total. Decide cómo protegerías el total frente a lotes repetidos y qué ocurre con el orden si el lote falla. Pregunta de cierre: un compañero usa invocación asíncrona para devolver un resultado a la web; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Ejecuta la función y espera su respuesta, que devuelve al invocador junto con datos como la versión ejecutada. Si Lambda pudo ejecutarla, el código de estado es 200 aunque la función devolviera un error. Puede durar hasta 30 minutos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-1-tarjeta-01",
+      "title": "Tarjeta: invocación síncrona",
+      "statement": "¿Qué hace Lambda en una invocación síncrona y qué código de estado devuelve?",
+      "concepts": [
+        "síncrona",
+        "200"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se usa InvocationType = Event. Lambda deja el evento en una cola, responde con éxito (código 202) sin más información y otro proceso lee la cola y llama a la función. No esperas respuesta del código. S3 y SNS invocan así."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-1-tarjeta-02",
+      "title": "Tarjeta: invocación asíncrona",
+      "statement": "¿Cómo se invoca de forma asíncrona y qué devuelve Lambda?",
+      "concepts": [
+        "asíncrona",
+        "Event",
+        "202"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un recurso de Lambda que sondea un flujo o una cola y llama a la función con lotes de registros. Lo usan DynamoDB, Kinesis, SQS, Amazon MQ, Amazon MSK, Kafka autogestionado y Amazon DocumentDB."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-1-tarjeta-03",
+      "title": "Tarjeta: mapeo de origen de eventos",
+      "statement": "¿Qué es un mapeo de origen de eventos y con qué servicios se usa?",
+      "concepts": [
+        "mapeo de origen de eventos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En un disparador el servicio de origen empuja el evento y lo gestiona él (S3, SNS, API Gateway); sirve para eventos discretos y tiempo real. El mapeo lo gestiona Lambda y procesa datos de flujos o colas de gran volumen por lotes."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-1-tarjeta-04",
+      "title": "Tarjeta: disparador frente a mapeo",
+      "statement": "¿Qué diferencia hay entre un disparador directo y un mapeo?",
+      "concepts": [
+        "disparador",
+        "mapeo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La primera que se cumpla de tres: se alcanza la ventana de tiempo (MaximumBatchingWindowInSeconds, de 0 a 300 s; 0 por defecto en SQS, Kinesis y DynamoDB), se llena el tamaño de lote (BatchSize) o la carga llega a 6 MB, límite que no se puede modificar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-1-tarjeta-05",
+      "title": "Tarjeta: cuándo se invoca con un lote",
+      "statement": "¿Qué condiciones disparan la invocación con un lote?",
+      "concepts": [
+        "BatchSize",
+        "ventana"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Procesa cada evento al menos una vez, así que puede haber duplicados: el código debe ser idempotente. Si la función devuelve un error, reprocesa el lote entero hasta tener éxito o hasta que los elementos expiren, y pausa el fragmento para mantener el orden."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-1-tarjeta-06",
+      "title": "Tarjeta: duplicados y errores en un mapeo",
+      "statement": "¿Qué garantía da un mapeo y qué pasa si la función falla?",
+      "concepts": [
+        "al menos una vez",
+        "idempotente"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Estado = { registros: number; segundos: number; bytes: number };\ntype Config = { tamanoLote: number; ventana: number };\n\nexport function debeInvocar(estado: Estado, config: Config): boolean {\n  return estado.registros >= config.tamanoLote;\n}\n",
+      "solution": {
+        "code": "type Estado = { registros: number; segundos: number; bytes: number };\ntype Config = { tamanoLote: number; ventana: number };\n\nexport function debeInvocar(estado: Estado, config: Config): boolean {\n  if (estado.registros === 0) return false;\n  return estado.registros >= config.tamanoLote || estado.segundos >= config.ventana || estado.bytes >= 6 * 1024 * 1024;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Hay tres criterios y la invocación ocurre cuando se cumple el primero."
+        },
+        {
+          "level": 2,
+          "text": "Además del tamaño de lote, cuentan la ventana de tiempo y los 6 MB de carga."
+        },
+        {
+          "level": 3,
+          "text": "Devuelve false si no hay registros; si los hay, combina las tres comparaciones con ||."
+        }
+      ],
+      "tests": [
+        {
+          "name": "invoca cuando se llena el tamaño de lote",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(debeInvocar({ registros: 10, segundos: 1, bytes: 100 }, { tamanoLote: 10, ventana: 30 }), true);"
+          }
+        },
+        {
+          "name": "invoca al vencer la ventana aunque el lote no esté lleno",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(debeInvocar({ registros: 3, segundos: 30, bytes: 100 }, { tamanoLote: 10, ventana: 30 }), true);\nassert.strictEqual(debeInvocar({ registros: 3, segundos: 5, bytes: 100 }, { tamanoLote: 10, ventana: 30 }), false);"
+          }
+        },
+        {
+          "name": "invoca si la carga supera los 6 MB y no invoca sin registros",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(debeInvocar({ registros: 2, segundos: 1, bytes: 7 * 1024 * 1024 }, { tamanoLote: 10, ventana: 30 }), true);\nassert.strictEqual(debeInvocar({ registros: 0, segundos: 99, bytes: 0 }, { tamanoLote: 10, ventana: 0 }), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-1-debug-01",
+      "title": "El lote que nunca se envía a tiempo",
+      "statement": "La función `debeInvocar` decide si Lambda debe invocar la función con los registros acumulados. Debe devolver `true` si hay al menos un registro y se cumple alguna de estas tres: se alcanzó el tamaño de lote, transcurrieron los segundos de la ventana, o la carga llegó a 6 MB (6 × 1024 × 1024 bytes). Hoy solo comprueba el tamaño de lote. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "BatchSize",
+        "ventana de lote"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Registro = { id: string; valor: number };\n\nexport function procesarLote(registros: Registro[], vistos: Set<string>): number {\n  let suma = 0;\n  for (const registro of registros) {\n    suma += registro.valor;\n    vistos.add(registro.id);\n  }\n  return suma;\n}\n",
+      "solution": {
+        "code": "type Registro = { id: string; valor: number };\n\nexport function procesarLote(registros: Registro[], vistos: Set<string>): number {\n  let suma = 0;\n  for (const registro of registros) {\n    if (vistos.has(registro.id)) continue;\n    vistos.add(registro.id);\n    suma += registro.valor;\n  }\n  return suma;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "suma los valores de un lote nuevo",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(procesarLote([{ id: \"a\", valor: 2 }, { id: \"b\", valor: 3 }], new Set()), 5);"
+          }
+        },
+        {
+          "name": "un lote reentregado no se cuenta otra vez",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const vistos = new Set<string>();\nconst lote = [{ id: \"a\", valor: 2 }, { id: \"b\", valor: 3 }];\nprocesarLote(lote, vistos);\nassert.strictEqual(procesarLote(lote, vistos), 0);"
+          }
+        },
+        {
+          "name": "un duplicado dentro del mismo lote se cuenta una sola vez",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(procesarLote([{ id: \"a\", valor: 4 }, { id: \"a\", valor: 4 }], new Set()), 4);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-1-debug-02",
+      "title": "El consumidor que cuenta dos veces",
+      "statement": "La función `procesarLote` recibe los registros de un lote (cada uno con `id` y `valor`) y el conjunto `vistos` de identificadores ya procesados. Debe devolver la suma de los valores de los registros que no se habían visto y registrar sus identificadores, porque un mapeo de origen de eventos entrega al menos una vez y puede repetir registros, incluso dentro de un mismo lote. Hoy suma todo. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "al menos una vez",
+        "idempotencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de modelos de invocación de Lambda (borrador generado por un asistente)\nEscenario: una aplicación recibe objetos de S3, mensajes de SQS y llamadas de un cliente web.\n1. En una invocación síncrona Lambda ejecuta la función y espera la respuesta para devolverla al invocador.\n2. Una invocación asíncrona devuelve un 200 con el resultado de la función en el cuerpo.\n3. Si Lambda pudo ejecutar la función, el código de estado es 200 aunque la función devolviera un error.\n4. Un mapeo de origen de eventos procesa cada evento exactamente una vez, así que no hace falta código idempotente.\n5. Lambda envía el lote solo cuando se llena el tamaño de lote, sin ventana de tiempo ni límite de carga.\n6. S3 y SNS invocan las funciones de forma asíncrona.\n7. Si la función devuelve un error, el mapeo reprocesa el lote entero hasta que tenga éxito o los elementos expiren."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Síncrona espera la respuesta",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: en la invocación síncrona Lambda ejecuta la función, espera y devuelve la respuesta junto con datos como la versión ejecutada."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Asíncrona con 200 y resultado",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la invocación asíncrona devuelve 202 sin más información, porque el evento se deja en una cola y no se espera el resultado."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "200 aunque falle la función",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto aunque parezca raro: si Lambda pudo ejecutar la función, el código de estado es 200 aun cuando la función devolviera un error."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Exactamente una vez",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: un mapeo procesa cada evento al menos una vez y pueden repetirse registros, por lo que se recomienda código idempotente."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Lote solo por tamaño",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: Lambda invoca cuando se cumple la ventana de tiempo, el tamaño de lote o el límite de 6 MB de carga, el primero que ocurra."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "S3 y SNS asíncronos",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: servicios como S3 y SNS invocan las funciones de forma asíncrona para procesar eventos."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Reproceso del lote entero",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: por defecto el mapeo reprocesa el lote completo hasta que la función tenga éxito o los elementos expiren, y pausa el fragmento para mantener el orden."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-2-1-auditoria-01",
+      "title": "Auditar una guía de modelos de invocación de Lambda generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre cómo se invoca una función de Lambda. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "invocación",
+        "mapeo de origen de eventos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Invocación síncrona, que espera la respuesta de la función",
+            "explanation": "Es la correcta: Lambda ejecuta la función y devuelve su respuesta al invocador."
+          },
+          {
+            "id": "b",
+            "text": "Invocación asíncrona, que no devuelve el resultado",
+            "explanation": "Descartada: solo confirma que el evento quedó en la cola."
+          },
+          {
+            "id": "c",
+            "text": "Un mapeo de origen de eventos sobre una cola",
+            "explanation": "Descartada: procesa lotes en segundo plano, sin respuesta al cliente."
+          },
+          {
+            "id": "d",
+            "text": "Un disparador de S3 al crear un objeto",
+            "explanation": "Descartada: se invoca al producirse un evento, sin respuesta al cliente."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-01",
+      "title": "Un cliente web espera la respuesta",
+      "statement": "Un cliente web necesita el resultado de la función para responder al usuario en la misma petición. ¿Qué modelo de invocación es el MÁS adecuado?",
+      "concepts": [
+        "síncrona"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "De forma síncrona, esperando la respuesta del código",
+            "explanation": "Descartada: ningún cliente espera el resultado de la función."
+          },
+          {
+            "id": "b",
+            "text": "Mediante un mapeo de origen de eventos que sondea el bucket",
+            "explanation": "Descartada: S3 usa un disparador, no un mapeo."
+          },
+          {
+            "id": "c",
+            "text": "Con una conexión permanente entre S3 y la función",
+            "explanation": "Descartada: no existe tal conexión."
+          },
+          {
+            "id": "d",
+            "text": "De forma asíncrona: Lambda encola el evento y responde con éxito",
+            "explanation": "Es la correcta: S3 y SNS invocan así para procesar eventos."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-02",
+      "title": "S3 avisa a una función",
+      "statement": "S3 notifica a una función cuando se crea un objeto y ningún cliente espera el resultado. ¿Cómo la invoca con MAYOR probabilidad?",
+      "concepts": [
+        "asíncrona"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "200 con el resultado de la función",
+            "explanation": "Descartada: el resultado no se devuelve en la invocación asíncrona."
+          },
+          {
+            "id": "b",
+            "text": "204 con el cuerpo del error",
+            "explanation": "Descartada: no es el código que describe la guía."
+          },
+          {
+            "id": "c",
+            "text": "202, sin más información",
+            "explanation": "Es la correcta: el evento queda en una cola y no se espera respuesta."
+          },
+          {
+            "id": "d",
+            "text": "500 hasta que la función termine",
+            "explanation": "Descartada: no se espera a que termine la función."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-03",
+      "title": "El código de estado de un evento aceptado",
+      "statement": "Una llamada usa InvocationType = Event. ¿Qué código de estado devuelve Lambda con MAYOR probabilidad al aceptar el evento?",
+      "concepts": [
+        "Event",
+        "202"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "202, como en una invocación asíncrona",
+            "explanation": "Descartada: el 202 es de la invocación asíncrona."
+          },
+          {
+            "id": "b",
+            "text": "200, porque Lambda pudo ejecutar la función",
+            "explanation": "Es la correcta: así lo describe la guía aunque la función devuelva un error."
+          },
+          {
+            "id": "c",
+            "text": "400, por una solicitud mal formada",
+            "explanation": "Descartada: la solicitud se aceptó y se ejecutó."
+          },
+          {
+            "id": "d",
+            "text": "500 siempre que el código lance una excepción",
+            "explanation": "Descartada: el código de estado indica que Lambda pudo ejecutar la función."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-04",
+      "title": "La función falla pero Lambda la ejecutó",
+      "statement": "Una función invocada de forma síncrona lanza un error, pero Lambda pudo ejecutarla. ¿Qué código de estado ve el cliente con MAYOR probabilidad en la respuesta de Lambda?",
+      "concepts": [
+        "200",
+        "errores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un mapeo de origen de eventos con un tamaño de lote mayor",
+            "explanation": "Es la correcta: un lote mayor reparte la sobrecarga entre más registros."
+          },
+          {
+            "id": "b",
+            "text": "Invocar la función por cada mensaje desde un script",
+            "explanation": "Descartada: multiplica las invocaciones y su sobrecarga."
+          },
+          {
+            "id": "c",
+            "text": "Un disparador de S3 para cada mensaje",
+            "explanation": "Descartada: S3 no entrega mensajes de colas."
+          },
+          {
+            "id": "d",
+            "text": "Subir el tiempo de espera del cliente HTTP",
+            "explanation": "Descartada: no cambia cuántos registros se procesan por invocación."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-05",
+      "title": "Procesar una cola por lotes",
+      "statement": "Una cola de SQS debe procesarse por lotes con la MENOR sobrecarga de invocación por registro. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "BatchSize",
+        "mapeo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Descarta el lote y sigue con el siguiente",
+            "explanation": "Descartada: por defecto reprocesa el lote hasta su expiración."
+          },
+          {
+            "id": "b",
+            "text": "Reprocesa solo el registro que falló",
+            "explanation": "Descartada: reprocesa el lote completo."
+          },
+          {
+            "id": "c",
+            "text": "Pasa el lote a otra función sin avisar",
+            "explanation": "Descartada: no hay un traspaso automático por defecto."
+          },
+          {
+            "id": "d",
+            "text": "Reprocesa el lote entero hasta tener éxito o expirar, y pausa el fragmento",
+            "explanation": "Es la correcta: así mantiene el orden de procesamiento."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-06",
+      "title": "Un lote que falla en DynamoDB",
+      "statement": "Un mapeo con un flujo de DynamoDB recibe un error de la función en un lote de 100 registros. ¿Qué ocurre con MAYOR probabilidad por defecto?",
+      "concepts": [
+        "errores",
+        "orden"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Es un recurso de Lambda que sondea el origen e invoca con lotes",
+            "explanation": "Cumple: lo gestiona el propio servicio Lambda."
+          },
+          {
+            "id": "b",
+            "text": "Garantiza que cada evento se procesa exactamente una vez",
+            "explanation": "No cumple: pueden producirse duplicados."
+          },
+          {
+            "id": "c",
+            "text": "Procesa cada evento al menos una vez, por lo que puede haber duplicados",
+            "explanation": "Cumple: se recomienda código idempotente."
+          },
+          {
+            "id": "d",
+            "text": "Solo funciona con buckets de S3",
+            "explanation": "No cumple: se usa con flujos y colas, no con S3."
+          },
+          {
+            "id": "e",
+            "text": "Es un recurso del servicio de origen, no de Lambda",
+            "explanation": "No cumple: eso describe a los disparadores directos."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-07",
+      "title": "Dos hechos sobre el mapeo de origen de eventos",
+      "statement": "Un equipo repasa los mapeos de origen de eventos. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "mapeo",
+        "idempotencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Solo se invoca cuando se llena el tamaño de lote",
+            "explanation": "No cumple: también cuentan la ventana y la carga."
+          },
+          {
+            "id": "b",
+            "text": "La ventana máxima es de 24 horas",
+            "explanation": "No cumple: puede ir de 0 a 300 segundos."
+          },
+          {
+            "id": "c",
+            "text": "En SQS, Kinesis y DynamoDB la ventana por defecto es de 0 segundos",
+            "explanation": "Cumple: se invoca en cuanto hay registros disponibles."
+          },
+          {
+            "id": "d",
+            "text": "Lambda invoca al cumplirse la ventana, el tamaño de lote o los 6 MB de carga",
+            "explanation": "Cumple: se invoca cuando se cumple el primero de los tres criterios."
+          },
+          {
+            "id": "e",
+            "text": "El límite de carga de 6 MB puede ampliarse",
+            "explanation": "No cumple: no se puede modificar."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-1-quiz-08",
+      "title": "Dos hechos sobre cuándo se invoca con un lote",
+      "statement": "Un equipo ajusta el procesamiento por lotes. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "BatchSize",
+        "ventana de lote"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Invocación síncrona",
+            "definition": "Lambda ejecuta la función y espera la respuesta para devolverla"
+          },
+          {
+            "id": "p2",
+            "term": "Invocación asíncrona",
+            "definition": "El evento va a una cola y no se espera respuesta del código"
+          },
+          {
+            "id": "p3",
+            "term": "InvocationType Event",
+            "definition": "Parámetro que pide una invocación asíncrona"
+          },
+          {
+            "id": "p4",
+            "term": "Código 202",
+            "definition": "Respuesta de Lambda al aceptar un evento asíncrono"
+          },
+          {
+            "id": "p5",
+            "term": "Mapeo de origen de eventos",
+            "definition": "Recurso de Lambda que sondea flujos o colas e invoca con lotes"
+          },
+          {
+            "id": "p6",
+            "term": "Disparador directo",
+            "definition": "El servicio de origen empuja el evento; lo usan S3, SNS y API Gateway"
+          },
+          {
+            "id": "p7",
+            "term": "BatchSize",
+            "definition": "Número máximo de registros en un lote"
+          },
+          {
+            "id": "p8",
+            "term": "Al menos una vez",
+            "definition": "Garantía del mapeo: puede haber duplicados, hay que ser idempotente"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, piensa en quién espera la respuesta: el cliente (síncrona), nadie (asíncrona) o Lambda con lotes (mapeo).",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Los tres modelos de invocación",
+              "Los códigos de estado",
+              "El mapeo de origen de eventos",
+              "Los criterios de un lote"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-2-1-memoria-01",
+      "title": "Modelos de invocación: concepto y significado",
+      "statement": "Empareja cada concepto de invocación de Lambda con lo que significa.",
+      "concepts": [
+        "invocación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-2-1-reflexion-01",
+      "title": "Reflexión: cómo elegiría el modelo de invocación",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una que procesa pedidos desde una cola) y escribe un registro breve de decisión sobre cómo invocarías su función Lambda, en 5 a 7 líneas:\n\n1) Decisión: qué modelo de invocación usarías (síncrono, asíncrono o mapeo de origen de eventos) y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (idempotencia, tamaño de lote, tiempos de espera).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el modelo y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "invocación",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
