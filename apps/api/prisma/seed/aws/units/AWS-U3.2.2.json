@@ -1,0 +1,1261 @@
+{
+  "code": "AWS-U3.2.2",
+  "lessons": [
+    {
+      "slug": "aws-u3-2-2-lambda-memoria-tiempo-limite-variables-capas-versiones-y-alias",
+      "title": "Lambda: memoria, tiempo límite, variables, capas, versiones y alias",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-lambda-configuracion-memoria",
+          "order": 0,
+          "note": "Memoria de 128 a 10.240 MB y CPU proporcional."
+        },
+        {
+          "resourceSlug": "aws-lambda-configuracion-timeout",
+          "order": 1,
+          "note": "Tiempo límite por defecto y máximo."
+        },
+        {
+          "resourceSlug": "aws-lambda-variables-de-entorno",
+          "order": 2,
+          "note": "Variables de entorno: reglas, tamaño y recomendaciones."
+        },
+        {
+          "resourceSlug": "aws-lambda-capas",
+          "order": 3,
+          "note": "Capas: dependencias compartidas, límite de cinco y versiones."
+        },
+        {
+          "resourceSlug": "aws-lambda-versiones",
+          "order": 4,
+          "note": "Versiones: $LATEST, versiones publicadas inmutables y ARN."
+        },
+        {
+          "resourceSlug": "aws-lambda-alias",
+          "order": 5,
+          "note": "Alias: puntero actualizable a una versión."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 6,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "La configuración de una función de Lambda decide su rendimiento, su comportamiento y cómo se despliega. La memoria es la palanca principal del rendimiento porque la CPU crece con ella; el tiempo límite acota cuánto puede durar una ejecución; las variables de entorno cambian el comportamiento sin tocar el código; las capas comparten dependencias; las versiones congelan una configuración; y un alias es un puntero actualizable a una versión. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para Lambda, el enunciado describe un síntoma o una necesidad de despliegue y tú eliges el ajuste correcto. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los ajustes frente a frente",
+          "items": [
+            "Memoria: de 128 MB a 10.240 MB en pasos de 1 MB; la CPU es proporcional; 1.769 MB equivalen a una vCPU.",
+            "Tiempo límite: 3 segundos por defecto, hasta 1.800 segundos (30 minutos); con SQS, sube antes la visibilidad de la cola.",
+            "Variables de entorno: cadenas literales de hasta 4 KB en total; clave con letra inicial y al menos dos caracteres.",
+            "Capas: archivos .zip con dependencias; hasta cinco por función; se extraen en /opt; no valen para imágenes de contenedor.",
+            "Versiones: $LATEST se edita; una versión publicada es inmutable y su número nunca se reutiliza.",
+            "ARN: sin sufijo apunta a $LATEST; con número apunta a una versión; un alias exige una ARN cualificada.",
+            "Alias: puntero actualizable a una versión; permite cambiar de versión o repartir tráfico entre dos versiones."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Memoria y tiempo límite",
+          "text": "Lambda asigna CPU en proporción a la memoria configurada. Se puede fijar de 128 MB a 10.240 MB en pasos de 1 MB, y con 1.769 MB una función tiene el equivalente a una vCPU. El valor por defecto, 128 MB, se recomienda solo para funciones sencillas que transforman y encaminan eventos; si la función está limitada por CPU, red o memoria, subir la memoria puede mejorar mucho su rendimiento. Para hallar el valor justo se monitoriza con CloudWatch y se puede usar la herramienta AWS Lambda Power Tuning o las recomendaciones de AWS Compute Optimizer (solo para x86_64). El tiempo límite es el máximo que puede ejecutarse la función: 3 segundos por defecto y hasta 1.800 segundos. Si está cerca de la duración media, hay más riesgo de que expire. Cuando la función procesa mensajes de SQS, hay que subir primero el tiempo de visibilidad de la cola."
+        },
+        {
+          "type": "paragraph",
+          "title": "Variables de entorno y capas",
+          "text": "Una variable de entorno es un par de cadenas guardado en la configuración de la versión y sirve para cambiar el comportamiento sin actualizar el código; por ejemplo, dos funciones con el mismo código pueden apuntar a una base de pruebas y a otra de producción. La clave empieza por letra, tiene al menos dos caracteres, solo lleva letras, números y guion bajo, no puede ser reservada y el total no supera 4 KB. Los valores no se evalúan antes de la invocación: son literales. Con update-function-configuration se reemplaza todo el bloque Variables, así que hay que enviar también las existentes. Para credenciales la guía recomienda AWS Secrets Manager. Una capa es un .zip con código o datos adicionales, como dependencias: reduce el tamaño del paquete, separa la lógica de las dependencias y las comparte entre funciones. Se extrae en /opt, se permiten hasta cinco por función, solo con paquetes .zip, y cada versión de capa es una instantánea inmutable que se indica con su número."
+        },
+        {
+          "type": "paragraph",
+          "title": "Versiones y alias",
+          "text": "La versión sin publicar se llama $LATEST y es la única que se edita. Al publicar, Lambda crea una copia con número creciente que nunca se reutiliza, y su código, runtime, arquitectura, memoria, capas y casi toda su configuración quedan inmutables. Solo se publica si el código o la configuración cambiaron; los ajustes operativos como la concurrencia reservada no lo provocan. Una ARN cualificada lleva el número de versión; la ARN sin cualificar invoca $LATEST y no sirve para crear un alias. Un alias es un puntero a una versión que se puede actualizar: al desplegar una versión nueva se actualiza el alias (update-alias) o se reparte el tráfico entre dos versiones, y los clientes siguen usando la misma ARN del alias."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una función con tres necesidades",
+          "text": "Una función de miniaturas es lenta y a veces expira. Paso 1: observa que está limitada por CPU; sube la memoria, porque la CPU crece con ella. Paso 2: comprueba que el tiempo límite no está cerca de la duración media y lo ajusta. Paso 3: pasa la contraseña de la base de datos a Secrets Manager en vez de una variable de entorno. Paso 4: publica una versión desde $LATEST y actualiza el alias de producción para apuntar a ella. Resultado: cada ajuste salió de lo que describe la guía."
+        },
+        {
+          "type": "code",
+          "title": "Una configuración como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const configuracion = {\n  memoriaMB: 1769,\n  timeoutSegundos: 30,\n  variables: { TABLA: \"pedidos\" },\n  capas: [\"dependencias:4\"],\n  alias: { nombre: \"produccion\", version: \"7\" },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "De $LATEST al alias",
+          "code": "flowchart TB\n  L[\"$LATEST: se edita código y configuración\"] -->|\"Publicar\"| V[\"Versión N: inmutable\"]\n  V -->|\"update-alias\"| A[\"Alias produccion apunta a la versión N\"]\n  C[\"Clientes usan la ARN del alias\"] --> A"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: subir el tiempo límite cuando el problema es la CPU",
+          "text": "El enunciado describe una función lenta y ofrece subir el tiempo límite, que solo evita la expiración. Comprueba primero si el síntoma es falta de recursos (memoria y CPU) o falta de tiempo antes de elegir."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: editar una versión publicada",
+          "text": "Causa: intentar cambiar el código o la memoria de la versión 3. Consecuencia: no es posible: queda inmutable y el cambio falla o no se aplica. Solución: cambia $LATEST y publica una versión nueva."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: guardar secretos en variables de entorno",
+          "text": "Causa: poner contraseñas o claves de API como variables. Consecuencia: los secretos quedan en la configuración de la versión. Solución: usa AWS Secrets Manager para credenciales y claves."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: apuntar los clientes a una versión fija",
+          "text": "Causa: poner el número de versión en la ARN de cada cliente. Consecuencia: cada despliegue exige cambiar a todos los clientes. Solución: usa un alias y actualízalo con update-alias."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Configurar memoria, tiempo límite, variables, capas, versiones y alias de una función de Lambda según el síntoma o la necesidad de despliegue. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada ajuste el dato que lo determina. Explica con tus palabras el diagrama «De $LATEST al alias». Después responde: ¿por qué subir el tiempo límite no acelera una función limitada por CPU?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La validación de claves que deja pasar de más»: la regla de claves de las variables de entorno es demasiado permisiva. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El cambio que no publica versión». Decide qué ajustes cuentan para publicar una versión. Criterio de paso: las pruebas pasan y justificas la lista con la página de versiones."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de configuración de Lambda. Audítala en «Auditar una guía de configuración de Lambda generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: rango de memoria y su relación con la CPU, tiempo límite por defecto, qué es inmutable en una versión publicada y qué hace un alias. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una función procesa mensajes de SQS y empieza a expirar tras subir su duración. Decide qué ajustas y en qué orden. Pregunta de cierre: un compañero guarda la clave de una API en una variable de entorno; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Lambda asigna CPU en proporción a la memoria configurada, de 128 MB a 10.240 MB en pasos de 1 MB. Con 1.769 MB una función tiene el equivalente a una vCPU. Subir la memoria puede acelerar funciones limitadas por CPU, red o memoria."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-2-tarjeta-01",
+      "title": "Tarjeta: memoria y CPU",
+      "statement": "¿Cómo se relacionan la memoria y la CPU de una función?",
+      "concepts": [
+        "memoria",
+        "CPU"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por defecto 3 segundos, ajustable de 1 en 1 hasta 1.800 segundos (30 minutos). Si el tiempo está cerca de la duración media hay más riesgo de expirar. Con SQS, sube antes el tiempo de visibilidad de la cola que el de la función."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-2-tarjeta-02",
+      "title": "Tarjeta: tiempo límite",
+      "statement": "¿Cuál es el tiempo límite por defecto y el máximo?",
+      "concepts": [
+        "timeout",
+        "SQS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Son pares de cadenas guardados en la configuración de la versión. La clave empieza por letra, tiene al menos dos caracteres y solo letras, números y guion bajo; el total no supera 4 KB. No se evalúan ni se expanden: son cadenas literales."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-2-tarjeta-03",
+      "title": "Tarjeta: variables de entorno",
+      "statement": "¿Qué reglas tienen las variables de entorno?",
+      "concepts": [
+        "variables de entorno",
+        "4 KB"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un archivo .zip con código o datos adicionales, como dependencias. Se extrae en /opt. Hasta cinco capas por función y solo en funciones con paquete .zip, no con imagen de contenedor. Cada versión de capa es inmutable y se indica la versión exacta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-2-tarjeta-04",
+      "title": "Tarjeta: capas",
+      "statement": "¿Qué es una capa y qué límites tiene?",
+      "concepts": [
+        "capas",
+        "/opt"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "$LATEST es la versión sin publicar, donde se cambian código y configuración. Publicar crea una copia inmutable con número creciente que nunca se reutiliza. La ARN sin sufijo invoca $LATEST; la cualificada, con número, apunta a una versión concreta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-2-tarjeta-05",
+      "title": "Tarjeta: versiones",
+      "statement": "¿Qué diferencia hay entre $LATEST y una versión publicada?",
+      "concepts": [
+        "$LATEST",
+        "versión publicada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un puntero actualizable a una versión. Los clientes usan la ARN del alias y, al desplegar, se actualiza el alias a la nueva versión o se reparte el tráfico entre dos versiones. No se puede crear un alias con una ARN sin cualificar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-2-tarjeta-06",
+      "title": "Tarjeta: alias",
+      "statement": "¿Para qué sirve un alias?",
+      "concepts": [
+        "alias",
+        "update-alias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function clavesInvalidas(variables: Record<string, string>): string[] {\n  return Object.keys(variables).filter((clave) => !/^[A-Za-z0-9_]+$/.test(clave));\n}\n",
+      "solution": {
+        "code": "export function clavesInvalidas(variables: Record<string, string>): string[] {\n  return Object.keys(variables).filter((clave) => !/^[A-Za-z][A-Za-z0-9_]+$/.test(clave));\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Mira qué carácter puede ir primero y cuántos caracteres mínimos exige la regla."
+        },
+        {
+          "level": 2,
+          "text": "La primera debe ser una letra y el total de la clave debe ser de dos o más caracteres."
+        },
+        {
+          "level": 3,
+          "text": "Usa una expresión que exija una letra inicial seguida de uno o más caracteres permitidos."
+        }
+      ],
+      "tests": [
+        {
+          "name": "acepta claves válidas",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(clavesInvalidas({ DB_HOST: \"x\", bucket2: \"y\" }), []);"
+          }
+        },
+        {
+          "name": "rechaza una clave que empieza por número o lleva guion",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(clavesInvalidas({ \"1CLAVE\": \"x\", \"MI-CLAVE\": \"y\", OK: \"z\" }), [\"1CLAVE\", \"MI-CLAVE\"]);"
+          }
+        },
+        {
+          "name": "rechaza una clave de un solo carácter",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(clavesInvalidas({ A: \"x\" }), [\"A\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-2-debug-01",
+      "title": "La validación de claves que deja pasar de más",
+      "statement": "La función `clavesInvalidas` recibe un objeto de variables de entorno y devuelve la lista de claves inválidas. Una clave es válida si empieza por una letra, tiene al menos dos caracteres y solo contiene letras, números y guion bajo. Hoy acepta claves que empiezan por número o con un solo carácter. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "variables de entorno",
+        "reglas de claves"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function hayNuevaVersion(cambios: string[]): boolean {\n  return cambios.length > 0;\n}\n",
+      "solution": {
+        "code": "export function hayNuevaVersion(cambios: string[]): boolean {\n  const cuentan = [\"codigo\", \"variablesDeEntorno\", \"runtime\", \"manejador\", \"capas\", \"memoria\", \"timeout\", \"vpc\", \"rol\"];\n  return cambios.some((cambio) => cuentan.includes(cambio));\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "un cambio de memoria permite publicar",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(hayNuevaVersion([\"memoria\"]), true);"
+          }
+        },
+        {
+          "name": "la concurrencia reservada sola no permite publicar",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(hayNuevaVersion([\"concurrenciaReservada\"]), false);"
+          }
+        },
+        {
+          "name": "sin cambios no hay versión nueva y un cambio válido entre otros sí la permite",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(hayNuevaVersion([]), false);\nassert.strictEqual(hayNuevaVersion([\"concurrenciaReservada\", \"timeout\"]), true);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-2-debug-02",
+      "title": "El cambio que no publica versión",
+      "statement": "La función `hayNuevaVersion` recibe la lista de ajustes cambiados en una función y devuelve `true` si algún cambio permite publicar una versión nueva. Cuentan: `codigo`, `variablesDeEntorno`, `runtime`, `manejador`, `capas`, `memoria`, `timeout`, `vpc` y `rol`. Un ajuste operativo como `concurrenciaReservada` no cuenta. Una lista vacía devuelve `false`. Hoy devuelve `true` ante cualquier cambio. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "versiones",
+        "configuración"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de configuración de Lambda (borrador generado por un asistente)\nEscenario: una función en Node.js con dependencias propias, varias versiones y un alias de producción.\n1. La memoria va de 128 MB a 10.240 MB y la CPU crece en proporción a la memoria configurada.\n2. La CPU de la función es fija e independiente de la memoria que se configure.\n3. El tiempo límite por defecto de una función es de 3 segundos.\n4. Una versión publicada puede modificarse: basta con cambiar su memoria y su código.\n5. Un alias es un puntero a una versión que se puede actualizar y puede repartir tráfico entre dos versiones.\n6. Las variables de entorno se evalúan antes de invocar, así que una referencia como ${OTRA} se expande sola.\n7. Una función puede usar hasta cinco capas, que se extraen en /opt."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Memoria y CPU proporcionales",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la memoria va de 128 MB a 10.240 MB y la CPU se asigna en proporción a la memoria configurada."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "CPU fija",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: Lambda asigna CPU en proporción a la memoria, así que subir la memoria aumenta la potencia de cálculo."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Tiempo límite por defecto",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el valor por defecto es de 3 segundos y puede ajustarse hasta 1.800 segundos."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Versión publicada modificable",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: tras publicar una versión su código, runtime, memoria, capas y casi toda su configuración son inmutables; hay que publicar una versión nueva desde $LATEST."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Alias como puntero",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un alias es un puntero a una versión que se puede actualizar, y también permite repartir tráfico entre dos versiones."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Variables que se expanden solas",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: las variables de entorno no se evalúan antes de la invocación; son cadenas literales y la evaluación debe hacerse en el código."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Hasta cinco capas",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: se pueden incluir hasta cinco capas por función y Lambda extrae su contenido en el directorio /opt."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-2-2-auditoria-01",
+      "title": "Auditar una guía de configuración de Lambda generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre la configuración de una función de Lambda. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "memoria",
+        "versiones",
+        "alias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Subir el tiempo límite a 1.800 segundos",
+            "explanation": "Descartada: evita la expiración, pero no acelera la función."
+          },
+          {
+            "id": "b",
+            "text": "Subir la memoria configurada, porque la CPU crece con ella",
+            "explanation": "Es la correcta: Lambda asigna CPU en proporción a la memoria."
+          },
+          {
+            "id": "c",
+            "text": "Añadir una variable de entorno de rendimiento",
+            "explanation": "Descartada: no cambia los recursos de cómputo asignados."
+          },
+          {
+            "id": "d",
+            "text": "Crear un alias con el nombre de la función",
+            "explanation": "Descartada: un alias no cambia la CPU de la función."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-01",
+      "title": "Una función lenta por CPU",
+      "statement": "Una función que transforma archivos grandes es lenta porque está limitada por CPU. ¿Qué ajuste es el MÁS directo para acelerarla?",
+      "concepts": [
+        "memoria",
+        "CPU"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Con 1.769 MB",
+            "explanation": "Es la correcta: a esa memoria equivale a una vCPU."
+          },
+          {
+            "id": "b",
+            "text": "Con 128 MB, el mínimo posible",
+            "explanation": "Descartada: es la configuración más baja y da poca CPU."
+          },
+          {
+            "id": "c",
+            "text": "Con 1.024 MB",
+            "explanation": "Descartada: es menos de lo necesario para una vCPU."
+          },
+          {
+            "id": "d",
+            "text": "Con 10.240 MB, el máximo",
+            "explanation": "Descartada: ofrece más de una vCPU, no el equivalente a una."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-02",
+      "title": "Memoria para una vCPU",
+      "statement": "Un equipo quiere que su función tenga el equivalente a una vCPU. ¿Con qué memoria lo logra con MAYOR exactitud?",
+      "concepts": [
+        "memoria",
+        "vCPU"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Reducir la memoria de la función",
+            "explanation": "Descartada: no tiene relación con el tiempo de visibilidad."
+          },
+          {
+            "id": "b",
+            "text": "Borrar el mapeo de origen de eventos",
+            "explanation": "Descartada: interrumpiría el procesamiento innecesariamente."
+          },
+          {
+            "id": "c",
+            "text": "Pasar a invocación síncrona",
+            "explanation": "Descartada: no resuelve la relación entre ambos tiempos."
+          },
+          {
+            "id": "d",
+            "text": "Subir el tiempo de visibilidad de la cola",
+            "explanation": "Es la correcta: la guía indica aumentarlo antes que el tiempo de la función."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-03",
+      "title": "Subir el tiempo límite con SQS",
+      "statement": "Un equipo va a subir el tiempo límite de una función que procesa mensajes de SQS. ¿Qué debe hacer PRIMERO?",
+      "concepts": [
+        "timeout",
+        "SQS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Escribir la contraseña directamente en el código",
+            "explanation": "Descartada: es menos seguro todavía."
+          },
+          {
+            "id": "b",
+            "text": "Ponerla en una capa compartida",
+            "explanation": "Descartada: una capa no protege secretos."
+          },
+          {
+            "id": "c",
+            "text": "Usar AWS Secrets Manager para credenciales y claves",
+            "explanation": "Es la correcta: la guía lo recomienda en lugar de variables de entorno."
+          },
+          {
+            "id": "d",
+            "text": "Guardarla en el nombre del alias",
+            "explanation": "Descartada: un alias no es un lugar para secretos."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-04",
+      "title": "Credenciales de base de datos",
+      "statement": "Un equipo guarda la contraseña de su base de datos como variable de entorno. ¿Qué recomienda la guía como MEJOR alternativa?",
+      "concepts": [
+        "variables de entorno",
+        "Secrets Manager"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Editar la memoria de la versión 3 directamente",
+            "explanation": "Descartada: la memoria de una versión publicada es inmutable."
+          },
+          {
+            "id": "b",
+            "text": "Cambiar $LATEST y publicar una versión nueva",
+            "explanation": "Es la correcta: una versión publicada no puede modificarse."
+          },
+          {
+            "id": "c",
+            "text": "Borrar la función para reutilizar el número 3",
+            "explanation": "Descartada: Lambda nunca reutiliza los números de versión."
+          },
+          {
+            "id": "d",
+            "text": "Crear un alias con la memoria nueva",
+            "explanation": "Descartada: un alias solo apunta a versiones, no tiene memoria."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-05",
+      "title": "Cambiar la memoria de una versión publicada",
+      "statement": "Se publicó la versión 3 con 256 MB y ahora se necesitan 512 MB. ¿Qué es lo MÁS correcto?",
+      "concepts": [
+        "versiones",
+        "inmutabilidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Actualizar el alias para que apunte a la versión nueva",
+            "explanation": "Es la correcta: los clientes siguen usando la misma ARN del alias."
+          },
+          {
+            "id": "b",
+            "text": "Cambiar la ARN en cada uno de los clientes",
+            "explanation": "Descartada: exige modificar y desplegar todos los clientes."
+          },
+          {
+            "id": "c",
+            "text": "Editar el código de la versión antigua",
+            "explanation": "Descartada: una versión publicada no se puede cambiar."
+          },
+          {
+            "id": "d",
+            "text": "Crear el alias con una ARN sin cualificar",
+            "explanation": "Descartada: no se puede crear un alias con una ARN sin cualificar."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-06",
+      "title": "Pasar a la versión nueva sin tocar a los clientes",
+      "statement": "Los clientes invocan siempre la ARN de un alias y se publica una versión nueva. ¿Qué es lo MÁS sencillo para pasar a ella sin cambiar a los clientes?",
+      "concepts": [
+        "alias",
+        "update-alias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una capa solo puede usarla una función",
+            "explanation": "No cumple: se puede aplicar a cualquier número de funciones."
+          },
+          {
+            "id": "b",
+            "text": "Las capas se aplican a funciones desplegadas como imagen de contenedor",
+            "explanation": "No cumple: solo se usan con paquetes .zip."
+          },
+          {
+            "id": "c",
+            "text": "Cada versión de capa es inmutable y se indica la versión exacta",
+            "explanation": "Cumple: así se sabe siempre qué contenido se usa."
+          },
+          {
+            "id": "d",
+            "text": "Una función puede usar hasta cinco capas, extraídas en /opt",
+            "explanation": "Cumple: es el límite y el directorio de extracción."
+          },
+          {
+            "id": "e",
+            "text": "Para Go y Rust se recomienda poner todas las dependencias en una capa",
+            "explanation": "No cumple: se recomienda incluirlas en el paquete."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-07",
+      "title": "Dos hechos sobre las capas",
+      "statement": "Un equipo empaqueta dependencias en capas. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "capas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El código de una versión publicada se puede editar",
+            "explanation": "No cumple: tras publicarla, es inmutable."
+          },
+          {
+            "id": "b",
+            "text": "Una ARN sin sufijo de versión invoca $LATEST",
+            "explanation": "Cumple: la ARN sin cualificar apunta a la versión sin publicar."
+          },
+          {
+            "id": "c",
+            "text": "Un alias puede crearse con una ARN sin cualificar",
+            "explanation": "No cumple: para crear un alias hace falta una ARN cualificada."
+          },
+          {
+            "id": "d",
+            "text": "Los números de versión se reutilizan al recrear la función",
+            "explanation": "No cumple: nunca se reutilizan, ni tras borrar y recrear."
+          },
+          {
+            "id": "e",
+            "text": "Cambiar la concurrencia reservada no publica una versión nueva",
+            "explanation": "Cumple: los ajustes operativos no cuentan para publicar."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-2-quiz-08",
+      "title": "Dos hechos sobre versiones",
+      "statement": "Un equipo repasa las versiones de una función. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "versiones",
+        "ARN"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-2-2-reflexion-01",
+      "title": "Reflexión: cómo configuraría una función y sus versiones",
+      "statement": "Elige una función que conozcas (por ejemplo, una que genera miniaturas) y escribe un registro breve de decisión sobre su configuración, en 5 a 7 líneas:\n\n1) Decisión: qué memoria, tiempo límite y estrategia de versiones y alias usarías, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, guardar secretos en variables de entorno) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (pruebas de memoria, publicación de versiones, actualización del alias).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Eficiencia del rendimiento) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la función, el ajuste y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "configuración",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
