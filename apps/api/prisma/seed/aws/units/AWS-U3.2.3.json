@@ -1,0 +1,1229 @@
+{
+  "code": "AWS-U3.2.3",
+  "lessons": [
+    {
+      "slug": "aws-u3-2-3-lambda-concurrencia-arranques-en-frio-reservada-y-aprovisionada",
+      "title": "Lambda: concurrencia, arranques en frío, concurrencia reservada y aprovisionada",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-lambda-escalado",
+          "order": 0,
+          "note": "Qué es la concurrencia, cómo se calcula y sus cuotas."
+        },
+        {
+          "resourceSlug": "aws-lambda-concurrencia-reservada",
+          "order": 1,
+          "note": "Concurrencia reservada: mínimo y máximo para una función."
+        },
+        {
+          "resourceSlug": "aws-lambda-concurrencia-aprovisionada",
+          "order": 2,
+          "note": "Concurrencia aprovisionada: entornos preinicializados."
+        },
+        {
+          "resourceSlug": "aws-lambda-ciclo-de-vida-del-entorno",
+          "order": 3,
+          "note": "Ciclo de vida del entorno de ejecución y arranques en frío."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 4,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "La concurrencia es el número de solicitudes en curso que una función atiende a la vez, y Lambda provisiona un entorno de ejecución por cada una. Cuando llega una solicitud y no hay un entorno libre, Lambda debe inicializar uno nuevo: es un arranque en frío. Para controlar el reparto de la cuota de la cuenta hay dos ajustes: la concurrencia reservada garantiza y limita capacidad, y la aprovisionada mantiene entornos preinicializados. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para Lambda, el enunciado describe un síntoma (latencia, limitación, saturación de una base de datos) y tú eliges el ajuste. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los ajustes frente a frente",
+          "items": [
+            "Concurrencia: solicitudes en curso a la vez; por defecto 1.000 ejecuciones concurrentes por cuenta y Región, compartidas.",
+            "Fórmula: concurrencia = solicitudes por segundo medias × duración media en segundos.",
+            "Reservada: mínimo garantizado y máximo para una función; no tiene coste; con 0 la función se detiene.",
+            "Aprovisionada: entornos ya inicializados para reducir arranques en frío; tiene cargos y no vale para $LATEST.",
+            "Cuota reservable: hasta la concurrencia sin reservar menos 100; esos 100 quedan para funciones sin reserva.",
+            "Arranque en frío: Lambda inicializa un entorno nuevo; la fase Init está limitada a 10 segundos salvo excepciones.",
+            "Entornos reutilizables: tras una solicitud, el mismo entorno atiende otras sin reinicializarse."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Qué es la concurrencia y cómo se calcula",
+          "text": "Para cada solicitud concurrente Lambda provisiona una instancia separada del entorno de ejecución. Si hay un entorno preinicializado libre, lo usa; si no, crea uno nuevo, y cuando termina de procesar una solicitud ese entorno puede atender otras sin volver a inicializarse. La concurrencia se estima como las solicitudes por segundo medias multiplicadas por la duración media en segundos: 5.000 solicitudes por segundo de 200 ms necesitan 1.000. Además del límite de concurrencia hay un límite de solicitudes por segundo, 10 veces mayor: 30.000 solicitudes por segundo de 20 ms necesitan solo 600 de concurrencia, pero exigen subir el límite de la cuenta a 3.000 o más. Si se agota la concurrencia disponible, la función sufre limitación y empieza a descartar solicitudes."
+        },
+        {
+          "type": "paragraph",
+          "title": "Concurrencia reservada",
+          "text": "La concurrencia reservada reserva una parte de la concurrencia de la cuenta para una función: actúa como mínimo y como máximo, así que garantiza capacidad exclusiva y a la vez evita que la función escale más allá del límite, algo útil para no saturar recursos posteriores como las conexiones de una base de datos. Configurarla no tiene cargos. Se puede reservar hasta el valor de concurrencia sin reservar de la cuenta menos 100; esos 100 quedan para las funciones sin reserva, y las demás comparten lo que quede aunque la función no use todo lo reservado. Con una reserva de 0 la función deja de procesar eventos. Se configura con PutFunctionConcurrency."
+        },
+        {
+          "type": "paragraph",
+          "title": "Concurrencia aprovisionada y arranques en frío",
+          "text": "Cuando Lambda tiene que inicializar un entorno nuevo para atender una invocación se produce un arranque en frío. La concurrencia aprovisionada es el número de entornos preinicializados y listos para responder de inmediato; es útil para cargas interactivas (web y móvil), que son las más sensibles a la latencia, y no suele hacer falta en cargas asíncronas como canalizaciones de datos. Tiene cargos adicionales, no puede usarse con $LATEST (se configura sobre un alias o una versión, y el origen de eventos debe apuntar a ellos) y, si se combina con reservada, no puede superarla. Aun así, puede haber un arranque en frío si Lambda tiene que reiniciar el entorno. La fase Init arranca extensiones, runtime y código estático y se limita a 10 segundos, salvo con concurrencia aprovisionada o SnapStart. Para ahorrar tiempo, la inicialización costosa se deja fuera del manejador, de modo que se haga una vez por entorno."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una API con una función crítica",
+          "text": "Una API interactiva tiene una función crítica y otras de segunda importancia. Paso 1: la función crítica recibe 2.000 solicitudes por segundo de 100 ms; 2.000 × 0,1 = 200 de concurrencia. Paso 2: reserva 250 para garantizarlos y limitar a la base de datos. Paso 3: la latencia de las primeras solicitudes tras inactividad es alta; configura concurrencia aprovisionada sobre el alias de producción, no sobre $LATEST. Paso 4: deja la inicialización de clientes fuera del manejador. Resultado: cada ajuste salió de lo que describe la guía."
+        },
+        {
+          "type": "code",
+          "title": "Un reparto de concurrencia como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const concurrencia = {\n  funcionCritica: { reservada: 250, aprovisionada: { alias: \"produccion\", entornos: 50 } },\n  otras: \"comparten-lo-que-quede\",\n  formula: \"rps * duracionSegundos\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué ajuste elegir",
+          "code": "flowchart TB\n  S{\"Síntoma\"} -->|\"Falta capacidad o satura una base de datos\"| R[\"Concurrencia reservada: mínimo y máximo\"]\n  S -->|\"Latencia alta en las primeras solicitudes\"| P[\"Concurrencia aprovisionada sobre alias o versión\"]\n  S -->|\"Parar la función ya\"| Z[\"Reservada a 0\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar reservada para reducir el arranque en frío",
+          "text": "El enunciado habla de latencia en las primeras solicitudes y ofrece la concurrencia reservada, que reserva capacidad pero no preinicializa entornos. Comprueba primero si el problema es capacidad o latencia de inicialización antes de elegir."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: aprovisionar sobre $LATEST",
+          "text": "Causa: configurar concurrencia aprovisionada y dejar el origen de eventos en la función sin cualificar. Consecuencia: los entornos aprovisionados no se usan y no mejora la latencia. Solución: configúrala sobre un alias o una versión y apunta el origen de eventos a ellos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: calcular la concurrencia sin la duración",
+          "text": "Causa: usar solo las solicitudes por segundo como concurrencia. Consecuencia: se reserva de más o de menos y aparece limitación. Solución: usa solicitudes por segundo medias por duración media en segundos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: inicializar clientes dentro del manejador",
+          "text": "Causa: crear conexiones y clientes en cada invocación. Consecuencia: se repite el trabajo de inicialización en cada solicitud. Solución: inicializa fuera del manejador para que ocurra una vez por entorno."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Estimar la concurrencia de una función y elegir entre concurrencia reservada y aprovisionada según el síntoma. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada ajuste el síntoma que lo justifica. Explica con tus palabras el diagrama «Qué ajuste elegir». Después responde: ¿por qué la concurrencia reservada no reduce los arranques en frío?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El cálculo de concurrencia con unidades equivocadas»: la duración llega en milisegundos y se usa sin convertir. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La reserva que se come los 100 de margen». Decide cuánto se puede reservar. Criterio de paso: las pruebas pasan y justificas el margen con la página de concurrencia reservada."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de concurrencia. Audítala en «Auditar una guía de concurrencia de Lambda generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: el límite por defecto, la fórmula, qué hace la reservada, qué hace la aprovisionada y qué no puede hacerse con $LATEST. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una función de importación nocturna satura la base de datos al escalar. Decide qué ajuste usas y cuánto. Pregunta de cierre: un compañero configura concurrencia aprovisionada en todas las funciones; ¿qué le explicas sobre el coste y la utilidad?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es el número de solicitudes en curso que una función atiende a la vez; para cada una Lambda provisiona una instancia del entorno de ejecución. Por defecto la cuenta tiene un límite de 1.000 ejecuciones concurrentes en una Región, compartido por todas las funciones."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-3-tarjeta-01",
+      "title": "Tarjeta: qué es la concurrencia",
+      "statement": "¿Qué es la concurrencia y cuál es el límite por defecto?",
+      "concepts": [
+        "concurrencia",
+        "1.000"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Concurrencia = solicitudes por segundo medias × duración media en segundos. Con 5.000 solicitudes por segundo y 200 ms de duración hacen falta 1.000. También cuenta el límite de solicitudes por segundo, que es 10 veces el de concurrencia."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-3-tarjeta-02",
+      "title": "Tarjeta: la fórmula",
+      "statement": "¿Cómo se estima la concurrencia que necesita una función?",
+      "concepts": [
+        "fórmula",
+        "solicitudes por segundo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Reserva una parte de la concurrencia de la cuenta para una función: es a la vez su mínimo garantizado y su máximo, y sirve también para no saturar recursos como las conexiones a una base de datos. No tiene coste. Con valor 0 la función queda detenida."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-3-tarjeta-03",
+      "title": "Tarjeta: concurrencia reservada",
+      "statement": "¿Qué hace la concurrencia reservada y cuánto cuesta?",
+      "concepts": [
+        "reservada",
+        "tope"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un número de entornos ya inicializados y listos para responder, pensados para reducir los arranques en frío en cargas interactivas. Tiene cargos adicionales y no se puede usar con $LATEST: se configura en un alias o en una versión."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-3-tarjeta-04",
+      "title": "Tarjeta: concurrencia aprovisionada",
+      "statement": "¿Qué es la concurrencia aprovisionada y para qué sirve?",
+      "concepts": [
+        "aprovisionada",
+        "cargos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es lo que ocurre cuando Lambda debe inicializar un entorno nuevo para atender una invocación. La fase Init arranca las extensiones, el runtime y el código estático de la función, y está limitada a 10 segundos salvo con concurrencia aprovisionada o SnapStart."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-3-tarjeta-05",
+      "title": "Tarjeta: arranque en frío",
+      "statement": "¿Qué es un arranque en frío y qué ocurre en la fase Init?",
+      "concepts": [
+        "arranque en frío",
+        "Init"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un entorno que termina una solicitud puede atender otras sin reinicializarse. Por eso conviene dejar la inicialización costosa (clientes del SDK, conexiones) fuera del manejador, en el código estático, para que se haga una vez por entorno."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-3-tarjeta-06",
+      "title": "Tarjeta: reutilizar entornos",
+      "statement": "¿Cómo se reduce el coste de inicialización en cada invocación?",
+      "concepts": [
+        "entorno",
+        "código estático"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function concurrenciaNecesaria(solicitudesPorSegundo: number, duracionMs: number): number {\n  return Math.ceil(solicitudesPorSegundo * duracionMs);\n}\n",
+      "solution": {
+        "code": "export function concurrenciaNecesaria(solicitudesPorSegundo: number, duracionMs: number): number {\n  return Math.ceil(solicitudesPorSegundo * (duracionMs / 1000));\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "La fórmula usa la duración en segundos. ¿En qué unidad llega el dato?"
+        },
+        {
+          "level": 2,
+          "text": "Divide los milisegundos entre 1000 antes de multiplicar por las solicitudes por segundo."
+        },
+        {
+          "level": 3,
+          "text": "Devuelve Math.ceil(solicitudesPorSegundo * (duracionMs / 1000))."
+        }
+      ],
+      "tests": [
+        {
+          "name": "5.000 solicitudes por segundo de 200 ms necesitan 1.000",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(concurrenciaNecesaria(5000, 200), 1000);"
+          }
+        },
+        {
+          "name": "30.000 solicitudes por segundo de 20 ms necesitan 600",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(concurrenciaNecesaria(30000, 20), 600);"
+          }
+        },
+        {
+          "name": "redondea hacia arriba y admite carga cero",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(concurrenciaNecesaria(1, 500), 1);\nassert.strictEqual(concurrenciaNecesaria(0, 100), 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-3-debug-01",
+      "title": "El cálculo de concurrencia con unidades equivocadas",
+      "statement": "La función `concurrenciaNecesaria` recibe las solicitudes por segundo y la duración media en milisegundos, y debe devolver la concurrencia redondeada hacia arriba: solicitudes por segundo × duración en segundos. Hoy multiplica por los milisegundos sin convertirlos. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "fórmula de concurrencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function maximoReservable(limiteCuenta: number, reservadasPorOtras: number): number {\n  return limiteCuenta - reservadasPorOtras;\n}\n",
+      "solution": {
+        "code": "export function maximoReservable(limiteCuenta: number, reservadasPorOtras: number): number {\n  return Math.max(0, limiteCuenta - reservadasPorOtras - 100);\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "con 1.000 y sin otras reservas se pueden reservar 900",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(maximoReservable(1000, 0), 900);"
+          }
+        },
+        {
+          "name": "descuenta lo que ya reservaron otras funciones",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(maximoReservable(1000, 300), 600);"
+          }
+        },
+        {
+          "name": "nunca devuelve un valor negativo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(maximoReservable(1000, 950), 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-3-debug-02",
+      "title": "La reserva que se come los 100 de margen",
+      "statement": "La función `maximoReservable` recibe el límite de concurrencia de la cuenta y la concurrencia ya reservada por otras funciones, y devuelve cuánta concurrencia se puede reservar todavía para una función: la concurrencia sin reservar menos 100, que Lambda deja siempre para las funciones sin reserva. Nunca devuelve un valor negativo. Hoy no descuenta esos 100. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "concurrencia reservada",
+        "cuota"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de concurrencia de Lambda (borrador generado por un asistente)\nEscenario: una API interactiva con una función crítica y otras funciones menos importantes en la misma cuenta.\n1. Por defecto la cuenta tiene un límite de 1.000 ejecuciones concurrentes en una Región, compartido por sus funciones.\n2. La concurrencia reservada garantiza capacidad a la función y a la vez le fija un tope máximo.\n3. Reservar concurrencia tiene un coste adicional por cada unidad reservada.\n4. La concurrencia aprovisionada mantiene entornos ya inicializados y reduce los arranques en frío.\n5. La concurrencia aprovisionada puede configurarse sobre la versión $LATEST de la función.\n6. Poner la concurrencia reservada a 0 deja a la función sin límite de ejecución.\n7. La concurrencia es igual a las solicitudes por segundo medias multiplicadas por la duración media en segundos."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Límite por defecto",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la cuenta tiene por defecto un límite de 1.000 ejecuciones concurrentes por Región compartido entre todas las funciones."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Reservada como mínimo y máximo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la concurrencia reservada garantiza capacidad exclusiva a la función y a la vez impide que escale más allá de ese límite."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Coste de reservar",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: configurar concurrencia reservada no tiene cargos adicionales; los cargos corresponden a la concurrencia aprovisionada."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Aprovisionada contra arranques en frío",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la concurrencia aprovisionada mantiene entornos preinicializados y reduce los arranques en frío."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Aprovisionada sobre $LATEST",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: no se puede usar concurrencia aprovisionada con la versión $LATEST; se configura sobre un alias o una versión."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Reservada a 0",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: poner la concurrencia reservada a 0 detiene a la función, que no procesa eventos hasta que se quite el límite."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Fórmula de concurrencia",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la concurrencia se estima como solicitudes por segundo medias por la duración media en segundos."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-2-3-auditoria-01",
+      "title": "Auditar una guía de concurrencia de Lambda generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre concurrencia y arranques en frío de Lambda. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "concurrencia",
+        "arranque en frío"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Concurrencia aprovisionada con un alias",
+            "explanation": "Descartada: reduce arranques en frío, pero no limita el máximo."
+          },
+          {
+            "id": "b",
+            "text": "Subir la memoria al máximo de 10.240 MB",
+            "explanation": "Descartada: no controla cuántas ejecuciones corren a la vez."
+          },
+          {
+            "id": "c",
+            "text": "Concurrencia reservada, que fija su mínimo y su máximo",
+            "explanation": "Es la correcta: reserva capacidad exclusiva y limita el escalado."
+          },
+          {
+            "id": "d",
+            "text": "Publicar una versión nueva de la función",
+            "explanation": "Descartada: una versión no reserva ni limita concurrencia."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-01",
+      "title": "Garantizar capacidad y proteger la base de datos",
+      "statement": "Una función crítica nunca debe quedarse sin capacidad y tampoco debe agotar las conexiones de su base de datos. ¿Qué ajuste es el MÁS adecuado?",
+      "concepts": [
+        "reservada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Concurrencia reservada sin aprovisionada",
+            "explanation": "Descartada: reserva capacidad, pero no preinicializa entornos."
+          },
+          {
+            "id": "b",
+            "text": "Concurrencia aprovisionada sobre un alias",
+            "explanation": "Es la correcta: mantiene entornos ya inicializados listos para responder."
+          },
+          {
+            "id": "c",
+            "text": "Subir el tiempo límite de la función",
+            "explanation": "Descartada: evita expiraciones, pero no reduce los arranques en frío."
+          },
+          {
+            "id": "d",
+            "text": "Añadir una capa con las dependencias",
+            "explanation": "Descartada: puede reducir el paquete, pero no preinicializa entornos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-02",
+      "title": "Latencia alta tras un periodo de inactividad",
+      "statement": "Una API interactiva tiene latencia alta en las primeras solicitudes tras un periodo de inactividad. ¿Qué ajuste es el MÁS adecuado para reducirla?",
+      "concepts": [
+        "aprovisionada",
+        "arranque en frío"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "1.000, porque 5.000 por 0,2 segundos da 1.000",
+            "explanation": "Es la correcta: es la fórmula de solicitudes por segundo por duración."
+          },
+          {
+            "id": "b",
+            "text": "100, por dividir entre 50",
+            "explanation": "Descartada: no corresponde a la fórmula de concurrencia."
+          },
+          {
+            "id": "c",
+            "text": "200, tomando la duración como número",
+            "explanation": "Descartada: ignora las solicitudes por segundo."
+          },
+          {
+            "id": "d",
+            "text": "5.000, igual al número de solicitudes",
+            "explanation": "Descartada: no tiene en cuenta la duración de cada una."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-03",
+      "title": "Estimar la concurrencia necesaria",
+      "statement": "Una función dura 200 ms de media y recibe 5.000 solicitudes por segundo. ¿Qué concurrencia necesita con MAYOR aproximación?",
+      "concepts": [
+        "fórmula de concurrencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La función devuelve un error por tiempo límite",
+            "explanation": "Descartada: es una expiración, no un arranque en frío."
+          },
+          {
+            "id": "b",
+            "text": "Se despliega una versión nueva del código",
+            "explanation": "Descartada: no tiene relación con la inicialización de entornos."
+          },
+          {
+            "id": "c",
+            "text": "Se reintenta una invocación asíncrona fallida",
+            "explanation": "Descartada: es un reintento, no una inicialización."
+          },
+          {
+            "id": "d",
+            "text": "Lambda debe inicializar un entorno nuevo para atender la invocación",
+            "explanation": "Es la correcta: así lo define la guía de escalado."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-04",
+      "title": "Qué es un arranque en frío",
+      "statement": "Un compañero pide una definición de arranque en frío. ¿Cuál es la MEJOR?",
+      "concepts": [
+        "arranque en frío"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Bajar su memoria a 128 MB",
+            "explanation": "Descartada: la función seguiría procesando eventos."
+          },
+          {
+            "id": "b",
+            "text": "Reducir su tiempo límite a 1 segundo",
+            "explanation": "Descartada: seguiría ejecutándose, aunque expire más."
+          },
+          {
+            "id": "c",
+            "text": "Poner su concurrencia reservada a 0",
+            "explanation": "Es la correcta: limita intencionadamente la función hasta quitar el límite."
+          },
+          {
+            "id": "d",
+            "text": "Publicar una versión nueva",
+            "explanation": "Descartada: no detiene las invocaciones."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-05",
+      "title": "Detener una función sin borrarla",
+      "statement": "Se quiere que una función deje de procesar eventos de inmediato sin borrarla. ¿Qué es lo MÁS directo?",
+      "concepts": [
+        "reservada",
+        "0"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La función solo admite concurrencia reservada",
+            "explanation": "Descartada: ambas pueden configurarse en una función."
+          },
+          {
+            "id": "b",
+            "text": "No se usa $LATEST: el origen debe apuntar al alias o a la versión",
+            "explanation": "Es la correcta: la concurrencia aprovisionada no aplica a $LATEST."
+          },
+          {
+            "id": "c",
+            "text": "El tiempo límite está en 3 segundos",
+            "explanation": "Descartada: no impide usar los entornos aprovisionados."
+          },
+          {
+            "id": "d",
+            "text": "La función tiene capas",
+            "explanation": "Descartada: no afectan a la concurrencia aprovisionada."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-06",
+      "title": "Aprovisionada que no se nota",
+      "statement": "Un equipo configura concurrencia aprovisionada y el origen de eventos sigue apuntando a la función sin cualificar. ¿Cuál es la causa MÁS probable de que no note mejora?",
+      "concepts": [
+        "aprovisionada",
+        "$LATEST"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "No afecta a la concurrencia disponible para las demás funciones",
+            "explanation": "No cumple: las demás comparten el resto de la cuota."
+          },
+          {
+            "id": "b",
+            "text": "Actúa como mínimo y como máximo para la función",
+            "explanation": "Cumple: reserva capacidad y limita el escalado."
+          },
+          {
+            "id": "c",
+            "text": "Tiene un coste adicional por unidad",
+            "explanation": "No cumple: configurarla no tiene cargos."
+          },
+          {
+            "id": "d",
+            "text": "Otra función puede usar la concurrencia reservada de la primera",
+            "explanation": "No cumple: ninguna otra función puede usarla."
+          },
+          {
+            "id": "e",
+            "text": "Se puede reservar hasta la concurrencia sin reservar menos 100",
+            "explanation": "Cumple: Lambda deja 100 unidades para las funciones sin reserva."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-07",
+      "title": "Dos hechos sobre la concurrencia reservada",
+      "statement": "Un equipo configura concurrencia reservada. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "reservada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "No puede usarse con la versión $LATEST",
+            "explanation": "Cumple: se configura sobre un alias o una versión."
+          },
+          {
+            "id": "b",
+            "text": "No puede coexistir con la concurrencia reservada",
+            "explanation": "No cumple: ambas pueden asignarse a la misma función."
+          },
+          {
+            "id": "c",
+            "text": "Elimina los arranques en frío en toda circunstancia",
+            "explanation": "No cumple: puede haber uno si Lambda debe reiniciar el entorno."
+          },
+          {
+            "id": "d",
+            "text": "Es gratuita igual que la concurrencia reservada",
+            "explanation": "No cumple: solo la reservada es gratuita."
+          },
+          {
+            "id": "e",
+            "text": "Tiene cargos adicionales en la cuenta",
+            "explanation": "Cumple: los entornos preinicializados se cobran aparte."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-3-quiz-08",
+      "title": "Dos hechos sobre la concurrencia aprovisionada",
+      "statement": "Un equipo evalúa la concurrencia aprovisionada. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "aprovisionada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-2-3-reflexion-01",
+      "title": "Reflexión: cómo repartiría la concurrencia de mi cuenta",
+      "statement": "Elige una aplicación con varias funciones (por ejemplo, una API y un procesador de colas) y escribe un registro breve de decisión sobre su concurrencia, en 5 a 7 líneas:\n\n1) Decisión: qué funciones tendrían concurrencia reservada o aprovisionada y cuánta, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, aprovisionar todo o no reservar nada) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (métricas de concurrencia, costes de la aprovisionada, cuotas).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad o Eficiencia del rendimiento) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, la función y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "concurrencia",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
