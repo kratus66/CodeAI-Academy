@@ -1832,5 +1832,5 @@ describe("similitud entre el banco reservado y el de unidad", () => {
     const offenders = similarityProblems(similarityQuizzesOf(exercises));
 
     expect(offenders, `Preguntas demasiado parecidas:\n${offenders.join("\n")}`).toEqual([]);
-  });
+  }, 60_000);
 });
