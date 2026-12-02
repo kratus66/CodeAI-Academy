@@ -1,0 +1,1469 @@
+{
+  "code": "AWS-U4.1.3",
+  "lessons": [
+    {
+      "slug": "aws-u4-1-3-eventbridge-y-remediacion-automatica-con-systems-manager-automation-y-lambda",
+      "title": "EventBridge y remediación automática con Systems Manager Automation y Lambda",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-eventbridge-reglas",
+          "order": 0,
+          "note": "Reglas de EventBridge: qué son y cómo seleccionan eventos."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-patrones-de-eventos",
+          "order": 1,
+          "note": "Patrones de eventos: solo cuentan los campos que menciona el patrón."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-destinos-de-reglas",
+          "order": 2,
+          "note": "Destinos de las reglas: servicios admitidos, parámetros y permisos del rol."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-transformacion-de-entrada",
+          "order": 3,
+          "note": "Transformación de entrada: variables, plantilla y variables reservadas."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-reintentos",
+          "order": 4,
+          "note": "Reintentos: 24 horas y hasta 185 intentos por defecto."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-colas-de-mensajes-fallidos",
+          "order": 5,
+          "note": "Colas de mensajes fallidos (DLQ) de EventBridge: solo colas estándar."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-solucion-de-problemas",
+          "order": 6,
+          "note": "Solución de problemas: permisos de Lambda, ARN exactos y bucles infinitos."
+        },
+        {
+          "resourceSlug": "aws-cloudwatch-eventos-de-alarma",
+          "order": 7,
+          "note": "Eventos de alarma de CloudWatch: «CloudWatch Alarm State Change»."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-que-es",
+          "order": 8,
+          "note": "Qué es Systems Manager Automation: runbooks y acciones."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-eventbridge",
+          "order": 9,
+          "note": "Lanzar un runbook de Automation desde una regla de EventBridge."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-transformador-de-entrada",
+          "order": 10,
+          "note": "Pasar datos al runbook con un transformador de entrada."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-rol-de-servicio",
+          "order": 11,
+          "note": "Rol de servicio de Automation y prevención del suplente confuso."
+        },
+        {
+          "resourceSlug": "aws-config-remediacion",
+          "order": 12,
+          "note": "Corrección de recursos no conformes con AWS Config."
+        },
+        {
+          "resourceSlug": "aws-config-remediacion-automatica",
+          "order": 13,
+          "note": "Corrección automática de AWS Config: reintentos y estado de la ejecución."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-1",
+          "order": 14,
+          "note": "Guía de SOA-C03, dominio 1: tarea 1.2 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 15,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Operar en la nube es reaccionar a lo que ocurre sin esperar a una persona. Cuando una alarma salta, una instancia se detiene o un recurso deja de ser conforme, AWS emite un evento; una regla de EventBridge lo selecciona con un patrón y lo entrega a un destino que corrige el problema: un runbook de Systems Manager Automation, una función de Lambda o una corrección asociada a una regla de AWS Config. Lo difícil no es escribir la corrección sino que la regla coincida con lo correcto, tenga permisos, no pierda eventos y no se dispare a sí misma. En el examen SOA-C03, dominio 1, tarea 1.2 (identificar y remediar problemas con métricas de monitoreo y de disponibilidad), el enunciado describe un fallo y tú eliges el mecanismo y el ajuste. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Evento: CloudWatch envía a EventBridge un evento cuando una alarma cambia de estado («CloudWatch Alarm State Change»); los servicios de AWS emiten los suyos al bus por defecto.",
+            "Regla y patrón: el patrón selecciona por contenido; solo cuentan los campos que menciona y cada hoja es un arreglo.",
+            "Destino: hasta cinco por regla; Systems Manager Automation y Lambda (invocada de forma asíncrona) son destinos habituales.",
+            "Rol: EventBridge asume un rol de IAM con confianza en events.amazonaws.com; en Lambda el permiso va en la política de la función.",
+            "Transformador de entrada: extrae valores con rutas JSON y los pasa al destino con una plantilla.",
+            "Reintentos y DLQ: 24 horas y hasta 185 intentos por defecto; la DLQ es una cola SQS estándar.",
+            "Config: la corrección es un documento de Automation asociado a la regla, manual o automática, con reintentos."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "De la alarma al runbook",
+          "text": "CloudWatch envía a EventBridge un evento cada vez que una alarma se crea, cambia o se borra, y cuando cambia de estado (ALARM, OK, INSUFFICIENT_DATA) garantiza su entrega. Una regla con un patrón sobre ese evento (origen aws.cloudwatch, tipo de detalle «CloudWatch Alarm State Change», nombre de la alarma y valor del estado) puede tener como destino Systems Manager Automation: se elige el documento (runbook) y sus parámetros. Si falta un parámetro obligatorio, la regla se crea pero el destino no se ejecuta. EventBridge necesita un rol de IAM para llamar al destino, cuya política de confianza incluye events.amazonaws.com, y el runbook puede usar además un rol de servicio de Automation con permisos para las acciones que ejecuta. Para pasarle datos del evento, como el ID de la instancia, se usa un transformador de entrada con una ruta como $.detail.instance-id y una plantilla con el parámetro del runbook."
+        },
+        {
+          "type": "paragraph",
+          "title": "Lambda, Config y qué hacer cuando falla",
+          "text": "Una función de Lambda también puede ser el destino: EventBridge la invoca de forma asíncrona y necesita el permiso lambda:InvokeFunction en la política de la función, para el principal events.amazonaws.com y el ARN de la regla; si ese permiso falta, la regla coincide pero la función no se ejecuta. Con AWS Config, la corrección de un recurso no conforme se asocia a la regla mediante un documento de Automation, manual o automático; la automática admite reintentos (por ejemplo, 5 en 300 segundos) y describe-remediation-execution-status muestra el estado de cada ejecución. Si la entrega falla, EventBridge reintenta durante 24 horas y hasta 185 veces con retroceso exponencial y después descarta el evento; una DLQ (cola SQS estándar de la misma Región) conserva los fallidos, y las métricas FailedInvocations e InvocationsSentToDLQ permiten alarmar sobre ellos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Reglas que no coinciden y reglas que se repiten",
+          "text": "Si una regla no recibe el evento esperado, comprueba la estructura del patrón frente al evento y recuerda que la coincidencia es exacta: dos puntos y una barra en un ARN no son equivalentes. Una remediación debe coincidir solo con el estado incorrecto: una regla que corrige ACL de un bucket y también recibe el evento que genera la corrección entra en un bucle infinito que puede costar mucho. Del mismo modo, una regla que arranca instancias debe seleccionar «stopped» y no los estados «pending» o «running» que produce su propia acción. Para depurar, usa TestEventPattern o el Sandbox de la consola y revisa las métricas TriggeredRules, Invocations y FailedInvocations."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: reiniciar la capa web desde una alarma",
+          "text": "Un equipo quiere que la capa web se recupere sola. Paso 1: una alarma «web-cpu» cambia a ALARM y CloudWatch emite el evento de cambio de estado. Paso 2: una regla con un patrón (origen aws.cloudwatch, nombre que empieza por web- y estado ALARM) lo selecciona. Paso 3: el destino es un runbook de Automation de reinicio, con un transformador de entrada que pasa el ID de la instancia y un rol que EventBridge puede asumir. Paso 4: una DLQ estándar guarda los eventos no entregados y una alarma vigila FailedInvocations. Resultado: la corrección ocurre sin intervención y cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una regla de remediación como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const remediacion = {\n  patron: {\n    source: [\"aws.cloudwatch\"],\n    \"detail-type\": [\"CloudWatch Alarm State Change\"],\n    detail: { alarmName: [{ prefix: \"web-\" }], state: { value: [\"ALARM\"] } },\n  },\n  destino: { runbook: \"AWS-RestartEC2Instance\", entrada: { InstanceId: \"$.detail.configuration.metrics[0].metricStat.metric.dimensions.InstanceId\" } },\n  dlq: \"cola-estandar-de-eventos-fallidos\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "De la alarma a la corrección",
+          "code": "flowchart LR\n  A[\"Alarma de CloudWatch pasa a ALARM\"] --> V[\"Evento en el bus de EventBridge\"]\n  V --> R{\"Regla: el patrón coincide\"}\n  R -->|\"Sí\"| T[\"Destino: runbook de Automation o Lambda\"]\n  R -->|\"No\"| X[\"El evento se ignora\"]\n  T -->|\"Entrega fallida\"| D[\"Reintentos y DLQ estándar\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: una corrección que vuelve a disparar su propia regla",
+          "text": "El enunciado describe una regla que ejecuta una acción y, minutos después, cargos inesperados o miles de ejecuciones. Las opciones añaden destinos o reintentos. Comprueba primero si la acción genera un evento que coincide con la misma regla y estrecha el patrón al estado incorrecto."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: la función sin permiso para EventBridge",
+          "text": "Causa: crear la regla por API y no dar a la función el permiso lambda:InvokeFunction para events.amazonaws.com. Consecuencia: la regla coincide, pero la función no se invoca y no hay error visible en ella. Solución: comprueba la política con get-policy y añade el permiso con add-permission usando el ARN de la regla."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: no configurar una DLQ",
+          "text": "Causa: confiar en que los eventos no entregados se guardan solos. Consecuencia: tras 24 horas o 185 intentos el evento se descarta y la corrección nunca ocurre. Solución: configura una cola SQS estándar como DLQ del destino y alarma sobre FailedInvocations."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: un patrón demasiado amplio",
+          "text": "Causa: seleccionar todos los estados de un recurso en lugar del estado incorrecto. Consecuencia: la acción de corrección genera nuevos eventos que vuelven a coincidir y se produce un bucle con cargos inesperados. Solución: limita el patrón al estado que quieres corregir y prueba con TestEventPattern o el Sandbox."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Remediar un evento de forma automática con una regla de EventBridge que invoque Systems Manager Automation o Lambda, con permisos, transformación de entrada, DLQ y un patrón que no cause bucles. Esta unidad prepara el examen SOA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el evento, el destino y el dato que lo determina. Explica con tus palabras el diagrama «De la alarma a la corrección». Después responde: ¿qué ocurre con un evento que EventBridge no logra entregar si no hay DLQ?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La regla que no detecta la instancia detenida» y después el laboratorio guiado «Reglas que lanzan un runbook solo con las alarmas de producción»: usa el arnés para validar el patrón y probar los eventos de ejemplo. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Remediación sin bucles». Decide qué estados debe recibir cada regla y por qué. Criterio de paso: las pruebas pasan y justificas cada condición con las páginas de patrones y de solución de problemas."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una regla no recibe un evento, compara la estructura del patrón con la del evento y comprueba los valores exactos (como los ARN) con el arnés. Contrasta tu diagnóstico con las páginas oficiales y explica por qué fallaba el patrón original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: cómo se lanza un runbook desde un evento, qué permisos intervienen, qué hace un transformador de entrada, cuántos reintentos hace EventBridge por defecto y qué tipo de cola admite una DLQ. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una regla de Config marca como no conformes los volúmenes sin cifrar y el equipo quiere corregirlos solo. Decide entre corrección automática de Config y una regla de EventBridge con Lambda. Pregunta de cierre: un compañero propone que la regla reciba todos los cambios del recurso; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se crea una regla de EventBridge (con patrón de eventos o con programación) y se elige Systems Manager Automation como destino, con el documento (runbook) y sus parámetros. Si falta un parámetro obligatorio, la regla se crea pero el destino no se ejecuta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-1-3-tarjeta-01",
+      "title": "Tarjeta: runbook como destino",
+      "statement": "¿Cómo se lanza un runbook de Automation cuando ocurre un evento?",
+      "concepts": [
+        "Automation",
+        "runbook",
+        "destino"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "EventBridge necesita un rol de IAM para llamar al destino; su política de confianza incluye events.amazonaws.com (y ssm.amazonaws.com en el ejemplo de la guía). Además, el runbook puede usar un rol de servicio de Automation (AutomationAssumeRole) con los permisos de las acciones que ejecuta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-1-3-tarjeta-02",
+      "title": "Tarjeta: el rol del destino",
+      "statement": "¿Qué permisos hacen falta para que una regla lance un runbook?",
+      "concepts": [
+        "rol de IAM",
+        "AutomationAssumeRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Para extraer valores del evento con rutas JSON (por ejemplo $.detail.instance-id) y pasarlos al destino con una plantilla. En el tutorial de Automation, la plantilla { \"InstanceId\": [<instance>] } entrega el ID de la instancia al runbook AWS-CreateImage."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-1-3-tarjeta-03",
+      "title": "Tarjeta: transformador de entrada",
+      "statement": "¿Para qué sirve el transformador de entrada de una regla?",
+      "concepts": [
+        "transformador de entrada",
+        "ruta JSON"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Reintenta por defecto durante 24 horas y hasta 185 veces con retroceso exponencial; después descarta el evento. Para no perderlo se configura una DLQ, que debe ser una cola SQS estándar (no FIFO) de la misma Región; el mensaje conserva el código y el motivo del error."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-1-3-tarjeta-04",
+      "title": "Tarjeta: reintentos y DLQ",
+      "statement": "¿Qué pasa si EventBridge no entrega un evento a su destino?",
+      "concepts": [
+        "reintentos",
+        "DLQ",
+        "185"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El permiso de la función: su política basada en recursos debe permitir lambda:InvokeFunction a events.amazonaws.com con el ARN de la regla (se ve con get-policy y se añade con add-permission). Si la política tiene un campo SourceAccount, hay que quitarlo. EventBridge invoca a Lambda de forma asíncrona."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-1-3-tarjeta-05",
+      "title": "Tarjeta: Lambda como destino",
+      "statement": "¿Qué revisar si la regla se ejecuta pero Lambda no se invoca?",
+      "concepts": [
+        "lambda:InvokeFunction",
+        "add-permission"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Asocia a la regla una acción de corrección basada en un documento de Systems Manager Automation, administrado o propio. Puede ser manual o automática; la automática admite reintentos (por ejemplo, 5 en 300 segundos) y describe-remediation-execution-status detalla los fallos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-1-3-tarjeta-06",
+      "title": "Tarjeta: remediación de Config",
+      "statement": "¿Cómo corrige AWS Config un recurso no conforme?",
+      "concepts": [
+        "Config",
+        "corrección automática"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un bucle: si la acción vuelve a generar un evento que coincide con la misma regla, se repite sin fin y cuesta dinero; el patrón debe coincidir solo con el estado incorrecto. Y la coincidencia exacta: en un patrón, dos puntos y barra en un ARN no son equivalentes."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-1-3-tarjeta-07",
+      "title": "Tarjeta: bucles y ARN exactos",
+      "statement": "¿Qué dos fallos típicos tiene una regla de remediación?",
+      "concepts": [
+        "bucle infinito",
+        "ARN"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla: la instancia i-abcd1111 pasó a stopped.\nexport const patron = {\n  source: [\"aws.ec2\"],\n  \"detail-type\": [\"EC2 Instance State-change Notification\"],\n  resources: [\"arn:aws:ec2:us-east-1:123456789012:instance:i-abcd1111\"],\n  detail: { state: [\"stopped\"] },\n};\n",
+      "solution": {
+        "code": "// Regla: la instancia i-abcd1111 pasó a stopped.\nexport const patron = {\n  source: [\"aws.ec2\"],\n  \"detail-type\": [\"EC2 Instance State-change Notification\"],\n  resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/i-abcd1111\"],\n  detail: { state: [\"stopped\"] },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "El arnés dice que el patrón es válido, así que el defecto no está en su forma. Compara con aws.events.matches cada campo del patrón con el del evento de ejemplo."
+        },
+        {
+          "level": 2,
+          "text": "EventBridge compara los valores de forma exacta: un ARN con dos puntos antes del ID no es el mismo que uno con barra."
+        },
+        {
+          "level": 3,
+          "text": "En resources, escribe el ARN con instance/i-abcd1111 (barra) en lugar de instance:i-abcd1111 y no toques el resto."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe el evento de la instancia detenida",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  detenidaObjetivo: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendoObjetivo: ec2(\"running\", \"i-abcd1111\"),\n  detenidaOtra: ec2(\"stopped\", \"i-zzzz2222\"),\n  alarma: alarma(\"web-cpu\", \"ALARM\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.detenidaObjetivo), true, \"El patrón no recibe el evento de i-abcd1111 detenida\");"
+          }
+        },
+        {
+          "name": "no recibe otros estados, otras instancias ni alarmas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  detenidaObjetivo: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendoObjetivo: ec2(\"running\", \"i-abcd1111\"),\n  detenidaOtra: ec2(\"stopped\", \"i-zzzz2222\"),\n  alarma: alarma(\"web-cpu\", \"ALARM\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.corriendoObjetivo), false);\nassert.strictEqual(aws.events.matches(patron, eventos.detenidaOtra), false);\nassert.strictEqual(aws.events.matches(patron, eventos.alarma), false);"
+          }
+        },
+        {
+          "name": "conserva el origen y el estado stopped",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(patron.source, [\"aws.ec2\"]);\nassert.deepStrictEqual(patron.detail.state, [\"stopped\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-1-3-debug-01",
+      "title": "La regla que no detecta la instancia detenida",
+      "statement": "Una regla de EventBridge debe lanzar un runbook cuando la instancia `i-abcd1111` pase a `stopped`, y solo entonces: no con otro estado ni con otra instancia. El evento de ejemplo es un `EC2 Instance State-change Notification` del origen `aws.ec2` cuyo campo `resources` contiene el ARN `arn:aws:ec2:us-east-1:123456789012:instance/i-abcd1111`. El código inicial exporta el patrón (`export const patron = {...}`, con el modelo del evaluador events del arnés): el arnés lo da por válido, pero la regla no recibe el evento de ejemplo. Localiza el defecto contrastando el patrón con el evento y con la página de solución de problemas de EventBridge, y corrígelo con el cambio mínimo, sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.events.matches`. Recuerda: el patrón es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "patrón de eventos",
+        "ARN exacto",
+        "resources"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla: alarmas de producción que pasan a ALARM.\nexport const patron = {\n  source: [\"aws.cloudwatch\"],\n  \"detail-type\": \"CloudWatch Alarm State Change\",\n  detail: {\n    alarmName: [\"prod-\"],\n    state: { value: \"ALARM\" },\n  },\n};\n",
+      "solution": {
+        "code": "// Regla: alarmas de producción que pasan a ALARM.\nexport const patron = {\n  source: [\"aws.cloudwatch\"],\n  \"detail-type\": [\"CloudWatch Alarm State Change\"],\n  detail: {\n    alarmName: [{ prefix: \"prod-\" }],\n    state: { value: [\"ALARM\"] },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.events.validatePattern(patron) y prueba con aws.events.matches cada evento de ejemplo del enunciado. Empieza por lo que dice el validador."
+        },
+        {
+          "level": 2,
+          "text": "Hay tres defectos: el tipo de detalle y el valor del estado no son arreglos, y alarmName compara un valor exacto «prod-» en lugar de los nombres que empiezan por él."
+        },
+        {
+          "level": 3,
+          "text": "Pon \"detail-type\" y state.value como arreglos y cambia alarmName por [{ prefix: \"prod-\" }]."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe la alarma de producción que pasa a ALARM",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  recibe: alarma(\"prod-web-cpu\", \"ALARM\"),\n  recupera: alarma(\"prod-web-cpu\", \"OK\"),\n  sinDatos: alarma(\"prod-web-cpu\", \"INSUFFICIENT_DATA\"),\n  desarrollo: alarma(\"dev-web-cpu\", \"ALARM\"),\n  ec2: ec2(\"stopped\", \"i-abcd1111\"),\n  otroTipo: { source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm Configuration Change\", detail: { alarmName: \"prod-web-cpu\", state: { value: \"ALARM\" } } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.recibe), true, \"El patrón no recibe la alarma prod-web-cpu en ALARM\");"
+          }
+        },
+        {
+          "name": "no recibe las alarmas en OK ni sin datos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  recibe: alarma(\"prod-web-cpu\", \"ALARM\"),\n  recupera: alarma(\"prod-web-cpu\", \"OK\"),\n  sinDatos: alarma(\"prod-web-cpu\", \"INSUFFICIENT_DATA\"),\n  desarrollo: alarma(\"dev-web-cpu\", \"ALARM\"),\n  ec2: ec2(\"stopped\", \"i-abcd1111\"),\n  otroTipo: { source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm Configuration Change\", detail: { alarmName: \"prod-web-cpu\", state: { value: \"ALARM\" } } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.recupera), false);\nassert.strictEqual(aws.events.matches(patron, eventos.sinDatos), false);"
+          }
+        },
+        {
+          "name": "no recibe las alarmas de desarrollo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  recibe: alarma(\"prod-web-cpu\", \"ALARM\"),\n  recupera: alarma(\"prod-web-cpu\", \"OK\"),\n  sinDatos: alarma(\"prod-web-cpu\", \"INSUFFICIENT_DATA\"),\n  desarrollo: alarma(\"dev-web-cpu\", \"ALARM\"),\n  ec2: ec2(\"stopped\", \"i-abcd1111\"),\n  otroTipo: { source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm Configuration Change\", detail: { alarmName: \"prod-web-cpu\", state: { value: \"ALARM\" } } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.desarrollo), false);"
+          }
+        },
+        {
+          "name": "no recibe eventos de EC2 ni de otro tipo de alarma",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  recibe: alarma(\"prod-web-cpu\", \"ALARM\"),\n  recupera: alarma(\"prod-web-cpu\", \"OK\"),\n  sinDatos: alarma(\"prod-web-cpu\", \"INSUFFICIENT_DATA\"),\n  desarrollo: alarma(\"dev-web-cpu\", \"ALARM\"),\n  ec2: ec2(\"stopped\", \"i-abcd1111\"),\n  otroTipo: { source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm Configuration Change\", detail: { alarmName: \"prod-web-cpu\", state: { value: \"ALARM\" } } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.ec2), false);\nassert.strictEqual(aws.events.matches(patron, eventos.otroTipo), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u4-1-3-lab-guiado-01",
+      "title": "Reglas que lanzan un runbook solo con las alarmas de producción",
+      "statement": "CloudWatch envía a EventBridge un evento cada vez que una alarma cambia de estado: tiene `source` `aws.cloudwatch`, `detail-type` `CloudWatch Alarm State Change` y un `detail` con `alarmName` y `state: { value }` (`ALARM`, `OK` o `INSUFFICIENT_DATA`). Una regla debe lanzar un runbook de Automation únicamente cuando una alarma cuyo nombre empiece por `prod-` pase a `ALARM`: ni las que se recuperan (`OK`), ni las que quedan sin datos, ni las de otros entornos (`dev-...`), ni los eventos de otro tipo ni los de otros servicios. El código inicial exporta un patrón con defectos: corrígelo con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado (`export const patron = { … }`). Recuerda: la forma del patrón (arreglos, anidamiento que repite el del evento y operadores como prefix) es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "CloudWatch Alarm State Change",
+        "patrón de eventos",
+        "prefix"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Remediaciones: reinicio por alarma y arranque de instancias detenidas.\nexport const reglas = {\n  alarma: {\n    source: [\"aws.cloudwatch\"],\n    \"detail-type\": [\"CloudWatch Alarm State Change\"],\n    detail: {\n      alarmName: [\"web-\"],\n      state: [\"ALARM\"],\n    },\n  },\n  arranque: {\n    source: [\"aws.ec2\"],\n    \"detail-type\": [\"EC2 Instance State-change Notification\"],\n  },\n};\n",
+      "solution": {
+        "code": "// Remediaciones: reinicio por alarma y arranque de instancias detenidas.\nexport const reglas = {\n  alarma: {\n    source: [\"aws.cloudwatch\"],\n    \"detail-type\": [\"CloudWatch Alarm State Change\"],\n    detail: {\n      alarmName: [{ prefix: \"web-\" }],\n      state: { value: [\"ALARM\"] },\n    },\n  },\n  arranque: {\n    source: [\"aws.ec2\"],\n    \"detail-type\": [\"EC2 Instance State-change Notification\"],\n    detail: {\n      state: [\"stopped\"],\n    },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "las dos reglas son válidas para el arnés",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(reglas.alarma), []);\nassert.deepStrictEqual(aws.events.validatePattern(reglas.arranque), []);"
+          }
+        },
+        {
+          "name": "la regla alarma recibe las alarmas web en ALARM",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  alarmaWeb: alarma(\"web-cpu\", \"ALARM\"),\n  alarmaWebOk: alarma(\"web-cpu\", \"OK\"),\n  alarmaWebSinDatos: alarma(\"web-cpu\", \"INSUFFICIENT_DATA\"),\n  alarmaBd: alarma(\"bd-cpu\", \"ALARM\"),\n  detenida: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendo: ec2(\"running\", \"i-abcd1111\"),\n  pendiente: ec2(\"pending\", \"i-abcd1111\"),\n  deteniendo: ec2(\"stopping\", \"i-abcd1111\"),\n  terminada: ec2(\"terminated\", \"i-abcd1111\"),\n};\nassert.strictEqual(aws.events.matches(reglas.alarma, eventos.alarmaWeb), true, \"Falta la alarma web-cpu en ALARM\");"
+          }
+        },
+        {
+          "name": "la regla alarma no recibe OK, sin datos ni otras capas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  alarmaWeb: alarma(\"web-cpu\", \"ALARM\"),\n  alarmaWebOk: alarma(\"web-cpu\", \"OK\"),\n  alarmaWebSinDatos: alarma(\"web-cpu\", \"INSUFFICIENT_DATA\"),\n  alarmaBd: alarma(\"bd-cpu\", \"ALARM\"),\n  detenida: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendo: ec2(\"running\", \"i-abcd1111\"),\n  pendiente: ec2(\"pending\", \"i-abcd1111\"),\n  deteniendo: ec2(\"stopping\", \"i-abcd1111\"),\n  terminada: ec2(\"terminated\", \"i-abcd1111\"),\n};\nassert.strictEqual(aws.events.matches(reglas.alarma, eventos.alarmaWebOk), false);\nassert.strictEqual(aws.events.matches(reglas.alarma, eventos.alarmaWebSinDatos), false);\nassert.strictEqual(aws.events.matches(reglas.alarma, eventos.alarmaBd), false);"
+          }
+        },
+        {
+          "name": "la regla alarma no recibe eventos de EC2",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  alarmaWeb: alarma(\"web-cpu\", \"ALARM\"),\n  alarmaWebOk: alarma(\"web-cpu\", \"OK\"),\n  alarmaWebSinDatos: alarma(\"web-cpu\", \"INSUFFICIENT_DATA\"),\n  alarmaBd: alarma(\"bd-cpu\", \"ALARM\"),\n  detenida: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendo: ec2(\"running\", \"i-abcd1111\"),\n  pendiente: ec2(\"pending\", \"i-abcd1111\"),\n  deteniendo: ec2(\"stopping\", \"i-abcd1111\"),\n  terminada: ec2(\"terminated\", \"i-abcd1111\"),\n};\nassert.strictEqual(aws.events.matches(reglas.alarma, eventos.detenida), false);"
+          }
+        },
+        {
+          "name": "la regla arranque recibe la instancia detenida",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  alarmaWeb: alarma(\"web-cpu\", \"ALARM\"),\n  alarmaWebOk: alarma(\"web-cpu\", \"OK\"),\n  alarmaWebSinDatos: alarma(\"web-cpu\", \"INSUFFICIENT_DATA\"),\n  alarmaBd: alarma(\"bd-cpu\", \"ALARM\"),\n  detenida: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendo: ec2(\"running\", \"i-abcd1111\"),\n  pendiente: ec2(\"pending\", \"i-abcd1111\"),\n  deteniendo: ec2(\"stopping\", \"i-abcd1111\"),\n  terminada: ec2(\"terminated\", \"i-abcd1111\"),\n};\nassert.strictEqual(aws.events.matches(reglas.arranque, eventos.detenida), true, \"Falta la instancia stopped\");"
+          }
+        },
+        {
+          "name": "la regla arranque no recibe los estados que genera su propia acción",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  alarmaWeb: alarma(\"web-cpu\", \"ALARM\"),\n  alarmaWebOk: alarma(\"web-cpu\", \"OK\"),\n  alarmaWebSinDatos: alarma(\"web-cpu\", \"INSUFFICIENT_DATA\"),\n  alarmaBd: alarma(\"bd-cpu\", \"ALARM\"),\n  detenida: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendo: ec2(\"running\", \"i-abcd1111\"),\n  pendiente: ec2(\"pending\", \"i-abcd1111\"),\n  deteniendo: ec2(\"stopping\", \"i-abcd1111\"),\n  terminada: ec2(\"terminated\", \"i-abcd1111\"),\n};\nassert.strictEqual(aws.events.matches(reglas.arranque, eventos.pendiente), false, \"pending provocaría un bucle\");\nassert.strictEqual(aws.events.matches(reglas.arranque, eventos.corriendo), false, \"running provocaría un bucle\");"
+          }
+        },
+        {
+          "name": "la regla arranque no recibe stopping, terminated ni alarmas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ec2 = (state, id) => ({ source: \"aws.ec2\", \"detail-type\": \"EC2 Instance State-change Notification\", resources: [\"arn:aws:ec2:us-east-1:123456789012:instance/\" + id], detail: { \"instance-id\": id, state } });\nconst alarma = (nombre, valor) => ({ source: \"aws.cloudwatch\", \"detail-type\": \"CloudWatch Alarm State Change\", resources: [\"arn:aws:cloudwatch:us-east-1:123456789012:alarm:\" + nombre], detail: { alarmName: nombre, state: { value: valor }, previousState: { value: \"OK\" } } });\nconst eventos = {\n  alarmaWeb: alarma(\"web-cpu\", \"ALARM\"),\n  alarmaWebOk: alarma(\"web-cpu\", \"OK\"),\n  alarmaWebSinDatos: alarma(\"web-cpu\", \"INSUFFICIENT_DATA\"),\n  alarmaBd: alarma(\"bd-cpu\", \"ALARM\"),\n  detenida: ec2(\"stopped\", \"i-abcd1111\"),\n  corriendo: ec2(\"running\", \"i-abcd1111\"),\n  pendiente: ec2(\"pending\", \"i-abcd1111\"),\n  deteniendo: ec2(\"stopping\", \"i-abcd1111\"),\n  terminada: ec2(\"terminated\", \"i-abcd1111\"),\n};\nassert.strictEqual(aws.events.matches(reglas.arranque, eventos.deteniendo), false);\nassert.strictEqual(aws.events.matches(reglas.arranque, eventos.terminada), false);\nassert.strictEqual(aws.events.matches(reglas.arranque, eventos.alarmaWeb), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u4-1-3-lab-autonomo-01",
+      "title": "Remediación sin bucles: alarmas del nivel web e instancias detenidas",
+      "statement": "Un equipo automatiza dos remediaciones con reglas de EventBridge, que el código inicial exporta como `export const reglas = { alarma: {…}, arranque: {…} }` con defectos. (1) La regla `alarma` lanza un runbook de reinicio cuando una alarma de CloudWatch cuyo nombre empiece por `web-` pase a `ALARM` (evento `CloudWatch Alarm State Change`, origen `aws.cloudwatch`, con `detail.alarmName` y `detail.state.value`); no debe recibir las alarmas en `OK` ni `INSUFFICIENT_DATA`, ni las de otras capas (`bd-...`), ni eventos de EC2. (2) La regla `arranque` arranca una instancia cuando pasa a `stopped` (evento `EC2 Instance State-change Notification`, origen `aws.ec2`, con `detail.state`): debe coincidir solo con `stopped`, porque la acción de arrancar genera los eventos `pending` y `running`, y una regla que también los recibiera volvería a dispararse con su propia acción; tampoco `stopping` ni `terminated`. Corrige las dos reglas con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado ni la forma de objeto con esas dos claves. Recuerda: la forma del patrón es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "remediación automática",
+        "bucle infinito",
+        "patrón de eventos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un correo al operador de guardia para que reinicie la instancia a mano",
+            "explanation": "Descartada: sigue dependiendo de una persona."
+          },
+          {
+            "id": "b",
+            "text": "Una consulta de Logs Insights programada cada hora",
+            "explanation": "Descartada: no reacciona al cambio de estado de la alarma."
+          },
+          {
+            "id": "c",
+            "text": "Una regla de EventBridge con el evento de la alarma y un runbook de Automation como destino",
+            "explanation": "Es la correcta: el evento de la alarma lanza el runbook sin intervención."
+          },
+          {
+            "id": "d",
+            "text": "Una regla de Config con corrección manual",
+            "explanation": "Descartada: la corrección manual espera a que alguien la ejecute."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-01",
+      "title": "Reiniciar sola la instancia cuando salta la alarma",
+      "statement": "Cuando una alarma de CloudWatch pasa a ALARM, un equipo quiere reiniciar la instancia sin intervención humana. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Automation",
+        "alarma"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear una alarma de CloudWatch sobre cada recurso no conforme",
+            "explanation": "Descartada: la alarma avisa, pero no corrige el recurso."
+          },
+          {
+            "id": "b",
+            "text": "Asociar a la regla una acción de corrección automática basada en un documento de Automation",
+            "explanation": "Es la correcta: Config aplica la corrección con documentos de Systems Manager."
+          },
+          {
+            "id": "c",
+            "text": "Elegir la corrección manual y esperar a que alguien la lance",
+            "explanation": "Descartada: no es automática."
+          },
+          {
+            "id": "d",
+            "text": "Subir el número de reglas de Config sin acción asociada",
+            "explanation": "Descartada: evaluar más no corrige ningún recurso."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-02",
+      "title": "Corregir solos los recursos que Config marca como no conformes",
+      "statement": "Una regla de AWS Config marca recursos como no conformes y el equipo quiere que se corrijan solos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "AWS Config",
+        "remediación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Que la política de la función permita lambda:InvokeFunction a events.amazonaws.com para la regla",
+            "explanation": "Es la correcta: sin ese permiso EventBridge no puede invocarla."
+          },
+          {
+            "id": "b",
+            "text": "La memoria asignada a la función de destino y su tiempo de espera",
+            "explanation": "Descartada: no impide que EventBridge la invoque."
+          },
+          {
+            "id": "c",
+            "text": "El tiempo de retención de los registros de CloudWatch de la función",
+            "explanation": "Descartada: afecta a los registros, no a la invocación."
+          },
+          {
+            "id": "d",
+            "text": "El número de consumidores de una cola de SQS asociada",
+            "explanation": "Descartada: la función no lee ninguna cola en este caso."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-03",
+      "title": "La regla se ejecuta pero Lambda no se invoca",
+      "statement": "Una regla de EventBridge coincide con los eventos, pero su función de Lambda de destino nunca se invoca. ¿Qué es lo MÁS adecuado comprobar primero?",
+      "concepts": [
+        "Lambda",
+        "permiso de recurso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Configurar una cola FIFO como DLQ del destino",
+            "explanation": "Descartada: una DLQ de EventBridge solo puede ser estándar."
+          },
+          {
+            "id": "b",
+            "text": "Quitar la política de reintentos del destino",
+            "explanation": "Descartada: los eventos se perderían antes."
+          },
+          {
+            "id": "c",
+            "text": "Crear una segunda regla idéntica sin destino",
+            "explanation": "Descartada: una regla sin destino no conserva ningún evento."
+          },
+          {
+            "id": "d",
+            "text": "Configurar una cola SQS estándar como DLQ del destino",
+            "explanation": "Es la correcta: recibe los eventos que no se entregaron para tratarlos después."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-04",
+      "title": "No perder los eventos que no se pudieron entregar",
+      "statement": "Un destino de una regla queda no disponible durante horas y el equipo no quiere perder los eventos que no se entreguen. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "DLQ",
+        "reintentos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Escribir el ID de cada instancia a mano en la regla",
+            "explanation": "Descartada: no escala y obliga a una regla por instancia."
+          },
+          {
+            "id": "b",
+            "text": "Un filtro de métricas de CloudWatch Logs sobre el evento",
+            "explanation": "Descartada: los filtros de métricas no pasan parámetros a un runbook."
+          },
+          {
+            "id": "c",
+            "text": "Un transformador de entrada que extraiga detail.instance-id y lo pase como parámetro InstanceId",
+            "explanation": "Es la correcta: así el runbook recibe el ID del evento."
+          },
+          {
+            "id": "d",
+            "text": "Una DLQ que guarde el evento original del destino",
+            "explanation": "Descartada: la DLQ solo recibe eventos que no se entregaron."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-05",
+      "title": "Pasar el ID de la instancia al runbook",
+      "statement": "Un runbook de Automation necesita el ID de la instancia que cambió de estado, que viene en el evento. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "transformador de entrada",
+        "InstanceId"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Añadir más destinos a la misma regla",
+            "explanation": "Descartada: multiplica las acciones y agrava el bucle."
+          },
+          {
+            "id": "b",
+            "text": "Reescribir el patrón para que solo coincida con el estado incorrecto",
+            "explanation": "Es la correcta: la acción deja de generar eventos que coincidan."
+          },
+          {
+            "id": "c",
+            "text": "Ampliar la ventana de reintentos del destino a 24 horas",
+            "explanation": "Descartada: los reintentos no cortan un bucle de eventos."
+          },
+          {
+            "id": "d",
+            "text": "Mover la regla a un bus de eventos distinto",
+            "explanation": "Descartada: el evento seguiría coincidiendo con el patrón."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-06",
+      "title": "La corrección que dispara la misma regla una y otra vez",
+      "statement": "Una regla detecta un cambio en los permisos de un bucket y ejecuta una corrección, pero la propia corrección genera un evento que vuelve a coincidir con la regla. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "bucle infinito",
+        "patrón de eventos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una cola FIFO es válida como DLQ de un destino",
+            "explanation": "No cumple: solo se admiten colas estándar."
+          },
+          {
+            "id": "b",
+            "text": "Por defecto reintenta el envío durante 24 horas y hasta 185 veces",
+            "explanation": "Cumple: es la política de reintentos por defecto del destino."
+          },
+          {
+            "id": "c",
+            "text": "Los eventos fallidos van siempre a una DLQ, sin configurarla",
+            "explanation": "No cumple: solo van si se configura una DLQ en el destino."
+          },
+          {
+            "id": "d",
+            "text": "Tras agotar los reintentos, EventBridge los repite indefinidamente",
+            "explanation": "No cumple: tras agotarlos descarta el evento."
+          },
+          {
+            "id": "e",
+            "text": "Una regla admite hasta cinco destinos",
+            "explanation": "Cumple: es el límite de destinos por regla."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-07",
+      "title": "Dos hechos sobre destinos y reintentos de EventBridge",
+      "statement": "Un equipo repasa cómo entrega eventos EventBridge. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "reintentos",
+        "destinos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El rol del destino debe poder ser asumido por EventBridge, con events.amazonaws.com en su política de confianza",
+            "explanation": "Cumple: sin esa confianza la regla no puede llamar al destino."
+          },
+          {
+            "id": "b",
+            "text": "Los runbooks solo pueden lanzarse desde la consola de Systems Manager",
+            "explanation": "No cumple: también pueden ser destino de una regla de EventBridge."
+          },
+          {
+            "id": "c",
+            "text": "Si falta un parámetro obligatorio, la regla lo rellena con un valor por defecto",
+            "explanation": "No cumple: la regla se crea pero el destino no se ejecuta."
+          },
+          {
+            "id": "d",
+            "text": "El destino de Automation no necesita ningún rol de IAM",
+            "explanation": "No cumple: EventBridge necesita permisos para lanzar el runbook."
+          },
+          {
+            "id": "e",
+            "text": "AmazonSSMAutomationRole cubre las funciones de Lambda cuyo nombre empieza por Automation",
+            "explanation": "Cumple: para otros nombres hace falta una política adicional."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-1-3-quiz-08",
+      "title": "Dos hechos sobre Automation y sus permisos",
+      "statement": "Un equipo configura un runbook de Automation como destino de una regla. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Automation",
+        "rol de IAM"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-1-3-reflexion-01",
+      "title": "Reflexión: qué remediaría yo solo y qué dejaría a una persona",
+      "statement": "Elige una carga que conozcas (por ejemplo, una web con instancias de EC2, una base de datos y alarmas de CloudWatch) y escribe un registro breve de decisión sobre qué problema remediarías de forma automática con EventBridge, en 5 a 7 líneas:\n\n1) Decisión: qué evento dispara la regla, qué destino ejecuta la corrección (un runbook de Automation o una función de Lambda) y qué dato del evento decide si se actúa.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, avisar por correo a una persona o una corrección manual de Config) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (el rol y sus permisos, una DLQ, una alarma sobre las invocaciones fallidas y el patrón para evitar bucles).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Excelencia operativa) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, el evento, el destino y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "remediación automática",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-transform-target-input.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-cwe-target.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-tutorial-eventbridge-input-transformers.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+        "https://docs.aws.amazon.com/config/latest/developerguide/setup-autoremediation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}

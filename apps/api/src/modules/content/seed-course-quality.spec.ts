@@ -1026,7 +1026,7 @@ describe("guarda de calidad de las preguntas tipo examen AWS", () => {
  * archivo ya tiene al menos un QUIZ, es decir, cuyo paquete ya se empezó.
  */
 
-const PACKAGE_STAGE_IDS: readonly number[] = [100, 101, 102, 103];
+const PACKAGE_STAGE_IDS: readonly number[] = [100, 101, 102, 103, 104];
 const A1_STAGE_ID = 101;
 const A1_CERTIFICATION = "CLF-C02";
 
@@ -1158,6 +1158,29 @@ const PACKAGE_RULES: Readonly<Record<string, PackageRule>> = {
   "AWS-U3.7.3": { practice: "arnés", memory: false },
   "AWS-U3.7.4": { practice: "arnés", memory: false },
   "AWS-U3.8.1": { practice: "preparación", memory: false },
+  // A4 (SOA-C03): práctica provisional por unidad; ajustar al construir cada una (sprint 20).
+  "AWS-U4.1.1": { practice: "excepción", memory: true },
+  "AWS-U4.1.2": { practice: "excepción", memory: false },
+  "AWS-U4.1.3": { practice: "arnés", memory: false },
+  "AWS-U4.1.4": { practice: "excepción", memory: true },
+  "AWS-U4.2.1": { practice: "excepción", memory: false },
+  "AWS-U4.2.2": { practice: "excepción", memory: true },
+  "AWS-U4.2.3": { practice: "excepción", memory: false },
+  "AWS-U4.3.1": { practice: "excepción", memory: true },
+  "AWS-U4.3.2": { practice: "excepción", memory: false },
+  "AWS-U4.3.3": { practice: "excepción", memory: true },
+  "AWS-U4.4.1": { practice: "arnés", memory: false },
+  "AWS-U4.4.2": { practice: "excepción", memory: false },
+  "AWS-U4.4.3": { practice: "excepción", memory: false },
+  "AWS-U4.4.4": { practice: "excepción", memory: true },
+  "AWS-U4.5.1": { practice: "arnés", memory: false },
+  "AWS-U4.5.2": { practice: "excepción", memory: false },
+  "AWS-U4.5.3": { practice: "excepción", memory: true },
+  "AWS-U4.6.1": { practice: "arnés", memory: false },
+  "AWS-U4.6.2": { practice: "excepción", memory: false },
+  "AWS-U4.6.3": { practice: "excepción", memory: false },
+  "AWS-U4.6.4": { practice: "arnés", memory: false },
+  "AWS-U4.7.1": { practice: "preparación", memory: false },
 };
 
 type PackageLesson = Pick<ContentSeedLesson, "slug" | "content" | "steps">;
@@ -1487,25 +1510,25 @@ const without = (
 ): CourseSeedExercise[] => exercises.filter((exercise) => !predicate(exercise));
 
 describe("guarda de completitud del paquete de las unidades AWS", () => {
-  it("la tabla PACKAGE_RULES tiene las 112 unidades de A0, A1, A2 y A3 del esqueleto", () => {
+  it("la tabla PACKAGE_RULES tiene las 134 unidades de A0, A1, A2, A3 y A4 del esqueleto", () => {
     const skeletonCodes = skeleton.stages
       .filter((stage) => PACKAGE_STAGE_IDS.includes(stage.id))
       .flatMap((stage) => stage.modules.flatMap((module) => module.units.map((unit) => unit.code)));
 
-    expect(Object.keys(PACKAGE_RULES)).toHaveLength(112);
+    expect(Object.keys(PACKAGE_RULES)).toHaveLength(134);
     expect([...Object.keys(PACKAGE_RULES)].sort()).toEqual([...skeletonCodes].sort());
   });
 
-  it("la tabla marca 50 unidades con MEMORY y reparte las prácticas de A0, A1, A2 y A3", () => {
+  it("la tabla marca 50 unidades con MEMORY y reparte las prácticas de A0, A1, A2, A3 y A4", () => {
     const rules = Object.values(PACKAGE_RULES);
     const count = (practice: PracticeKind): number =>
       rules.filter((rule) => rule.practice === practice).length;
 
-    expect(rules.filter((rule) => rule.memory)).toHaveLength(50);
+    expect(rules.filter((rule) => rule.memory)).toHaveLength(57);
     expect(count("diagnóstico")).toBe(1);
-    expect(count("preparación")).toBe(4);
-    expect(count("arnés")).toBe(30);
-    expect(count("excepción")).toBe(77);
+    expect(count("preparación")).toBe(5);
+    expect(count("arnés")).toBe(35);
+    expect(count("excepción")).toBe(93);
   });
 
   it("una unidad de arnés completa no tiene problemas", () => {
