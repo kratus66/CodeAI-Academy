@@ -1,0 +1,1275 @@
+{
+  "code": "AWS-U3.4.3",
+  "lessons": [
+    {
+      "slug": "aws-u3-4-3-step-functions-en-aplicaciones-flujos-standard-y-express",
+      "title": "Step Functions en aplicaciones: flujos Standard y Express",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-step-functions-estandar-vs-express",
+          "order": 0,
+          "note": "Elegir entre flujos Standard y Express."
+        },
+        {
+          "resourceSlug": "aws-step-functions-errores",
+          "order": 1,
+          "note": "Errores, reintentos (Retry) y estados alternativos (Catch)."
+        },
+        {
+          "resourceSlug": "aws-step-functions-patrones-de-integracion",
+          "order": 2,
+          "note": "Patrones de integración: Request Response, .sync y .waitForTaskToken."
+        },
+        {
+          "resourceSlug": "aws-step-functions-asl",
+          "order": 3,
+          "note": "Lenguaje Amazon States Language."
+        },
+        {
+          "resourceSlug": "aws-step-functions-maquinas-de-estado",
+          "order": 4,
+          "note": "Máquinas de estado y sus estados."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 5,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Step Functions orquesta un proceso como una máquina de estados definida en Amazon States Language: cada estado hace una tarea, decide, espera o ejecuta ramas, y los errores se tratan con Retry y Catch en lugar de código propio. El tipo de flujo marca las garantías: Standard (exactamente una vez, hasta un año) o Express (al menos una vez, hasta cinco minutos, alto volumen). En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para aplicaciones alojadas en AWS, el enunciado describe un proceso con duración, volumen y garantías, y tú eliges el tipo de flujo, el patrón de integración y el tratamiento de errores. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Standard: hasta un año, exactamente una vez, historial de 90 días, se factura por transiciones; para acciones no idempotentes.",
+            "Express: hasta cinco minutos, al menos una vez (asíncrono) o como máximo una (síncrono), por ejecuciones, duración y memoria; para eventos de alto volumen.",
+            "Tipo de flujo: inmutable tras crear la máquina.",
+            "Integraciones: Request Response, Run a Job (.sync) y Wait for Callback (.waitForTaskToken); Express solo admite Request Response.",
+            "Retry: ErrorEquals, IntervalSeconds (1), MaxAttempts (3), BackoffRate (2,0), MaxDelaySeconds y JitterStrategy.",
+            "Catch: ErrorEquals, Next y ResultPath; States.ALL va solo y en el último catcher.",
+            "Errores: Task, Parallel y Map admiten Retry y Catch; sin ellos, el error hace fallar la ejecución."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Standard frente a Express",
+          "text": "Al crear una máquina de estados se elige su tipo, Standard (por defecto) o Express, y no se puede cambiar después. Los flujos Standard son ideales para procesos duraderos y auditables de hasta un año; conservan el historial completo hasta 90 días tras terminar y siguen un modelo de exactamente una vez, por lo que sirven para acciones no idempotentes como cobrar un pago o iniciar un clúster; se facturan por transiciones de estado. Los flujos Express son ideales para cargas de eventos de alto volumen (ingesta de IoT, procesamiento de flujos de datos, backends móviles), duran como máximo cinco minutos, siguen un modelo de al menos una vez (asíncronos) o como máximo una (síncronos), encajan con acciones idempotentes y se facturan por número de ejecuciones, duración y memoria. Ambos admiten las mismas integraciones, pero Express no admite los patrones .sync ni .waitForTaskToken."
+        },
+        {
+          "type": "paragraph",
+          "title": "Patrones de integración",
+          "text": "El patrón de integración con un servicio se controla por cómo se escribe el URI del campo Resource de la tarea. Request Response llama al servicio y pasa al siguiente estado en cuanto recibe la respuesta HTTP, sin esperar a que termine ningún trabajo. Run a Job (.sync) llama al servicio y espera a que el trabajo termine, por ejemplo en AWS Batch, Athena o CodeBuild. Wait for Callback (.waitForTaskToken) llama al servicio con un token de tarea y espera a que ese token se devuelva con una carga, por ejemplo con SQS, SNS, Lambda o EventBridge. No todos los servicios admiten todos los patrones: Lambda, SQS y SNS admiten Request Response y callback, y Batch y Athena admiten Request Response y .sync."
+        },
+        {
+          "type": "paragraph",
+          "title": "Errores: Retry y Catch",
+          "text": "Todos los estados salvo Pass y Wait pueden dar error por una definición mal hecha, un fallo de tarea o un problema transitorio, y por defecto el error hace fallar la ejecución. Task, Parallel y Map admiten un campo Retry con retriers que se recorren en orden: ErrorEquals (obligatorio), IntervalSeconds (1 por defecto), MaxAttempts (3 por defecto; 0 no reintenta), BackoffRate (2,0 por defecto), MaxDelaySeconds y JitterStrategy (FULL o NONE). Si no hay Retry o los reintentos se agotan, se recorren los catchers del campo Catch, que llevan a un estado alternativo con Next y, opcionalmente, ResultPath. Los nombres de error distinguen mayúsculas y los predefinidos empiezan por States.; States.ALL coincide con cualquier error conocido, debe ir solo y en el último elemento de la lista, y no atrapa States.DataLimitExceeded ni States.Runtime."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un cobro que no se puede repetir",
+          "text": "Un proceso de pedido cobra, envía y notifica. Paso 1: como el cobro no es idempotente y el proceso puede esperar una aprobación, elige un flujo Standard. Paso 2: el cobro es una tarea de Lambda con Retry para States.Timeout (3 intentos con espera creciente) y un Catch con States.ALL hacia un estado de fallo. Paso 3: un estado Choice envía los pedidos grandes a una espera de aprobación y deja un Default para el resto. Paso 4: la notificación se hace en un Parallel de dos ramas. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Un reintento y un estado alternativo como valores (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const cobro = {\n  tipoDeFlujo: \"Standard\",\n  retry: [{ ErrorEquals: [\"States.Timeout\"], IntervalSeconds: 2, MaxAttempts: 3, BackoffRate: 2 }],\n  catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"Rechazado\" }],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Standard o Express",
+          "code": "flowchart TB\n  N{\"Proceso\"} -->|\"Dura horas o días, no idempotente\"| S[\"Standard: exactamente una vez\"]\n  N -->|\"Alto volumen, menos de cinco minutos\"| E[\"Express: al menos una vez\"]\n  S --> I[\"Admite Request Response, .sync y .waitForTaskToken\"]\n  E --> R[\"Solo Request Response\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar Express para una acción que no se puede repetir",
+          "text": "El enunciado describe un cobro o un alta que no debe ejecutarse dos veces y ofrece un flujo Express por su coste. Comprueba primero si la acción es idempotente: Express puede ejecutar más de una vez."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: colocar States.ALL antes que otros retriers",
+          "text": "Causa: poner el comodín al principio de Retry o de Catch. Consecuencia: la definición no es válida y el comodín taparía a los demás. Solución: pon States.ALL solo y en el último elemento de la lista."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: usar .sync en un flujo Express",
+          "text": "Causa: esperar a que termine un trabajo desde un flujo Express. Consecuencia: Express no admite los patrones .sync ni .waitForTaskToken. Solución: usa un flujo Standard cuando necesites esperar un trabajo o un callback."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: un Choice sin Default",
+          "text": "Causa: no prever el caso en que ninguna regla se cumple. Consecuencia: la ejecución falla al no poder hacer la transición. Solución: añade un estado por defecto con Default."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre flujos Standard y Express, los patrones de integración y el tratamiento de errores con Retry y Catch al diseñar una máquina de estados. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la decisión y el dato que la determina. Explica con tus palabras el diagrama «Standard o Express». Después responde: ¿por qué un cobro no debe orquestarse con un flujo Express?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El reintento comodín que tapa a los demás» y después el laboratorio guiado «Aprobación y cobro de un pedido»: usa el arnés para leer los problemas y los estados alcanzables antes de cambiar nada. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Procesar las líneas de un pedido con Map». Decide qué estados sobran, qué transiciones faltan y dónde captar el error. Criterio de paso: las pruebas pasan y justificas cada cambio con la página de manejo de errores."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando el arnés señale un problema en una máquina de estados, lee la ruta del estado y el mensaje antes de editar. Contrasta tu diagnóstico con las páginas oficiales y explica por qué fallaba la definición original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué garantiza cada tipo de flujo y su duración máxima, qué tres patrones de integración existen, qué valores por defecto tiene un retrier y dónde va States.ALL. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un flujo debe lanzar un trabajo de AWS Batch, esperar a que termine y notificar el resultado. Decide el tipo de flujo, el patrón de integración y qué error captas. Pregunta de cierre: un compañero propone un flujo Express porque es más barato para un proceso de aprobación de varios días; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Para flujos duraderos y auditables de hasta un año; conserva el historial completo hasta 90 días. Sigue un modelo de exactamente una vez (tareas y estados no se ejecutan más de una vez salvo que haya Retry), por lo que sirve para acciones no idempotentes como cobrar. Se factura por transiciones de estado."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-3-tarjeta-01",
+      "title": "Tarjeta: flujo Standard",
+      "statement": "¿Para qué sirve un flujo Standard y qué garantiza?",
+      "concepts": [
+        "Standard",
+        "exactamente una vez"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Para cargas de eventos de alto volumen, como ingesta de IoT o backends móviles, de hasta cinco minutos. Los asíncronos siguen un modelo de al menos una vez y los síncronos de como máximo una vez; encajan con acciones idempotentes. Se factura por ejecuciones, duración y memoria."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-3-tarjeta-02",
+      "title": "Tarjeta: flujo Express",
+      "statement": "¿Para qué sirve un flujo Express y qué garantiza?",
+      "concepts": [
+        "Express",
+        "al menos una vez"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "No: el tipo (Standard o Express) no se puede actualizar tras crearla. Ambos se definen con Amazon States Language y pueden iniciarse por eventos de API Gateway, reglas de IoT y más de 140 orígenes de EventBridge."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-3-tarjeta-03",
+      "title": "Tarjeta: tipo inmutable",
+      "statement": "¿Se puede cambiar el tipo de una máquina de estados?",
+      "concepts": [
+        "tipo de flujo",
+        "inmutable"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Request Response (llama al servicio y pasa al siguiente estado al recibir la respuesta HTTP), Run a Job (.sync, espera a que termine el trabajo) y Wait for Callback (.waitForTaskToken, espera a que se devuelva el token con una carga). Express solo admite Request Response."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-3-tarjeta-04",
+      "title": "Tarjeta: patrones de integración",
+      "statement": "¿Qué tres patrones de integración existen?",
+      "concepts": [
+        ".sync",
+        ".waitForTaskToken"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Task, Parallel y Map admiten un arreglo de retriers con ErrorEquals (obligatorio), IntervalSeconds (1 por defecto), MaxAttempts (3; 0 es sin reintentos), BackoffRate (2,0), MaxDelaySeconds y JitterStrategy (FULL o NONE; NONE por defecto)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-3-tarjeta-05",
+      "title": "Tarjeta: reintentos",
+      "statement": "¿Cómo se configura un Retry y cuáles son sus valores por defecto?",
+      "concepts": [
+        "Retry",
+        "BackoffRate"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con un Catch (Task, Parallel y Map): se recorren los catchers en orden y se pasa al estado Next del primero cuyo ErrorEquals contiene el error. States.ALL debe ir solo y en el último catcher, y no atrapa States.DataLimitExceeded ni States.Runtime."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-3-tarjeta-06",
+      "title": "Tarjeta: estados alternativos",
+      "statement": "¿Cómo se redirige un flujo tras un error?",
+      "concepts": [
+        "Catch",
+        "States.ALL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Todos salvo Pass y Wait. Los errores son cadenas con distinción de mayúsculas; los predefinidos empiezan por States. y los propios no pueden empezar así. Sin Retry ni Catch, el error hace fallar la ejecución completa."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-3-tarjeta-07",
+      "title": "Tarjeta: errores y estados",
+      "statement": "¿Qué estados pueden dar error y cómo se llaman los errores?",
+      "concepts": [
+        "errores",
+        "States.Timeout"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Cobro de un pedido con reintentos.\nexport const maquina = {\n  StartAt: \"Cobrar\",\n  States: {\n    Cobrar: {\n      Type: \"Task\",\n      Resource: \"arn:aws:states:::lambda:invoke\",\n      Retry: [\n        { ErrorEquals: [\"States.ALL\"], MaxAttempts: 2 },\n        { ErrorEquals: [\"Lambda.ServiceException\"], IntervalSeconds: 2, MaxAttempts: 3 },\n      ],\n      Next: \"Hecho\",\n    },\n    Hecho: { Type: \"Succeed\" },\n  },\n};\n",
+      "solution": {
+        "code": "// Cobro de un pedido con reintentos.\nexport const maquina = {\n  StartAt: \"Cobrar\",\n  States: {\n    Cobrar: {\n      Type: \"Task\",\n      Resource: \"arn:aws:states:::lambda:invoke\",\n      Retry: [\n        { ErrorEquals: [\"Lambda.ServiceException\"], IntervalSeconds: 2, MaxAttempts: 3 },\n        { ErrorEquals: [\"States.ALL\"], MaxAttempts: 2 },\n      ],\n      Next: \"Hecho\",\n    },\n    Hecho: { Type: \"Succeed\" },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.asl.validateStateMachine(maquina) y lee el mensaje: señala qué elemento de Retry no cumple la regla."
+        },
+        {
+          "level": 2,
+          "text": "Step Functions recorre los retriers en orden y States.ALL coincide con cualquier error, así que debe ir en el último elemento de la lista."
+        },
+        {
+          "level": 3,
+          "text": "Intercambia los dos retriers: primero el de Lambda.ServiceException y al final el de States.ALL."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la máquina es válida según el validador",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.asl.validateStateMachine(maquina), []);"
+          }
+        },
+        {
+          "name": "el retrier comodín es el último",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const retry = maquina.States.Cobrar.Retry;\nassert.deepStrictEqual(retry[retry.length - 1].ErrorEquals, [\"States.ALL\"]);"
+          }
+        },
+        {
+          "name": "conserva los dos retriers y sus intentos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const retry = maquina.States.Cobrar.Retry;\nassert.strictEqual(retry.length, 2);\nconst servicio = retry.find((r) => r.ErrorEquals.includes(\"Lambda.ServiceException\"));\nassert.strictEqual(servicio.MaxAttempts, 3);\nassert.strictEqual(servicio.IntervalSeconds, 2);\nconst comodin = retry.find((r) => r.ErrorEquals.includes(\"States.ALL\"));\nassert.strictEqual(comodin.MaxAttempts, 2);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-4-3-debug-01",
+      "title": "El reintento comodín que tapa a los demás",
+      "statement": "Una máquina de estados cobra un pedido con una tarea de Lambda (`export const maquina = {...}`, con el modelo del evaluador asl del arnés). La tarea tiene dos retriers: uno para `Lambda.ServiceException` con 3 intentos y otro comodín `States.ALL` con 2 intentos. El arnés indica que la máquina no es válida. Localiza el defecto contrastando el orden de los retriers con la página de manejo de errores y corrígelo con el cambio mínimo, sin quitar ningún retrier y sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.asl.validateStateMachine`. Recuerda: la forma de la definición es la convención del evaluador asl, que sigue ASL; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "Retry",
+        "States.ALL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Flujo de un pedido: validar, aprobar si es grande, cobrar y enviar.\nexport const maquinaPedido = {\n  Comment: \"Flujo de un pedido orquestado con Step Functions\",\n  StartAt: \"Validar\",\n  States: {\n    Validar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Importe\" },\n    Importe: { Type: \"Choice\", Choices: [{ Variable: \"$.total\", NumericGreaterThan: 1000, Next: \"Aprobacion\" }] },\n    Aprobacion: { Type: \"Wait\", Seconds: 60, Timestamp: \"2026-12-31T00:00:00Z\", Next: \"Cobrar\" },\n    Cobrar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Enviar\" },\n    Enviar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Terminado\" },\n    Terminado: { Type: \"Succeed\" },\n    Rechazado: { Type: \"Fail\", Error: \"PagoRechazado\", Cause: \"No se cobró\" },\n  },\n};\n",
+      "solution": {
+        "code": "// Flujo de un pedido: validar, aprobar si es grande, cobrar y enviar.\nexport const maquinaPedido = {\n  Comment: \"Flujo de un pedido orquestado con Step Functions\",\n  StartAt: \"Validar\",\n  States: {\n    Validar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Importe\" },\n    Importe: { Type: \"Choice\", Choices: [{ Variable: \"$.total\", NumericGreaterThan: 1000, Next: \"Aprobacion\" }], Default: \"Cobrar\" },\n    Aprobacion: { Type: \"Wait\", Seconds: 60, Next: \"Cobrar\" },\n    Cobrar: {\n      Type: \"Task\",\n      Resource: \"arn:aws:states:::lambda:invoke\",\n      Retry: [{ ErrorEquals: [\"States.Timeout\"], IntervalSeconds: 2, MaxAttempts: 3, BackoffRate: 2 }],\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"Rechazado\" }],\n      Next: \"Enviar\",\n    },\n    Enviar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Terminado\" },\n    Terminado: { Type: \"Succeed\" },\n    Rechazado: { Type: \"Fail\", Error: \"PagoRechazado\", Cause: \"No se cobró\" },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.asl.validateStateMachine(maquinaPedido) y aws.asl.reachableStates(maquinaPedido) y lee cada problema con su ruta."
+        },
+        {
+          "level": 2,
+          "text": "Hay tres defectos: el Choice no tiene Default (si no se cumple la regla, la máquina falla), el Wait usa a la vez Seconds y Timestamp (solo se admite uno) y Rechazado es inalcanzable porque nadie lo captura."
+        },
+        {
+          "level": 3,
+          "text": "Añade Default: \"Cobrar\" al Choice, quita Timestamp del Wait y añade a Cobrar un Catch con States.ALL hacia Rechazado y un Retry para States.Timeout."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la máquina es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.asl.validateStateMachine(maquinaPedido), []);"
+          }
+        },
+        {
+          "name": "todos los estados son alcanzables desde StartAt",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const alcanzables = aws.asl.reachableStates(maquinaPedido);\nassert.deepStrictEqual([...alcanzables].sort(), Object.keys(maquinaPedido.States).sort(), \"No debe haber estados muertos\");\nassert.strictEqual(alcanzables[0], \"Validar\");"
+          }
+        },
+        {
+          "name": "un fallo del cobro se captura y lleva a Rechazado",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const catchers = maquinaPedido.States.Cobrar.Catch;\nassert.ok(Array.isArray(catchers) && catchers.length > 0, \"Cobrar necesita un Catch\");\nconst ultimo = catchers[catchers.length - 1];\nassert.deepStrictEqual(ultimo.ErrorEquals, [\"States.ALL\"]);\nassert.strictEqual(ultimo.Next, \"Rechazado\");"
+          }
+        },
+        {
+          "name": "los pedidos grandes pasan por la aprobación y los demás van al cobro",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const e = maquinaPedido.States;\nassert.strictEqual(e.Importe.Choices[0].Next, \"Aprobacion\");\nassert.strictEqual(e.Importe.Default, \"Cobrar\");\nassert.strictEqual(e.Aprobacion.Type, \"Wait\");\nassert.strictEqual(e.Aprobacion.Seconds, 60);\nassert.strictEqual(e.Aprobacion.Next, \"Cobrar\");"
+          }
+        },
+        {
+          "name": "el cobro conserva su reintento por tiempo agotado y el camino feliz termina en Succeed",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const e = maquinaPedido.States;\nassert.ok(e.Cobrar.Retry[0].ErrorEquals.includes(\"States.Timeout\"));\nassert.strictEqual(e.Cobrar.Next, \"Enviar\");\nassert.strictEqual(e.Enviar.Next, \"Terminado\");\nassert.strictEqual(e.Terminado.Type, \"Succeed\");\nassert.strictEqual(e.Rechazado.Type, \"Fail\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u3-4-3-lab-guiado-01",
+      "title": "Aprobación y cobro de un pedido con Choice, Wait y Catch",
+      "statement": "Un proceso de pedido se orquesta con una máquina de estados: valida el pedido, comprueba el importe (si `$.total` es mayor que 1000 pasa por una espera de aprobación de 60 segundos; en otro caso va directo al cobro), cobra con reintento si el cobro agota el tiempo, envía el pedido y termina con éxito; si el cobro falla de forma definitiva, pasa a un estado de fallo. La definición inicial `maquinaPedido` tiene defectos: una decisión sin camino por defecto, una espera mal definida y un estado de fallo al que nunca se llega. Corrígela comprobando con `aws.asl.validateStateMachine` que es válida y con `aws.asl.reachableStates` que todos los estados son alcanzables, sin cambiar el nombre del valor exportado (`export const maquinaPedido = { … }`). Recuerda: los campos de la definición (Type, Resource, Next, Choices, Default, Retry, Catch) son la convención del evaluador asl, que sigue la de ASL; los conceptos de orquestación salen de las páginas oficiales.",
+      "concepts": [
+        "Choice",
+        "Wait",
+        "Catch",
+        "estados alcanzables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Líneas de un pedido: Map en línea y notificación en paralelo.\nexport const maquinaLineas = {\n  StartAt: \"ProcesarLineas\",\n  States: {\n    ProcesarLineas: {\n      Type: \"Map\",\n      ItemsPath: \"$.lineas\",\n      ItemProcessor: {\n        ProcessorConfig: { Mode: \"INLINE\" },\n        StartAt: \"Valorar\",\n        States: {\n          Valorar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Fin\" },\n          Fin: { Type: \"Succeed\" },\n          Huerfano: { Type: \"Pass\", End: true },\n        },\n      },\n      Next: \"Notificar\",\n    },\n    Notificar: {\n      Type: \"Parallel\",\n      Branches: [\n        { StartAt: \"Correo\", States: { Correo: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\" } } },\n        { StartAt: \"Registro\", States: { Registro: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true } } },\n      ],\n    },\n    Final: { Type: \"Succeed\" },\n  },\n};\n",
+      "solution": {
+        "code": "// Líneas de un pedido: Map en línea y notificación en paralelo.\nexport const maquinaLineas = {\n  StartAt: \"ProcesarLineas\",\n  States: {\n    ProcesarLineas: {\n      Type: \"Map\",\n      ItemsPath: \"$.lineas\",\n      ItemProcessor: {\n        ProcessorConfig: { Mode: \"INLINE\" },\n        StartAt: \"Valorar\",\n        States: {\n          Valorar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true },\n        },\n      },\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"Fallido\" }],\n      Next: \"Notificar\",\n    },\n    Notificar: {\n      Type: \"Parallel\",\n      Branches: [\n        { StartAt: \"Correo\", States: { Correo: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true } } },\n        { StartAt: \"Registro\", States: { Registro: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true } } },\n      ],\n      End: true,\n    },\n    Fallido: { Type: \"Fail\", Error: \"LineasFallidas\", Cause: \"No se pudieron procesar las líneas\" },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la máquina es válida según el validador",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.asl.validateStateMachine(maquinaLineas), []);"
+          }
+        },
+        {
+          "name": "todos los estados son alcanzables desde StartAt",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const alcanzables = aws.asl.reachableStates(maquinaLineas);\nassert.deepStrictEqual([...alcanzables].sort(), Object.keys(maquinaLineas.States).sort(), \"No debe haber estados muertos\");\nassert.strictEqual(alcanzables[0], \"ProcesarLineas\");"
+          }
+        },
+        {
+          "name": "un fallo del Map se capta con States.ALL y lleva a Fallido",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const catchers = maquinaLineas.States.ProcesarLineas.Catch;\nassert.ok(Array.isArray(catchers) && catchers.length > 0, \"ProcesarLineas necesita un Catch\");\nconst ultimo = catchers[catchers.length - 1];\nassert.deepStrictEqual(ultimo.ErrorEquals, [\"States.ALL\"]);\nassert.strictEqual(ultimo.Next, \"Fallido\");\nassert.strictEqual(maquinaLineas.States.Fallido.Type, \"Fail\");"
+          }
+        },
+        {
+          "name": "el Map es en línea, itera sobre las líneas y pasa a Notificar",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const m = maquinaLineas.States.ProcesarLineas;\nassert.strictEqual(m.Type, \"Map\");\nassert.strictEqual(m.ItemsPath, \"$.lineas\");\nassert.strictEqual(m.ItemProcessor.ProcessorConfig.Mode, \"INLINE\");\nassert.strictEqual(m.Next, \"Notificar\");"
+          }
+        },
+        {
+          "name": "Notificar es un Parallel de dos ramas que termina la máquina",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = maquinaLineas.States.Notificar;\nassert.strictEqual(p.Type, \"Parallel\");\nassert.strictEqual(p.Branches.length, 2);\nassert.strictEqual(p.End, true);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u3-4-3-lab-autonomo-01",
+      "title": "Procesar las líneas de un pedido con Map y avisar en paralelo",
+      "statement": "Una máquina de estados procesa las líneas de un pedido y después avisa. El estado `ProcesarLineas` es un Map en línea sobre `$.lineas` que valora cada línea con una tarea; si falla, debe captarse con un Catch de `States.ALL` hacia un estado de fallo `Fallido` (Fail con Error `LineasFallidas` y una Cause). Después, un estado Parallel llamado `Notificar` ejecuta dos ramas, `Correo` y `Registro`, cada una con una tarea, y termina la máquina. La definición inicial `maquinaLineas` tiene varios defectos de transiciones, estados sobrantes y falta de Catch: corrígela comprobando con `aws.asl.validateStateMachine` que es válida y con `aws.asl.reachableStates` que no hay estados muertos, sin cambiar el nombre del valor exportado (`export const maquinaLineas = { … }`). Recuerda: la forma de la definición es la convención del evaluador asl, que sigue ASL; los conceptos de orquestación salen de las páginas oficiales.",
+      "concepts": [
+        "Map",
+        "Parallel",
+        "Catch",
+        "estados alcanzables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Standard, con modelo de exactamente una vez",
+            "explanation": "Es la correcta: admite flujos de hasta un año y es adecuado para acciones no idempotentes."
+          },
+          {
+            "id": "b",
+            "text": "Express, con modelo de al menos una vez",
+            "explanation": "Descartada: dura como máximo cinco minutos y puede repetir una ejecución."
+          },
+          {
+            "id": "c",
+            "text": "Express síncrono, con duración ilimitada",
+            "explanation": "Descartada: un flujo Express dura como máximo cinco minutos."
+          },
+          {
+            "id": "d",
+            "text": "Ninguno, porque no admiten acciones de cobro",
+            "explanation": "Descartada: Standard sirve para procesar pagos."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-01",
+      "title": "Un flujo de cobros que dura días",
+      "statement": "Un flujo de cobros debe ejecutar cada paso una sola vez, es auditable y puede durar varios días. ¿Qué tipo es el MÁS adecuado?",
+      "concepts": [
+        "Standard",
+        "exactamente una vez"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Standard, que se factura por transiciones",
+            "explanation": "Descartada: su coste por transición no es lo más adecuado para volúmenes muy altos."
+          },
+          {
+            "id": "b",
+            "text": "Standard con duración de un año",
+            "explanation": "Descartada: la duración no es el requisito."
+          },
+          {
+            "id": "c",
+            "text": "Un flujo que se cambie de tipo según la hora",
+            "explanation": "Descartada: el tipo no se puede cambiar tras crear la máquina."
+          },
+          {
+            "id": "d",
+            "text": "Express, pensado para eventos de alto volumen",
+            "explanation": "Es la correcta: dura hasta cinco minutos y encaja con acciones idempotentes."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-02",
+      "title": "Ingesta de eventos de IoT de alto volumen",
+      "statement": "Una aplicación procesa un alto volumen de eventos de IoT, cada uno en pocos segundos y con acciones idempotentes. ¿Qué tipo de flujo es el MÁS adecuado?",
+      "concepts": [
+        "Express"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Request Response, que avanza con la respuesta HTTP",
+            "explanation": "Descartada: no espera a un resultado posterior."
+          },
+          {
+            "id": "b",
+            "text": "Run a Job, con .sync, para cualquier servicio",
+            "explanation": "Descartada: espera a trabajos concretos, no a un token."
+          },
+          {
+            "id": "c",
+            "text": "Wait for Callback, con .waitForTaskToken",
+            "explanation": "Es la correcta: espera hasta que el token se devuelve con una carga."
+          },
+          {
+            "id": "d",
+            "text": "Un flujo Express con .waitForTaskToken",
+            "explanation": "Descartada: Express solo admite Request Response."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-03",
+      "title": "Esperar un resultado externo con un token",
+      "statement": "Una tarea debe pausar el flujo hasta que un sistema externo devuelva un resultado con un token. ¿Qué patrón de integración es el MÁS adecuado?",
+      "concepts": [
+        ".waitForTaskToken"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Request Response, que avanza al recibir la respuesta HTTP",
+            "explanation": "Descartada: no espera a que termine el trabajo."
+          },
+          {
+            "id": "b",
+            "text": "Run a Job, con .sync",
+            "explanation": "Es la correcta: espera a que el trabajo se complete."
+          },
+          {
+            "id": "c",
+            "text": "Wait for Callback, que AWS Batch admite",
+            "explanation": "Descartada: AWS Batch no admite Wait for Callback."
+          },
+          {
+            "id": "d",
+            "text": "Un Pass entre dos tareas",
+            "explanation": "Descartada: un Pass no espera a ningún trabajo."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-04",
+      "title": "Esperar a que termine un trabajo de AWS Batch",
+      "statement": "Un flujo lanza un trabajo de AWS Batch y debe esperar a que termine antes de seguir. ¿Qué patrón es el MÁS adecuado?",
+      "concepts": [
+        ".sync"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "States.ALL va solo en el último catcher",
+            "explanation": "Es la correcta: el comodín debe aparecer solo y en el último elemento."
+          },
+          {
+            "id": "b",
+            "text": "States.ALL va en el primero, junto al error concreto",
+            "explanation": "Descartada: debe ir solo y al final."
+          },
+          {
+            "id": "c",
+            "text": "States.ALL se mezcla con otros nombres en un mismo catcher",
+            "explanation": "Descartada: debe aparecer solo en su ErrorEquals."
+          },
+          {
+            "id": "d",
+            "text": "No se puede usar States.ALL en un Catch",
+            "explanation": "Descartada: sí se puede, solo y en el último."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-05",
+      "title": "Dónde va el comodín States.ALL",
+      "statement": "Un Catch tiene un catcher para un error concreto y otro con States.ALL. ¿Cómo debe disponerse para que sea válido con MAYOR seguridad?",
+      "concepts": [
+        "States.ALL",
+        "Catch"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "0, porque no se indicó MaxAttempts",
+            "explanation": "Descartada: 0 significa no reintentar, pero no es el valor por defecto."
+          },
+          {
+            "id": "b",
+            "text": "1, un único reintento",
+            "explanation": "Descartada: el valor por defecto es 3."
+          },
+          {
+            "id": "c",
+            "text": "Infinitos hasta que tenga éxito",
+            "explanation": "Descartada: hay un máximo de reintentos."
+          },
+          {
+            "id": "d",
+            "text": "3, el valor por defecto de MaxAttempts",
+            "explanation": "Es la correcta: es el máximo de reintentos si no se indica otro."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-06",
+      "title": "Reintentos por defecto",
+      "statement": "Un retrier solo indica ErrorEquals y no define nada más. ¿Cuántos reintentos hace como máximo, con MAYOR probabilidad?",
+      "concepts": [
+        "Retry",
+        "MaxAttempts"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Express dura como máximo cinco minutos y no admite .sync ni .waitForTaskToken",
+            "explanation": "Cumple: solo admite Request Response."
+          },
+          {
+            "id": "b",
+            "text": "Express siempre sigue un modelo de exactamente una vez",
+            "explanation": "No cumple: los asíncronos son de al menos una vez."
+          },
+          {
+            "id": "c",
+            "text": "Standard puede durar hasta un año y sigue un modelo de exactamente una vez",
+            "explanation": "Cumple: es la base de su uso para acciones no idempotentes."
+          },
+          {
+            "id": "d",
+            "text": "Standard se factura por duración y memoria consumida",
+            "explanation": "No cumple: se factura por transiciones de estado."
+          },
+          {
+            "id": "e",
+            "text": "El tipo de flujo se puede cambiar después de crear la máquina",
+            "explanation": "No cumple: el tipo de flujo es inmutable una vez creada la máquina."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-07",
+      "title": "Dos hechos sobre Standard y Express",
+      "statement": "Un equipo compara los tipos de flujo. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Standard",
+        "Express"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "States.ALL puede combinarse con otros nombres de error",
+            "explanation": "No cumple: debe aparecer solo en ErrorEquals."
+          },
+          {
+            "id": "b",
+            "text": "Un estado Pass puede tener su propio campo Catch",
+            "explanation": "No cumple: Pass no admite Catch."
+          },
+          {
+            "id": "c",
+            "text": "States.ALL no atrapa States.DataLimitExceeded ni States.Runtime",
+            "explanation": "Cumple: esos errores se deben nombrar de forma explícita."
+          },
+          {
+            "id": "d",
+            "text": "Retry y Catch están disponibles en los estados Task, Parallel y Map",
+            "explanation": "Cumple: no en otros tipos de estado."
+          },
+          {
+            "id": "e",
+            "text": "BackoffRate vale 1 por defecto en cada retrier",
+            "explanation": "No cumple: por defecto es 2,0."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-3-quiz-08",
+      "title": "Dos hechos sobre errores en Step Functions",
+      "statement": "Un equipo diseña el manejo de errores de una máquina de estados. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Retry",
+        "Catch"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-4-3-reflexion-01",
+      "title": "Reflexión: cómo orquestaría un proceso con Step Functions",
+      "statement": "Elige un proceso de una aplicación que conozcas (por ejemplo, el alta de un pedido con cobro y envío) y escribe un registro breve de decisión sobre cómo lo orquestarías con Step Functions, en 5 a 7 líneas:\n\n1) Decisión: si usarías un flujo Standard o Express, qué patrón de integración usaría cada paso y cómo trataría los errores, y qué dato del proceso lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, encadenar funciones de Lambda entre sí o un flujo Express para un cobro) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (reintentos, estados de fallo, idempotencia de las tareas).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre el proceso, el tipo de flujo y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "Step Functions",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-amazon-states-language.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-statemachines.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
