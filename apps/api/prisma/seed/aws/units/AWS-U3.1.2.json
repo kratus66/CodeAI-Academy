@@ -1,0 +1,1360 @@
+{
+  "code": "AWS-U3.1.2",
+  "lessons": [
+    {
+      "slug": "aws-u3-1-2-credenciales-regiones-y-reintentos-con-espera-exponencial-en-el-sdk",
+      "title": "Credenciales, Regiones y reintentos con espera exponencial en el SDK",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-sdk-js-v3-credenciales-node",
+          "order": 0,
+          "note": "Cadena de proveedores de credenciales del SDK para JavaScript v3."
+        },
+        {
+          "resourceSlug": "aws-sdk-js-v3-region",
+          "order": 1,
+          "note": "Cómo fijar la Región y su orden de precedencia."
+        },
+        {
+          "resourceSlug": "aws-sdkref-credenciales",
+          "order": 2,
+          "note": "Proveedores de credenciales estandarizados en todos los SDK."
+        },
+        {
+          "resourceSlug": "aws-sdkref-reintentos",
+          "order": 3,
+          "note": "Modos de reintento, errores reintentables, espera y cuota de reintentos."
+        },
+        {
+          "resourceSlug": "aws-reintentos-con-espera",
+          "order": 4,
+          "note": "Patrón de reintentos con retroceso exponencial y jitter."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 5,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "El SDK necesita tres cosas antes de llamar a un servicio: credenciales, una Región y una política para los fallos. Las credenciales se buscan en una cadena de proveedores que se detiene en la primera fuente válida; la Región y casi todos los ajustes siguen una precedencia (código, luego variables de entorno, luego archivo de configuración). Cuando una solicitud falla, el SDK clasifica el error y, si es transitorio o de limitación, la repite con una espera exponencial con jitter hasta un máximo de intentos. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para aplicaciones alojadas en AWS, el enunciado describe un fallo o una configuración y tú eliges el comportamiento correcto del SDK. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-11-29; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Cadena de credenciales: fuentes consultadas en orden; la búsqueda se detiene al hallar credenciales válidas.",
+            "Precedencia: lo fijado en el código gana; después las variables de entorno; después el archivo compartido.",
+            "Región: el SDK para JavaScript no elige una por defecto; se fija en el cliente, en AWS_REGION o en el archivo config.",
+            "Modos de reintento: standard (predeterminado), adaptive y legacy; legacy no está disponible en JavaScript.",
+            "Intentos máximos: incluyen la solicitud inicial; el valor predeterminado es 3 y en DynamoDB es 4.",
+            "Errores: transitorios (base 50 ms), de limitación (base 1.000 ms) y no reintentables (se devuelven de inmediato).",
+            "Espera: aleatorio(0,1) × mín(20.000 ms, base × 2^reintento); la cuota de reintentos es un cubo de 500 tokens."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "La cadena de credenciales",
+          "text": "Todos los SDK tienen una serie de lugares donde buscar credenciales válidas; al encontrarlas, la búsqueda se detiene. En el SDK para JavaScript v3 el orden de proveedores empieza por las variables de entorno (fromEnv), sigue con IAM Identity Center (fromSSO) y los archivos compartidos (fromIni), y también incluye el rol asumido, el token de identidad web, las credenciales de contenedores de Amazon ECS y el perfil de instancia de EC2. Los proveedores estandarizados renuevan las credenciales automáticamente cuando caducan, sin código adicional. La guía advierte de no depender de más de una fuente a la vez, porque podrías cambiar los permisos con los que corre tu código sin darte cuenta."
+        },
+        {
+          "type": "paragraph",
+          "title": "Precedencia y Región",
+          "text": "Lo fijado directamente en el código tiene siempre prioridad, seguido de las variables de entorno y, por último, el archivo de configuración compartido. La Región sigue el mismo orden: si se pasa al constructor del cliente, se usa esa; si no, la de AWS_REGION; si no, la del archivo config. El SDK para JavaScript no selecciona una Región por defecto. Por ejemplo, new S3Client({ region: \"us-west-2\" }) fija la Región en el propio cliente."
+        },
+        {
+          "type": "paragraph",
+          "title": "Modos de reintento e intentos",
+          "text": "El modo standard es el predeterminado y se recomienda para todas las cargas: usa retroceso exponencial con jitter y una cuota de reintentos. El modo adaptive añade un limitador de ritmo por cliente y puede retrasar incluso la solicitud inicial; conviene cuando el cliente apunta a un solo recurso con limitación frecuente y no cuando atiende a varios recursos o inquilinos. Legacy existe por compatibilidad y no está disponible en JavaScript. Se configuran con AWS_RETRY_MODE y AWS_MAX_ATTEMPTS, con las claves retry_mode y max_attempts del archivo, o en el código. El máximo de intentos incluye la solicitud inicial: 3 son una inicial y hasta dos reintentos, y 1 desactiva los reintentos. Los clientes de DynamoDB y DynamoDB Streams usan 4 por defecto y una base de 25 ms."
+        },
+        {
+          "type": "paragraph",
+          "title": "Qué se reintenta y cuánto se espera",
+          "text": "El SDK clasifica cada error por su código y, si no lo reconoce, por el estado HTTP. Los transitorios (RequestTimeout, InternalError, fallos de red y 500, 502, 503 o 504 sin código reconocido) usan una base de 50 ms. Los de limitación (ThrottlingException, TooManyRequestsException, ProvisionedThroughputExceededException y otros) usan 1.000 ms, y un 5XX con código de limitación cuenta como limitación. Los no reintentables, como AccessDeniedException, ValidationException o ResourceNotFoundException, se devuelven de inmediato. La espera es aleatorio(0,1) × mín(20.000 ms, base × 2^reintento): el jitter evita que muchos clientes reintenten a la vez. Si el servicio envía el encabezado x-amz-retry-after, el SDK usa ese retraso acotado. Además, un cubo de 500 tokens limita los reintentos: cada reintento transitorio cuesta 14, cada uno de limitación 5, y si se agota el SDK deja de reintentar. Esta página oficial pide activar AWS_NEW_RETRIES_2026=true mientras el comportamiento descrito no sea el predeterminado."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un lote que escribe en una tabla limitada",
+          "text": "Un lote escribe en una tabla de DynamoDB desde una instancia EC2 con un rol asociado. Paso 1: no pone claves en el código; la cadena resuelve las credenciales del perfil de instancia. Paso 2: fija la Región en el constructor del cliente. Paso 3: la tabla responde a veces con ProvisionedThroughputExceededException, que es un error de limitación, así que el SDK espera hasta 1.000 ms antes del primer reintento. Paso 4: como solo hay una tabla y la limitación es frecuente, valora el modo adaptive; si el cliente atendiera a varias tablas, se quedaría con standard. Resultado: cada decisión salió de lo que describe la guía."
+        },
+        {
+          "type": "code",
+          "title": "Una política de reintento como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const politica = {\n  credenciales: \"cadena-predeterminada\",\n  region: \"en-el-constructor\",\n  modo: \"standard\",\n  maxIntentos: 3,\n  espera: \"aleatorio(0,1) * min(20000, base * 2^reintento)\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "El ciclo de un reintento",
+          "code": "flowchart TB\n  A[\"Solicitud falla\"] --> B{\"Clasificar el error\"}\n  B -->|\"No reintentable\"| X[\"Devolver el error ya\"]\n  B -->|\"Transitorio o limitación\"| C{\"Quedan intentos y tokens\"}\n  C -->|\"No\"| X\n  C -->|\"Sí\"| D[\"Esperar con retroceso y jitter\"]\n  D --> E[\"Enviar de nuevo\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: reintentar errores que no se pueden reintentar",
+          "text": "El enunciado describe un fallo y ofrece opciones que reintentan con más o menos espera. Comprueba primero si el error es reintentable: un error de permisos o de validación se devuelve de inmediato, y un modo que no existe en JavaScript no es una opción válida."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: dejar claves de acceso en el código",
+          "text": "Causa: no usar la cadena de credenciales ni un rol. Consecuencia: las claves se filtran con el repositorio y no se renuevan solas. Solución: usa un rol y deja que la cadena predeterminada resuelva las credenciales temporales."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: reintentar sin tope ni espera",
+          "text": "Causa: escribir un bucle propio que repite al instante. Consecuencia: se agrava la limitación y se retrasa la recuperación del servicio. Solución: usa el reintento del SDK con retroceso exponencial, jitter y un máximo de intentos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: confundir intentos y reintentos",
+          "text": "Causa: creer que 3 intentos son 3 reintentos. Consecuencia: se calcula mal la carga y la latencia máximas. Solución: recuerda que los intentos incluyen la solicitud inicial: 3 son una inicial y dos reintentos."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Configurar credenciales, Región y reintentos del SDK y razonar qué errores se reintentan y cuánto se espera. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la decisión y el dato que la determina. Explica con tus palabras el diagrama «El ciclo de un reintento». Después responde: ¿por qué el jitter protege al servicio cuando fallan muchos clientes a la vez?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La espera máxima que no distingue el error»: una función calcula la espera con una base única y sin tope. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El clasificador que reintenta lo que no debe». Decide qué se mira primero, el código o el estado HTTP. Criterio de paso: las pruebas pasan y justificas el orden con la página de comportamiento de reintentos."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de credenciales y reintentos. Audítala en «Auditar una guía de reintentos y credenciales generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: en qué orden gana cada fuente de configuración, qué modos existen y cuál es el predeterminado, qué errores no se reintentan y cuál es la fórmula de la espera. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un servicio que atiende a varios inquilinos recibe limitaciones solo de uno de ellos. Decide qué modo de reintento usas y por qué adaptive podría perjudicar a los demás. Pregunta de cierre: un compañero sube el máximo de intentos a 10; ¿qué efectos le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Recorre una cadena de proveedores en orden (variables de entorno, IAM Identity Center, archivos compartidos, rol asumido, credenciales de contenedor, perfil de instancia de EC2...) y se detiene en la primera fuente que devuelve credenciales válidas. Las renueva solo cuando caducan."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-2-tarjeta-01",
+      "title": "Tarjeta: cadena de credenciales",
+      "statement": "¿Cómo encuentra el SDK las credenciales si no se las das?",
+      "concepts": [
+        "cadena de credenciales"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Gana lo fijado directamente en el código, luego las variables de entorno y por último el archivo de configuración compartido. Lo mismo vale para la Región: constructor del cliente, después AWS_REGION y después el archivo config."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-2-tarjeta-02",
+      "title": "Tarjeta: precedencia de la configuración",
+      "statement": "¿Qué valor gana si un ajuste está en varios sitios?",
+      "concepts": [
+        "precedencia",
+        "Región"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "standard (el predeterminado), adaptive y legacy. Standard usa retroceso exponencial con jitter y una cuota de reintentos. Adaptive añade un limitador de ritmo del cliente. Legacy no está disponible en JavaScript y solo existe por compatibilidad."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-2-tarjeta-03",
+      "title": "Tarjeta: modos de reintento",
+      "statement": "¿Qué tres modos de reintento existen y cuál es el predeterminado?",
+      "concepts": [
+        "standard",
+        "adaptive",
+        "legacy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cuenta la solicitud inicial más los reintentos: 3 intentos son una solicitud y hasta dos reintentos. Con 1 se desactivan los reintentos. Los clientes de DynamoDB y DynamoDB Streams usan 4 por defecto, con una espera base de 25 ms."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-2-tarjeta-04",
+      "title": "Tarjeta: número de intentos",
+      "statement": "¿Qué significa un máximo de 3 intentos y cuándo cambia?",
+      "concepts": [
+        "max attempts"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Transitorio (RequestTimeout, InternalError, fallos de red, 500/502/503/504 sin código reconocido), de limitación (ThrottlingException, TooManyRequestsException...) o no reintentable (AccessDeniedException, ValidationException). Estos últimos se devuelven de inmediato."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-2-tarjeta-05",
+      "title": "Tarjeta: qué errores se reintentan",
+      "statement": "¿Cómo clasifica el SDK un error fallido?",
+      "concepts": [
+        "errores reintentables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Espera = aleatorio(0,1) × mín(20.000 ms, base × 2^reintento), con base de 50 ms para errores transitorios y de 1.000 ms para limitación. El jitter reparte los reintentos de muchos clientes y evita que vuelvan todos a la vez."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-2-tarjeta-06",
+      "title": "Tarjeta: la espera entre reintentos",
+      "statement": "¿Cuál es la fórmula de la espera y por qué lleva jitter?",
+      "concepts": [
+        "retroceso exponencial",
+        "jitter"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function esperaMaxima(tipo: \"transitorio\" | \"limitacion\", reintento: number): number {\n  const base = 50;\n  return base * 2 ** reintento;\n}\n",
+      "solution": {
+        "code": "export function esperaMaxima(tipo: \"transitorio\" | \"limitacion\", reintento: number): number {\n  const base = tipo === \"limitacion\" ? 1000 : 50;\n  return Math.min(20000, base * 2 ** reintento);\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "¿Todos los errores esperan lo mismo la primera vez? Mira la base de cada tipo."
+        },
+        {
+          "level": 2,
+          "text": "La base es 50 para transitorio y 1000 para limitación, y ningún retraso supera los 20.000 ms."
+        },
+        {
+          "level": 3,
+          "text": "Elige `base` según `tipo` y devuelve `Math.min(20000, base * 2 ** reintento)`."
+        }
+      ],
+      "tests": [
+        {
+          "name": "un error transitorio espera 50 ms en el primer reintento",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(esperaMaxima(\"transitorio\", 0), 50);\nassert.strictEqual(esperaMaxima(\"transitorio\", 2), 200);"
+          }
+        },
+        {
+          "name": "una limitación espera 1000 ms en el primer reintento",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(esperaMaxima(\"limitacion\", 0), 1000);\nassert.strictEqual(esperaMaxima(\"limitacion\", 1), 2000);"
+          }
+        },
+        {
+          "name": "ningún retraso supera los 20 segundos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(esperaMaxima(\"transitorio\", 10), 20000);\nassert.strictEqual(esperaMaxima(\"limitacion\", 6), 20000);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-1-2-debug-01",
+      "title": "La espera máxima que no distingue el error",
+      "statement": "La función `esperaMaxima` debe devolver, en milisegundos, el mayor retraso posible antes de un reintento: `mín(20000, base × 2^reintento)`, con base 50 para errores `transitorio` y 1000 para `limitacion`, y `reintento` empezando en 0. Hoy usa siempre la misma base y no aplica el tope. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "retroceso exponencial",
+        "tope de 20 segundos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function clasificar(codigo: string, estado: number): \"transitorio\" | \"limitacion\" | \"no-reintentable\" {\n  if ([500, 502, 503, 504].includes(estado)) return \"transitorio\";\n  if (codigo.startsWith(\"Throttl\")) return \"limitacion\";\n  return \"no-reintentable\";\n}\n",
+      "solution": {
+        "code": "export function clasificar(codigo: string, estado: number): \"transitorio\" | \"limitacion\" | \"no-reintentable\" {\n  const limitacion = [\"Throttling\", \"ThrottlingException\", \"TooManyRequestsException\", \"ProvisionedThroughputExceededException\"];\n  const transitorio = [\"RequestTimeout\", \"InternalError\"];\n  if (limitacion.includes(codigo)) return \"limitacion\";\n  if (transitorio.includes(codigo)) return \"transitorio\";\n  if ([500, 502, 503, 504].includes(estado)) return \"transitorio\";\n  return \"no-reintentable\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una limitación se clasifica como limitación",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(clasificar(\"ThrottlingException\", 400), \"limitacion\");"
+          }
+        },
+        {
+          "name": "RequestTimeout con 400 es transitorio",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(clasificar(\"RequestTimeout\", 400), \"transitorio\");"
+          }
+        },
+        {
+          "name": "ValidationException no se reintenta",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(clasificar(\"ValidationException\", 400), \"no-reintentable\");\nassert.strictEqual(clasificar(\"AccessDeniedException\", 403), \"no-reintentable\");"
+          }
+        },
+        {
+          "name": "una limitación con 503 sigue siendo limitación",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(clasificar(\"Throttling\", 503), \"limitacion\");\nassert.strictEqual(clasificar(\"ProvisionedThroughputExceededException\", 500), \"limitacion\");"
+          }
+        },
+        {
+          "name": "un 503 sin código reconocido es transitorio",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(clasificar(\"\", 503), \"transitorio\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-1-2-debug-02",
+      "title": "El clasificador que reintenta lo que no debe",
+      "statement": "La función `clasificar` debe devolver `limitacion` para los códigos de limitación (`Throttling`, `ThrottlingException`, `TooManyRequestsException`, `ProvisionedThroughputExceededException`), `transitorio` para `RequestTimeout`, `InternalError` y para un 500, 502, 503 o 504 cuyo código no es reconocido, y `no-reintentable` en los demás casos. El código reconocido se mira antes que el estado HTTP. Hoy mira primero el estado y confunde los casos. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "errores reintentables",
+        "clasificación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de credenciales y reintentos del SDK (borrador generado por un asistente)\nEscenario: un servicio Node.js que llama a DynamoDB y S3 desde una instancia EC2.\n1. Si no se indica nada, el SDK usa el modo de reintento standard.\n2. El SDK reintenta cualquier error, incluidos AccessDeniedException y ValidationException, hasta agotar los intentos.\n3. Un máximo de 3 intentos significa una solicitud inicial y hasta dos reintentos.\n4. La espera crece de forma lineal: 50 ms, 100 ms, 150 ms, sin aleatoriedad.\n5. El modo legacy es la opción recomendada y está disponible en JavaScript.\n6. El modo adaptive es el más recomendable como valor general para todas las cargas.\n7. Lo fijado en el código prevalece sobre las variables de entorno y sobre el archivo de configuración."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Modo por defecto",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: standard es el modo predeterminado y el recomendado para todas las cargas salvo motivo concreto."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Reintentar todos los errores",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: los errores no reintentables, como AccessDeniedException o ValidationException, se devuelven de inmediato sin reintento."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Significado de 3 intentos",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el máximo de intentos incluye la solicitud inicial, así que 3 son una inicial y hasta dos reintentos."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Espera lineal y sin azar",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la espera es exponencial con jitter completo, aleatorio(0,1) × mín(20.000 ms, base × 2^reintento)."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Legacy recomendado",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: legacy existe solo por compatibilidad y no está disponible en JavaScript; se recomienda standard."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Adaptive como valor general",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: adaptive no se recomienda como valor general; sirve para un único recurso con limitación frecuente y puede retrasar la solicitud inicial."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Precedencia del código",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: lo fijado en el código gana, después las variables de entorno y por último el archivo de configuración compartido."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-1-2-auditoria-01",
+      "title": "Auditar una guía de reintentos y credenciales generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre credenciales y reintentos del SDK. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "reintentos",
+        "credenciales",
+        "precedencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Escribir las claves de un usuario IAM en el código",
+            "explanation": "Descartada: es menos seguro y no hace falta con un rol."
+          },
+          {
+            "id": "b",
+            "text": "Dejar que la cadena predeterminada resuelva las credenciales del perfil de instancia",
+            "explanation": "Es la correcta: la cadena incluye las credenciales temporales del rol de la instancia."
+          },
+          {
+            "id": "c",
+            "text": "Guardar las claves en un archivo del repositorio",
+            "explanation": "Descartada: expone secretos y no es necesario."
+          },
+          {
+            "id": "d",
+            "text": "Desactivar la autenticación del cliente",
+            "explanation": "Descartada: las solicitudes a AWS deben ir firmadas con credenciales."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-01",
+      "title": "Credenciales de una instancia sin claves",
+      "statement": "Un servicio Node.js corre en una instancia EC2 con un rol asociado y no tiene claves en el código. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "cadena de credenciales"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "5, porque la variable de entorno prevalece sobre el archivo",
+            "explanation": "Es la correcta: el entorno va antes que el archivo compartido."
+          },
+          {
+            "id": "b",
+            "text": "2, porque el archivo de configuración siempre gana",
+            "explanation": "Descartada: el archivo es la última fuente consultada."
+          },
+          {
+            "id": "c",
+            "text": "3, porque el valor predeterminado anula los otros",
+            "explanation": "Descartada: el valor predeterminado solo se usa si no hay otro."
+          },
+          {
+            "id": "d",
+            "text": "7, porque el SDK suma ambos valores",
+            "explanation": "Descartada: no se suman: se elige uno por precedencia."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-02",
+      "title": "Dos valores para los intentos máximos",
+      "statement": "AWS_MAX_ATTEMPTS vale 5 en el entorno y max_attempts vale 2 en ~/.aws/config; el código no indica nada. ¿Qué valor aplica el SDK con MAYOR probabilidad?",
+      "concepts": [
+        "precedencia",
+        "max attempts"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dos: solo los reintentos",
+            "explanation": "Descartada: el total incluye la solicitud inicial."
+          },
+          {
+            "id": "b",
+            "text": "Una: el SDK no reintenta",
+            "explanation": "Descartada: el modo standard reintenta errores transitorios."
+          },
+          {
+            "id": "c",
+            "text": "Ilimitadas hasta que tenga éxito",
+            "explanation": "Descartada: hay un número máximo de intentos."
+          },
+          {
+            "id": "d",
+            "text": "Tres: la inicial y dos reintentos",
+            "explanation": "Es la correcta: el máximo predeterminado de 3 intentos cuenta la solicitud inicial."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-03",
+      "title": "Solicitudes en un fallo transitorio constante",
+      "statement": "Una aplicación no configura reintentos y su llamada falla siempre con un error transitorio. ¿Cuántas solicitudes envía como MÁXIMO por defecto?",
+      "concepts": [
+        "max attempts"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Reintentar dos veces con 50 ms de base",
+            "explanation": "Descartada: ese retraso es para errores transitorios."
+          },
+          {
+            "id": "b",
+            "text": "Reintentar con 1.000 ms de base",
+            "explanation": "Descartada: esa base es para errores de limitación."
+          },
+          {
+            "id": "c",
+            "text": "Devolver el error al código de inmediato, sin reintentar",
+            "explanation": "Es la correcta: es un error no reintentable."
+          },
+          {
+            "id": "d",
+            "text": "Esperar 20 segundos y repetir hasta el éxito",
+            "explanation": "Descartada: no reintenta un error no reintentable."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-04",
+      "title": "Un error de permisos",
+      "statement": "Una llamada recibe AccessDeniedException. ¿Qué hace el SDK con MAYOR probabilidad?",
+      "concepts": [
+        "errores reintentables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "50 ms, la base de los errores transitorios",
+            "explanation": "Descartada: una limitación usa una base mayor."
+          },
+          {
+            "id": "b",
+            "text": "1.000 ms, porque el retraso es aleatorio entre 0 y la base",
+            "explanation": "Es la correcta: la base de limitación es 1.000 ms y el primer reintento no la duplica."
+          },
+          {
+            "id": "c",
+            "text": "2.000 ms, el doble de la base",
+            "explanation": "Descartada: ese es el máximo del segundo reintento."
+          },
+          {
+            "id": "d",
+            "text": "20.000 ms, el tope del retroceso",
+            "explanation": "Descartada: el tope solo se alcanza tras varios reintentos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-05",
+      "title": "La espera tras una limitación",
+      "statement": "Un lote recibe ThrottlingException y el SDK usa los valores por defecto. ¿Cuál es el MAYOR retraso posible antes del primer reintento?",
+      "concepts": [
+        "retroceso exponencial",
+        "limitación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El modo adaptive, que añade un limitador de ritmo del cliente",
+            "explanation": "Es la correcta: está pensado para un único recurso con limitación frecuente."
+          },
+          {
+            "id": "b",
+            "text": "El modo legacy, no disponible en JavaScript",
+            "explanation": "Descartada: no existe en este SDK y solo sirve por compatibilidad."
+          },
+          {
+            "id": "c",
+            "text": "El modo standard con un único intento",
+            "explanation": "Descartada: desactiva los reintentos y no frena el ritmo."
+          },
+          {
+            "id": "d",
+            "text": "Un bucle propio sin pausas entre llamadas",
+            "explanation": "Descartada: agravaría la limitación en lugar de reducirla."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-06",
+      "title": "Un solo recurso con limitación frecuente",
+      "statement": "Un procesador por lotes llama a una sola tabla de DynamoDB y recibe limitaciones frecuentes. Busca que el SDK frene su ritmo solo. ¿Qué modo es el MÁS adecuado?",
+      "concepts": [
+        "adaptive"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Ningún retraso tiene tope",
+            "explanation": "No cumple: cada retraso se limita a 20 segundos."
+          },
+          {
+            "id": "b",
+            "text": "La espera es fija de 100 ms entre todos los intentos",
+            "explanation": "No cumple: crece con cada reintento."
+          },
+          {
+            "id": "c",
+            "text": "La base es de 50 ms en errores transitorios y de 1.000 ms en limitación",
+            "explanation": "Cumple: la limitación espera más para dar tiempo a recuperar capacidad."
+          },
+          {
+            "id": "d",
+            "text": "La espera usa retroceso exponencial con jitter completo",
+            "explanation": "Cumple: cada retraso es aleatorio entre 0 y un máximo que crece."
+          },
+          {
+            "id": "e",
+            "text": "El jitter hace que todos los clientes reintenten a la vez",
+            "explanation": "No cumple: reparte los reintentos para evitar ráfagas."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-07",
+      "title": "Dos hechos sobre la espera entre reintentos",
+      "statement": "Un equipo revisa cómo espera el SDK entre reintentos. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "retroceso exponencial",
+        "jitter"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El archivo de configuración compartido prevalece sobre el código",
+            "explanation": "No cumple: el archivo es el último en la precedencia."
+          },
+          {
+            "id": "b",
+            "text": "Al encontrar credenciales válidas, la cadena deja de buscar",
+            "explanation": "Cumple: se detiene en la primera fuente que las devuelve."
+          },
+          {
+            "id": "c",
+            "text": "La cadena prueba todas las fuentes y combina sus claves",
+            "explanation": "No cumple: se usa solo la primera fuente válida."
+          },
+          {
+            "id": "d",
+            "text": "Las variables de entorno nunca se leen en Node.js",
+            "explanation": "No cumple: fromEnv es el primer proveedor de la cadena."
+          },
+          {
+            "id": "e",
+            "text": "Lo fijado en el código tiene prioridad sobre el entorno y el archivo",
+            "explanation": "Cumple: el código es el nivel más alto de la precedencia."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-2-quiz-08",
+      "title": "Dos hechos sobre credenciales y precedencia",
+      "statement": "Un equipo configura credenciales y Región del SDK. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "cadena de credenciales",
+        "precedencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Cadena de credenciales",
+            "definition": "Fuentes consultadas en orden hasta hallar credenciales válidas"
+          },
+          {
+            "id": "p2",
+            "term": "Precedencia",
+            "definition": "Código primero, luego variables de entorno y por último archivo de configuración"
+          },
+          {
+            "id": "p3",
+            "term": "Modo standard",
+            "definition": "Modo predeterminado: retroceso exponencial con jitter y cuota de reintentos"
+          },
+          {
+            "id": "p4",
+            "term": "Modo adaptive",
+            "definition": "Añade un limitador de ritmo del cliente; pensado para un solo recurso"
+          },
+          {
+            "id": "p5",
+            "term": "Error no reintentable",
+            "definition": "Se devuelve de inmediato, como AccessDeniedException o ValidationException"
+          },
+          {
+            "id": "p6",
+            "term": "Base de limitación",
+            "definition": "1.000 ms, frente a 50 ms en los errores transitorios"
+          },
+          {
+            "id": "p7",
+            "term": "Jitter completo",
+            "definition": "Multiplica la espera por un valor aleatorio entre 0 y 1"
+          },
+          {
+            "id": "p8",
+            "term": "Cuota de reintentos",
+            "definition": "Cubo de 500 tokens: si se agota, el SDK deja de reintentar"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, recuerda: la cadena se detiene en la primera fuente válida y el reintento espera aleatorio × mín(20 s, base × 2^reintento).",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "La cadena de credenciales y la precedencia",
+              "Los modos de reintento",
+              "La clasificación de errores",
+              "La espera y la cuota de reintentos"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-1-2-memoria-01",
+      "title": "Credenciales y reintentos: concepto y función",
+      "statement": "Empareja cada concepto de credenciales y reintentos del SDK con lo que significa.",
+      "concepts": [
+        "reintentos",
+        "credenciales"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-1-2-reflexion-01",
+      "title": "Reflexión: cómo configuraría credenciales y reintentos",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, un servicio que escribe en DynamoDB) y escribe un registro breve de decisión sobre credenciales y reintentos, en 5 a 7 líneas:\n\n1) Decisión: de dónde obtendría las credenciales, qué modo de reintento y cuántos intentos usaría, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, claves en el código o el modo adaptive para todo) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (roles, variables de entorno, pruebas de fallos).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el modo y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "reintentos",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html",
+        "https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-region.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
