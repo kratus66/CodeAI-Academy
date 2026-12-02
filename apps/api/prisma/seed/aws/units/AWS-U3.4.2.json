@@ -1,0 +1,1419 @@
+{
+  "code": "AWS-U3.4.2",
+  "lessons": [
+    {
+      "slug": "aws-u3-4-2-mensajeria-desde-codigo-sqs-lotes-sondeo-largo-visibilidad-sns-y-eventbridge",
+      "title": "Mensajería desde código: SQS (lotes, sondeo largo, visibilidad), SNS y EventBridge",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-sqs-que-es",
+          "order": 0,
+          "note": "Qué es Amazon SQS."
+        },
+        {
+          "resourceSlug": "aws-sqs-tiempo-de-visibilidad",
+          "order": 1,
+          "note": "Tiempo de visibilidad: un mensaje recibido queda invisible para otros consumidores."
+        },
+        {
+          "resourceSlug": "aws-sqs-sondeo-largo",
+          "order": 2,
+          "note": "Sondeo corto y largo: respuestas vacías y coste."
+        },
+        {
+          "resourceSlug": "aws-sqs-acciones-por-lotes",
+          "order": 3,
+          "note": "Acciones por lotes: hasta 10 mensajes por llamada."
+        },
+        {
+          "resourceSlug": "aws-sqs-colas-de-mensajes-fallidos",
+          "order": 4,
+          "note": "Colas de mensajes fallidos y política de redirección."
+        },
+        {
+          "resourceSlug": "aws-sns-filtrado-de-mensajes",
+          "order": 5,
+          "note": "Filtrado de mensajes de SNS con políticas de suscripción."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-patrones-de-eventos",
+          "order": 6,
+          "note": "Patrones de eventos de EventBridge."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 7,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Tres servicios mueven mensajes entre componentes. Amazon SQS guarda mensajes en una cola hasta que un consumidor los recibe y los borra; Amazon SNS publica un mensaje a varios suscriptores y cada uno puede filtrar lo que recibe; y EventBridge enruta eventos a destinos con reglas basadas en patrones del contenido. Desde el código se decide la visibilidad, el sondeo, los lotes, la cola de fallidos y los patrones. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para aplicaciones alojadas en AWS, el enunciado describe un problema de entrega o de enrutado y tú eliges el servicio y el ajuste. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "SQS: un mensaje recibido sigue en la cola pero invisible durante el tiempo de visibilidad (30 segundos por defecto); el consumidor debe borrarlo.",
+            "ChangeMessageVisibility: amplía o acorta la visibilidad de un mensaje concreto.",
+            "Sondeo: el corto responde enseguida con un subconjunto de servidores; el largo espera hasta 20 segundos y reduce respuestas vacías.",
+            "Lotes: SendMessageBatch, DeleteMessageBatch y ChangeMessageVisibilityBatch, hasta 10 mensajes; un SendMessageBatch no supera 1 MiB.",
+            "DLQ: recibe los mensajes no procesados; la política de redirección fija maxReceiveCount; misma cuenta y Región.",
+            "SNS: un suscriptor sin política de filtro recibe todo; con ella, solo los mensajes que cumplen sus condiciones.",
+            "EventBridge: una regla con patrón de eventos selecciona por contenido; solo cuentan los campos que menciona."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "SQS: visibilidad, sondeo y lotes",
+          "text": "Cuando un consumidor recibe un mensaje, este sigue en la cola pero se vuelve temporalmente invisible durante el tiempo de visibilidad, que por defecto es de 30 segundos. Debe procesarlo y borrarlo con DeleteMessage; si no lo borra antes de que venza, vuelve a ser visible y otro consumidor puede recibirlo. Para tareas largas se amplía el tiempo con ChangeMessageVisibility. El sondeo corto (por defecto) consulta un subconjunto de servidores y responde enseguida, aunque no haya mensajes; el largo, con una espera de hasta 20 segundos, consulta todos y responde cuando hay al menos un mensaje, lo que reduce las respuestas vacías y el coste. Las acciones por lotes (SendMessageBatch, DeleteMessageBatch y ChangeMessageVisibilityBatch) manejan hasta 10 mensajes por llamada y reducen costes; el total de un SendMessageBatch no puede superar 1.048.576 bytes y los permisos son los de las acciones individuales."
+        },
+        {
+          "type": "paragraph",
+          "title": "Mensajes fallidos y SNS",
+          "text": "Una cola de mensajes fallidos (DLQ) aísla los mensajes que no se procesan con éxito para depurarlos: se examinan los registros y el contenido, y se decide si el consumidor tuvo tiempo suficiente. La política de redirección fija maxReceiveCount, el número de veces que se puede recibir un mensaje antes de pasar a la DLQ; debe ser lo bastante alto para permitir reintentos, y la DLQ debe estar en la misma cuenta y Región. En una cola FIFO no conviene usar una DLQ si se quiere conservar el orden exacto. En Amazon SNS, por defecto un suscriptor recibe todos los mensajes del tema; para recibir un subconjunto se asigna una política de filtro a su suscripción, un objeto JSON que actúa sobre los atributos o el cuerpo del mensaje según el ámbito. Sin política, recibe todo."
+        },
+        {
+          "type": "paragraph",
+          "title": "EventBridge y sus patrones",
+          "text": "Una regla de EventBridge usa un patrón de eventos para decidir qué eventos recibe. Solo se evalúan los campos que el patrón menciona, con la misma estructura de anidamiento que el evento; los demás campos del evento se ignoran. Cada campo del patrón es un arreglo de valores o de reglas (valores exactos, prefix, suffix, anything-but, numeric, exists...) y basta que coincida uno; varios campos a la vez son una Y. Un valor suelto sin arreglo en una hoja no es válido. Así se puede enrutar por contenido (por ejemplo, el origen, el tipo de detalle y un importe) hacia varios destinos sin escribir código."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una tienda con tres consumidores",
+          "text": "Una tienda publica eventos de pedidos y de pagos. Paso 1: los pagos pasan por una cola de SQS con sondeo largo y un tiempo de visibilidad mayor que el proceso más lento, con una DLQ y un maxReceiveCount de 5. Paso 2: el productor envía por lotes de 10. Paso 3: un tema de SNS reparte los avisos y cada suscriptor usa una política de filtro. Paso 4: facturación y auditoría reciben eventos con reglas de EventBridge cuyos patrones usan prefix, anything-but y exists. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una cola y una regla como valores (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const mensajeria = {\n  cola: { visibilidadSegundos: 120, sondeoLargoSegundos: 20, dlq: { maxReceiveCount: 5 } },\n  regla: { source: [\"tienda.pagos\"], \"detail-type\": [{ prefix: \"Pago\" }] },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué servicio de mensajería",
+          "code": "flowchart TB\n  N{\"Necesidad\"} -->|\"Guardar y procesar a su ritmo\"| Q[\"SQS: cola con visibilidad y DLQ\"]\n  N -->|\"Avisar a varios suscriptores\"| S[\"SNS: tema con políticas de filtro\"]\n  N -->|\"Enrutar por contenido a destinos\"| E[\"EventBridge: reglas con patrones\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar un valor suelto en un patrón de EventBridge",
+          "text": "El enunciado muestra una regla que no recibe el evento de ejemplo y las opciones cambian el origen o el bus. Comprueba primero la forma del patrón: cada hoja debe ser un arreglo de valores o de reglas."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: procesar más tiempo que la visibilidad",
+          "text": "Causa: no ampliar el tiempo de visibilidad en tareas largas. Consecuencia: otro consumidor recibe el mismo mensaje y se procesa dos veces. Solución: amplía la visibilidad con ChangeMessageVisibility o ajusta el valor de la cola."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: no tener cola de fallidos",
+          "text": "Causa: dejar que un mensaje defectuoso se reciba sin fin. Consecuencia: se bloquean recursos reintentando un mensaje que nunca tendrá éxito. Solución: configura una DLQ con un maxReceiveCount suficiente."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: suscriptores sin filtro",
+          "text": "Causa: enviar todos los mensajes del tema a todos los suscriptores. Consecuencia: cada suscriptor procesa mensajes que no le interesan. Solución: asigna una política de filtro a cada suscripción."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir y configurar SQS, SNS y EventBridge para entregar y enrutar mensajes, y escribir patrones de eventos que reciban solo lo necesario. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el servicio y el dato que lo determina. Explica con tus palabras el diagrama «Qué servicio de mensajería». Después responde: ¿qué ocurre con un mensaje de SQS si el consumidor no lo borra a tiempo?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La regla que no recibe los pagos rechazados» y después el laboratorio guiado «Alertas de pedidos internacionales»: usa el arnés para validar el patrón y probar los eventos de ejemplo. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Dos reglas para dos consumidores». Decide qué operador usa cada condición. Criterio de paso: las pruebas pasan y justificas cada operador con la página de patrones de eventos."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una regla no recibe un evento, valida primero el patrón con el arnés y compara su forma con la página de patrones. Contrasta tu diagnóstico con las páginas oficiales y explica por qué fallaba el patrón original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: cuál es la visibilidad por defecto y cómo se amplía, qué diferencia hay entre sondeo corto y largo, cuántos mensajes admite un lote, qué fija la política de redirección y cómo se filtra en SNS. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un proceso por lotes debe leer miles de mensajes con el menor coste y sin que dos consumidores procesen el mismo mensaje. Decide el sondeo, la visibilidad y los lotes. Pregunta de cierre: un compañero configura maxReceiveCount en 1; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Sigue en la cola pero queda temporalmente invisible para otros consumidores durante el tiempo de visibilidad. El consumidor debe borrarlo (DeleteMessage) tras procesarlo; si no lo hace antes de que venza, el mensaje vuelve a ser visible y otro consumidor puede recibirlo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-2-tarjeta-01",
+      "title": "Tarjeta: recibir y borrar",
+      "statement": "¿Qué pasa con un mensaje de SQS cuando se recibe?",
+      "concepts": [
+        "DeleteMessage",
+        "visibilidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por defecto 30 segundos por cola. Se puede ajustar al tiempo de proceso y, mensaje a mensaje, con ChangeMessageVisibility para ampliarlo (o acortarlo) si una tarea se alarga. Si se agota y el mensaje se recibe de nuevo, otro consumidor puede procesarlo a la vez."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-2-tarjeta-02",
+      "title": "Tarjeta: tiempo de visibilidad",
+      "statement": "¿Cuál es el tiempo de visibilidad y cómo se cambia?",
+      "concepts": [
+        "30 segundos",
+        "ChangeMessageVisibility"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El corto (por defecto) consulta un subconjunto de servidores y responde enseguida, aunque no haya mensajes. El largo consulta todos y espera hasta que haya al menos un mensaje, con una espera máxima de 20 segundos: reduce las respuestas vacías y el coste."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-2-tarjeta-03",
+      "title": "Tarjeta: sondeo largo",
+      "statement": "¿En qué se diferencian el sondeo corto y el largo?",
+      "concepts": [
+        "sondeo largo",
+        "20 segundos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "SendMessageBatch, DeleteMessageBatch y ChangeMessageVisibilityBatch manejan hasta 10 mensajes en una sola llamada, lo que reduce llamadas y coste. El tamaño total de los mensajes de un SendMessageBatch no puede superar 1 MiB. Los permisos son los de las acciones individuales."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-2-tarjeta-04",
+      "title": "Tarjeta: acciones por lotes",
+      "statement": "¿Qué ventaja dan las acciones por lotes de SQS?",
+      "concepts": [
+        "SendMessageBatch",
+        "10 mensajes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Aísla los mensajes que no se procesan bien para analizarlos. La política de redirección fija maxReceiveCount, las veces que se puede recibir un mensaje antes de pasar a la DLQ; debe ser lo bastante alto para permitir reintentos. La DLQ debe estar en la misma cuenta y Región que la cola origen."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-2-tarjeta-05",
+      "title": "Tarjeta: cola de mensajes fallidos",
+      "statement": "¿Para qué sirve una DLQ y qué es maxReceiveCount?",
+      "concepts": [
+        "DLQ",
+        "maxReceiveCount"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por defecto recibe todos los del tema. Con una política de filtro en su suscripción (un objeto JSON) solo recibe los mensajes cuyos atributos o cuerpo cumplen las condiciones, según el ámbito de la política. Sin política de filtro, recibe todo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-2-tarjeta-06",
+      "title": "Tarjeta: filtrado en SNS",
+      "statement": "¿Cómo recibe un suscriptor de SNS solo parte de los mensajes?",
+      "concepts": [
+        "política de filtro",
+        "suscripción"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con un patrón de eventos: solo se evalúan los campos que menciona, con la misma estructura de anidamiento; cada campo es un arreglo de valores o reglas y basta que coincida uno, mientras que varios campos a la vez se combinan con Y. Los campos del evento que el patrón no menciona se ignoran."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-4-2-tarjeta-07",
+      "title": "Tarjeta: patrones de eventos",
+      "statement": "¿Cómo selecciona una regla de EventBridge los eventos?",
+      "concepts": [
+        "patrón de eventos",
+        "arreglo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla de pagos rechazados de más de 100.\nexport const patron = {\n  source: [\"app.pagos\"],\n  detail: {\n    estado: \"rechazado\",\n    importe: [{ numeric: [\">\", 100] }],\n  },\n};\n",
+      "solution": {
+        "code": "// Regla de pagos rechazados de más de 100.\nexport const patron = {\n  source: [\"app.pagos\"],\n  detail: {\n    estado: [\"rechazado\"],\n    importe: [{ numeric: [\">\", 100] }],\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.events.validatePattern(patron) y lee el mensaje: dice qué campo no tiene la forma correcta."
+        },
+        {
+          "level": 2,
+          "text": "En un patrón de EventBridge los valores de una hoja deben ir en un arreglo, aunque solo haya uno; una cadena suelta no es válida."
+        },
+        {
+          "level": 3,
+          "text": "Cambia detail.estado de \"rechazado\" a [\"rechazado\"] y no toques el resto."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe un pago rechazado de más de 100",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const eventos = {\n  rechazadoGrande: { source: \"app.pagos\", detail: { estado: \"rechazado\", importe: 150 } },\n  rechazadoPequeno: { source: \"app.pagos\", detail: { estado: \"rechazado\", importe: 50 } },\n  aprobado: { source: \"app.pagos\", detail: { estado: \"aprobado\", importe: 150 } },\n  otroOrigen: { source: \"app.envios\", detail: { estado: \"rechazado\", importe: 150 } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.rechazadoGrande), true, \"El patrón no recibe un pago rechazado de 150\");"
+          }
+        },
+        {
+          "name": "no recibe pagos pequeños, aprobados ni de otro origen",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const eventos = {\n  rechazadoGrande: { source: \"app.pagos\", detail: { estado: \"rechazado\", importe: 150 } },\n  rechazadoPequeno: { source: \"app.pagos\", detail: { estado: \"rechazado\", importe: 50 } },\n  aprobado: { source: \"app.pagos\", detail: { estado: \"aprobado\", importe: 150 } },\n  otroOrigen: { source: \"app.envios\", detail: { estado: \"rechazado\", importe: 150 } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.rechazadoPequeno), false);\nassert.strictEqual(aws.events.matches(patron, eventos.aprobado), false);\nassert.strictEqual(aws.events.matches(patron, eventos.otroOrigen), false);"
+          }
+        },
+        {
+          "name": "conserva el origen y el operador numérico",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(patron.source, [\"app.pagos\"]);\nassert.deepStrictEqual(patron.detail.importe, [{ numeric: [\">\", 100] }]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-4-2-debug-01",
+      "title": "La regla que no recibe los pagos rechazados",
+      "statement": "Una regla de EventBridge debe recibir los eventos del origen `app.pagos` con `detail.estado` igual a `rechazado` y `detail.importe` mayor que 100, y ningún otro. El código inicial exporta el patrón (`export const patron = {...}`, con el modelo del evaluador events del arnés) pero el arnés indica que no es válido y la regla no recibe el evento de ejemplo. Localiza el defecto contrastando la sintaxis del patrón con la página de patrones de eventos y corrígelo con el cambio mínimo, sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.events.validatePattern` y `aws.events.matches`. Recuerda: la forma del patrón es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "patrón de eventos",
+        "arreglo de valores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla de alertas: pedidos creados de más de 1000 fuera de España.\nexport const patron = {\n  source: [\"tienda.pedidos\"],\n  \"detail-type\": \"Pedido creado\",\n  detail: {\n    total: [{ numeric: [\">=\", 1000] }],\n  },\n};\n",
+      "solution": {
+        "code": "// Regla de alertas: pedidos creados de más de 1000 fuera de España.\nexport const patron = {\n  source: [\"tienda.pedidos\"],\n  \"detail-type\": [\"Pedido creado\"],\n  detail: {\n    total: [{ numeric: [\">\", 1000] }],\n    pais: [{ \"anything-but\": [\"ES\"] }],\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.events.validatePattern(patron) y comprueba con aws.events.matches cada evento de ejemplo del enunciado. Empieza por lo que dice el validador."
+        },
+        {
+          "level": 2,
+          "text": "Hay tres defectos: el tipo de detalle no es un arreglo, el operador numérico que usa no está modelado (hay que usar > con 1000) y falta excluir el país ES."
+        },
+        {
+          "level": 3,
+          "text": "Pon \"detail-type\" como arreglo, cambia numeric a [\">\", 1000] y añade pais con anything-but y la lista [\"ES\"]."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe un pedido creado de más de 1000 fuera de España",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const base = { source: \"tienda.pedidos\", \"detail-type\": \"Pedido creado\" };\nconst eventos = {\n  recibe: { ...base, detail: { total: 1500, pais: \"FR\" } },\n  total_justo: { ...base, detail: { total: 1000, pais: \"FR\" } },\n  total_bajo: { ...base, detail: { total: 800, pais: \"FR\" } },\n  espana: { ...base, detail: { total: 1500, pais: \"ES\" } },\n  cancelado: { source: \"tienda.pedidos\", \"detail-type\": \"Pedido cancelado\", detail: { total: 1500, pais: \"FR\" } },\n  otroOrigen: { source: \"tienda.envios\", \"detail-type\": \"Pedido creado\", detail: { total: 1500, pais: \"FR\" } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.recibe), true, \"El patrón no recibe el pedido de ejemplo\");"
+          }
+        },
+        {
+          "name": "no recibe los pedidos de 1000 o menos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const base = { source: \"tienda.pedidos\", \"detail-type\": \"Pedido creado\" };\nconst eventos = {\n  recibe: { ...base, detail: { total: 1500, pais: \"FR\" } },\n  total_justo: { ...base, detail: { total: 1000, pais: \"FR\" } },\n  total_bajo: { ...base, detail: { total: 800, pais: \"FR\" } },\n  espana: { ...base, detail: { total: 1500, pais: \"ES\" } },\n  cancelado: { source: \"tienda.pedidos\", \"detail-type\": \"Pedido cancelado\", detail: { total: 1500, pais: \"FR\" } },\n  otroOrigen: { source: \"tienda.envios\", \"detail-type\": \"Pedido creado\", detail: { total: 1500, pais: \"FR\" } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.total_justo), false);\nassert.strictEqual(aws.events.matches(patron, eventos.total_bajo), false);"
+          }
+        },
+        {
+          "name": "no recibe los pedidos de España",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const base = { source: \"tienda.pedidos\", \"detail-type\": \"Pedido creado\" };\nconst eventos = {\n  recibe: { ...base, detail: { total: 1500, pais: \"FR\" } },\n  total_justo: { ...base, detail: { total: 1000, pais: \"FR\" } },\n  total_bajo: { ...base, detail: { total: 800, pais: \"FR\" } },\n  espana: { ...base, detail: { total: 1500, pais: \"ES\" } },\n  cancelado: { source: \"tienda.pedidos\", \"detail-type\": \"Pedido cancelado\", detail: { total: 1500, pais: \"FR\" } },\n  otroOrigen: { source: \"tienda.envios\", \"detail-type\": \"Pedido creado\", detail: { total: 1500, pais: \"FR\" } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.espana), false);"
+          }
+        },
+        {
+          "name": "no recibe pedidos cancelados ni de otros orígenes",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const base = { source: \"tienda.pedidos\", \"detail-type\": \"Pedido creado\" };\nconst eventos = {\n  recibe: { ...base, detail: { total: 1500, pais: \"FR\" } },\n  total_justo: { ...base, detail: { total: 1000, pais: \"FR\" } },\n  total_bajo: { ...base, detail: { total: 800, pais: \"FR\" } },\n  espana: { ...base, detail: { total: 1500, pais: \"ES\" } },\n  cancelado: { source: \"tienda.pedidos\", \"detail-type\": \"Pedido cancelado\", detail: { total: 1500, pais: \"FR\" } },\n  otroOrigen: { source: \"tienda.envios\", \"detail-type\": \"Pedido creado\", detail: { total: 1500, pais: \"FR\" } },\n};\nassert.strictEqual(aws.events.matches(patron, eventos.cancelado), false);\nassert.strictEqual(aws.events.matches(patron, eventos.otroOrigen), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u3-4-2-lab-guiado-01",
+      "title": "Alertas de pedidos internacionales con un patrón de eventos",
+      "statement": "Una tienda publica sus eventos en un bus de EventBridge con los campos `source`, `detail-type` y `detail` (por ejemplo `{ source: \"tienda.pedidos\", \"detail-type\": \"Pedido creado\", detail: { total: 1500, pais: \"FR\" } }`). La regla de alertas debe recibir los eventos «Pedido creado» del origen `tienda.pedidos` cuyo `detail.total` sea mayor que 1000 (estrictamente) y cuyo `detail.pais` no sea `ES`, y ningún otro: ni los «Pedido cancelado», ni los de otros orígenes, ni los de 1000 o menos. El código inicial exporta un patrón con defectos: corrígelo con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado (`export const patron = { … }`). Recuerda: la forma del patrón (arreglos de valores y operadores como numeric, anything-but o prefix) es una convención del evaluador events; los conceptos de EventBridge salen de las páginas oficiales.",
+      "concepts": [
+        "patrón de eventos",
+        "numeric",
+        "anything-but"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Reglas de facturación y de auditoría de la tienda.\nexport const reglas = {\n  facturacion: {\n    source: [\"tienda.pagos\"],\n    \"detail-type\": [\"Pago\"],\n    detail: {\n      metodo: \"tarjeta\",\n      entorno: [\"produccion\"],\n    },\n  },\n  auditoria: {\n    source: [\"tienda.\"],\n    detail: {\n      usuario: [{ exists: false }],\n    },\n  },\n};\n",
+      "solution": {
+        "code": "// Reglas de facturación y de auditoría de la tienda.\nexport const reglas = {\n  facturacion: {\n    source: [\"tienda.pagos\"],\n    \"detail-type\": [{ prefix: \"Pago\" }],\n    detail: {\n      metodo: [\"tarjeta\", \"transferencia\"],\n      entorno: [{ \"anything-but\": [\"prueba\"] }],\n    },\n  },\n  auditoria: {\n    source: [{ prefix: \"tienda.\" }],\n    detail: {\n      usuario: [{ exists: true }],\n    },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "las dos reglas son válidas para el arnés",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(reglas.facturacion), []);\nassert.deepStrictEqual(aws.events.validatePattern(reglas.auditoria), []);"
+          }
+        },
+        {
+          "name": "la facturación recibe los pagos de tarjeta y transferencia en producción",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const pago = (extra, detailType = \"Pago aprobado\", source = \"tienda.pagos\") => ({ source, \"detail-type\": detailType, detail: { metodo: \"tarjeta\", entorno: \"produccion\", ...extra } });\nconst fact = {\n  aprobado: pago({}),\n  transferencia: pago({ metodo: \"transferencia\" }),\n  staging: pago({ entorno: \"staging\" }),\n  reembolso: pago({}, \"Reembolso emitido\"),\n  efectivo: pago({ metodo: \"efectivo\" }),\n  prueba: pago({ entorno: \"prueba\" }),\n  otroOrigen: pago({}, \"Pago aprobado\", \"tienda.envios\"),\n};\nconst audi = {\n  envios: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: { usuario: \"ana\" } },\n  pagos: { source: \"tienda.pagos\", \"detail-type\": \"Pago aprobado\", detail: { usuario: \"luis\" } },\n  sinUsuario: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: {} },\n  otraApp: { source: \"otra.app\", \"detail-type\": \"Evento\", detail: { usuario: \"ana\" } },\n};\nassert.strictEqual(aws.events.matches(reglas.facturacion, fact.aprobado), true, \"Falta el pago aprobado con tarjeta\");\nassert.strictEqual(aws.events.matches(reglas.facturacion, fact.transferencia), true, \"Falta el pago por transferencia\");"
+          }
+        },
+        {
+          "name": "la facturación recibe el entorno staging pero no el de prueba",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const pago = (extra, detailType = \"Pago aprobado\", source = \"tienda.pagos\") => ({ source, \"detail-type\": detailType, detail: { metodo: \"tarjeta\", entorno: \"produccion\", ...extra } });\nconst fact = {\n  aprobado: pago({}),\n  transferencia: pago({ metodo: \"transferencia\" }),\n  staging: pago({ entorno: \"staging\" }),\n  reembolso: pago({}, \"Reembolso emitido\"),\n  efectivo: pago({ metodo: \"efectivo\" }),\n  prueba: pago({ entorno: \"prueba\" }),\n  otroOrigen: pago({}, \"Pago aprobado\", \"tienda.envios\"),\n};\nconst audi = {\n  envios: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: { usuario: \"ana\" } },\n  pagos: { source: \"tienda.pagos\", \"detail-type\": \"Pago aprobado\", detail: { usuario: \"luis\" } },\n  sinUsuario: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: {} },\n  otraApp: { source: \"otra.app\", \"detail-type\": \"Evento\", detail: { usuario: \"ana\" } },\n};\nassert.strictEqual(aws.events.matches(reglas.facturacion, fact.staging), true);\nassert.strictEqual(aws.events.matches(reglas.facturacion, fact.prueba), false);"
+          }
+        },
+        {
+          "name": "la facturación rechaza reembolsos, pagos en efectivo y otros orígenes",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const pago = (extra, detailType = \"Pago aprobado\", source = \"tienda.pagos\") => ({ source, \"detail-type\": detailType, detail: { metodo: \"tarjeta\", entorno: \"produccion\", ...extra } });\nconst fact = {\n  aprobado: pago({}),\n  transferencia: pago({ metodo: \"transferencia\" }),\n  staging: pago({ entorno: \"staging\" }),\n  reembolso: pago({}, \"Reembolso emitido\"),\n  efectivo: pago({ metodo: \"efectivo\" }),\n  prueba: pago({ entorno: \"prueba\" }),\n  otroOrigen: pago({}, \"Pago aprobado\", \"tienda.envios\"),\n};\nconst audi = {\n  envios: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: { usuario: \"ana\" } },\n  pagos: { source: \"tienda.pagos\", \"detail-type\": \"Pago aprobado\", detail: { usuario: \"luis\" } },\n  sinUsuario: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: {} },\n  otraApp: { source: \"otra.app\", \"detail-type\": \"Evento\", detail: { usuario: \"ana\" } },\n};\nassert.strictEqual(aws.events.matches(reglas.facturacion, fact.reembolso), false);\nassert.strictEqual(aws.events.matches(reglas.facturacion, fact.efectivo), false);\nassert.strictEqual(aws.events.matches(reglas.facturacion, fact.otroOrigen), false);"
+          }
+        },
+        {
+          "name": "la auditoría recibe los eventos de cualquier origen tienda.* con usuario",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const pago = (extra, detailType = \"Pago aprobado\", source = \"tienda.pagos\") => ({ source, \"detail-type\": detailType, detail: { metodo: \"tarjeta\", entorno: \"produccion\", ...extra } });\nconst fact = {\n  aprobado: pago({}),\n  transferencia: pago({ metodo: \"transferencia\" }),\n  staging: pago({ entorno: \"staging\" }),\n  reembolso: pago({}, \"Reembolso emitido\"),\n  efectivo: pago({ metodo: \"efectivo\" }),\n  prueba: pago({ entorno: \"prueba\" }),\n  otroOrigen: pago({}, \"Pago aprobado\", \"tienda.envios\"),\n};\nconst audi = {\n  envios: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: { usuario: \"ana\" } },\n  pagos: { source: \"tienda.pagos\", \"detail-type\": \"Pago aprobado\", detail: { usuario: \"luis\" } },\n  sinUsuario: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: {} },\n  otraApp: { source: \"otra.app\", \"detail-type\": \"Evento\", detail: { usuario: \"ana\" } },\n};\nassert.strictEqual(aws.events.matches(reglas.auditoria, audi.envios), true);\nassert.strictEqual(aws.events.matches(reglas.auditoria, audi.pagos), true);"
+          }
+        },
+        {
+          "name": "la auditoría rechaza eventos sin usuario o de otras aplicaciones",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const pago = (extra, detailType = \"Pago aprobado\", source = \"tienda.pagos\") => ({ source, \"detail-type\": detailType, detail: { metodo: \"tarjeta\", entorno: \"produccion\", ...extra } });\nconst fact = {\n  aprobado: pago({}),\n  transferencia: pago({ metodo: \"transferencia\" }),\n  staging: pago({ entorno: \"staging\" }),\n  reembolso: pago({}, \"Reembolso emitido\"),\n  efectivo: pago({ metodo: \"efectivo\" }),\n  prueba: pago({ entorno: \"prueba\" }),\n  otroOrigen: pago({}, \"Pago aprobado\", \"tienda.envios\"),\n};\nconst audi = {\n  envios: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: { usuario: \"ana\" } },\n  pagos: { source: \"tienda.pagos\", \"detail-type\": \"Pago aprobado\", detail: { usuario: \"luis\" } },\n  sinUsuario: { source: \"tienda.envios\", \"detail-type\": \"Envio salido\", detail: {} },\n  otraApp: { source: \"otra.app\", \"detail-type\": \"Evento\", detail: { usuario: \"ana\" } },\n};\nassert.strictEqual(aws.events.matches(reglas.auditoria, audi.sinUsuario), false);\nassert.strictEqual(aws.events.matches(reglas.auditoria, audi.otraApp), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u3-4-2-lab-autonomo-01",
+      "title": "Dos reglas para dos consumidores: facturación y auditoría",
+      "statement": "Una tienda publica sus eventos en un bus de EventBridge (`source`, `detail-type` y `detail`). Dos consumidores necesitan reglas distintas, que el código inicial exporta como `export const reglas = { facturacion: {…}, auditoria: {…} }` con defectos: (1) la regla de facturación debe recibir los eventos del origen `tienda.pagos` cuyo `detail-type` empiece por `Pago`, cuyo `detail.metodo` sea `tarjeta` o `transferencia` y cuyo `detail.entorno` no sea `prueba` (un entorno `staging` sí debe llegar); (2) la regla de auditoría debe recibir los eventos de cualquier origen que empiece por `tienda.` y que tengan el campo `detail.usuario`. Corrige las dos reglas con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado ni la forma de objeto con esas dos claves. Recuerda: la forma del patrón es una convención del evaluador events; los conceptos de EventBridge salen de las páginas oficiales.",
+      "concepts": [
+        "patrón de eventos",
+        "prefix",
+        "exists",
+        "anything-but"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Reducir el tiempo de visibilidad a 5 segundos",
+            "explanation": "Descartada: aumentaría las recepciones duplicadas."
+          },
+          {
+            "id": "b",
+            "text": "Activar el sondeo corto en la cola",
+            "explanation": "Descartada: no cambia cuánto dura la invisibilidad."
+          },
+          {
+            "id": "c",
+            "text": "Borrar el mensaje antes de procesarlo",
+            "explanation": "Descartada: se perdería si el proceso falla."
+          },
+          {
+            "id": "d",
+            "text": "Ampliar el tiempo de visibilidad, por ejemplo con ChangeMessageVisibility",
+            "explanation": "Es la correcta: el valor por defecto es de 30 segundos y el proceso tarda más."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-01",
+      "title": "Un mensaje que otro consumidor recibe a mitad de proceso",
+      "statement": "Un consumidor tarda 90 segundos en procesar un mensaje y otro consumidor lo recibe mientras tanto. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "tiempo de visibilidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Usar sondeo corto con más hilos",
+            "explanation": "Descartada: genera aún más respuestas vacías."
+          },
+          {
+            "id": "b",
+            "text": "Subir el tiempo de visibilidad",
+            "explanation": "Descartada: no cambia el número de respuestas vacías."
+          },
+          {
+            "id": "c",
+            "text": "Usar sondeo largo con un tiempo de espera de hasta 20 segundos",
+            "explanation": "Es la correcta: espera a que haya al menos un mensaje antes de responder."
+          },
+          {
+            "id": "d",
+            "text": "Enviar los mensajes por lotes de 10",
+            "explanation": "Descartada: afecta al envío, no a la recepción vacía."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-02",
+      "title": "Menos respuestas vacías al recibir mensajes",
+      "statement": "Una aplicación recibe muchas respuestas vacías de ReceiveMessage y quiere reducirlas y bajar el coste. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "sondeo largo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Enviar cada mensaje con su propio SendMessage",
+            "explanation": "Descartada: mantiene el número de llamadas más alto."
+          },
+          {
+            "id": "b",
+            "text": "SendMessageBatch, con hasta 10 mensajes por llamada",
+            "explanation": "Es la correcta: agrupa varios mensajes en una sola llamada."
+          },
+          {
+            "id": "c",
+            "text": "Subir el tiempo de visibilidad de la cola",
+            "explanation": "Descartada: no afecta al envío."
+          },
+          {
+            "id": "d",
+            "text": "Usar una cola de mensajes fallidos",
+            "explanation": "Descartada: sirve para aislar errores, no para enviar menos llamadas."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-03",
+      "title": "Enviar muchos mensajes con menos llamadas",
+      "statement": "Un productor envía miles de mensajes pequeños y quiere reducir el número de llamadas y el coste. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "SendMessageBatch"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una DLQ con política de redirección y maxReceiveCount",
+            "explanation": "Es la correcta: los mensajes pasan a ella tras agotarse las recepciones."
+          },
+          {
+            "id": "b",
+            "text": "Subir el sondeo largo a 20 segundos en toda la cola",
+            "explanation": "Descartada: no aísla los mensajes que fallan."
+          },
+          {
+            "id": "c",
+            "text": "Borrar la cola y volver a crearla vacía cada día",
+            "explanation": "Descartada: pierde los mensajes."
+          },
+          {
+            "id": "d",
+            "text": "Ampliar el tiempo de visibilidad hasta el máximo permitido",
+            "explanation": "Descartada: no impide que los mensajes sigan reapareciendo."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-04",
+      "title": "Aislar los mensajes que siempre fallan",
+      "statement": "Unos mensajes fallan al procesarse y se reciben una y otra vez. ¿Qué es lo MÁS adecuado para aislarlos y analizarlos?",
+      "concepts": [
+        "DLQ",
+        "maxReceiveCount"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear un tema nuevo por cada suscriptor",
+            "explanation": "Descartada: multiplica los temas sin necesidad."
+          },
+          {
+            "id": "b",
+            "text": "Filtrar solo en el código del suscriptor",
+            "explanation": "Descartada: recibe todos los mensajes y descarta después."
+          },
+          {
+            "id": "c",
+            "text": "Activar el sondeo largo en el tema",
+            "explanation": "Descartada: el sondeo largo es de SQS, no de SNS."
+          },
+          {
+            "id": "d",
+            "text": "Una política de filtro en su suscripción",
+            "explanation": "Es la correcta: solo recibe los mensajes que cumplen la política."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-05",
+      "title": "Un suscriptor que solo quiere una parte",
+      "statement": "Un suscriptor de un tema de SNS debe recibir solo un subconjunto de los mensajes. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "política de filtro"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una cola SQS compartida sin filtros",
+            "explanation": "Descartada: mezcla todos los eventos en una sola cola."
+          },
+          {
+            "id": "b",
+            "text": "Un tema SNS sin política de filtro",
+            "explanation": "Descartada: entrega todos los mensajes a todos los suscriptores."
+          },
+          {
+            "id": "c",
+            "text": "Reglas de EventBridge con patrones de eventos",
+            "explanation": "Es la correcta: seleccionan eventos por el contenido de sus campos."
+          },
+          {
+            "id": "d",
+            "text": "Una función de Lambda que lo decida cada vez",
+            "explanation": "Descartada: añade código propio que una regla evita."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-06",
+      "title": "Enrutar por el contenido del evento",
+      "statement": "Un equipo quiere enrutar eventos a varios destinos según campos anidados de su contenido. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "EventBridge",
+        "patrón de eventos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El tiempo de visibilidad por defecto de una cola es de 30 segundos",
+            "explanation": "Cumple: es el valor que se aplica salvo que se cambie."
+          },
+          {
+            "id": "b",
+            "text": "Los mensajes recibidos se borran solos al vencer la visibilidad",
+            "explanation": "No cumple: vuelven a ser visibles si no se borran."
+          },
+          {
+            "id": "c",
+            "text": "Las acciones por lotes admiten hasta 100 mensajes",
+            "explanation": "No cumple: admiten hasta 10 mensajes."
+          },
+          {
+            "id": "d",
+            "text": "El sondeo corto consulta todos los servidores de la cola",
+            "explanation": "No cumple: consulta un subconjunto de servidores."
+          },
+          {
+            "id": "e",
+            "text": "La espera máxima del sondeo largo es de 20 segundos",
+            "explanation": "Cumple: es el límite de ReceiveMessageWaitTimeSeconds."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-07",
+      "title": "Dos hechos sobre SQS",
+      "statement": "Un equipo repasa el comportamiento de SQS. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "SQS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Hay que listar todos los campos del evento en el patrón",
+            "explanation": "No cumple: los campos no mencionados se ignoran."
+          },
+          {
+            "id": "b",
+            "text": "Solo se evalúan los campos que menciona el patrón y los demás del evento se ignoran",
+            "explanation": "Cumple: no hace falta listar todos los campos del evento."
+          },
+          {
+            "id": "c",
+            "text": "Un valor suelto sin arreglo es válido en una hoja",
+            "explanation": "No cumple: el valor debe ir en un arreglo."
+          },
+          {
+            "id": "d",
+            "text": "Cada campo es un arreglo de valores o reglas y basta que coincida uno",
+            "explanation": "Cumple: los valores de un mismo campo se combinan con O."
+          },
+          {
+            "id": "e",
+            "text": "Varios campos del patrón se combinan con O",
+            "explanation": "No cumple: varios campos a la vez se combinan con Y."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-4-2-quiz-08",
+      "title": "Dos hechos sobre patrones de eventos",
+      "statement": "Un equipo escribe patrones de EventBridge. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "patrón de eventos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Tiempo de visibilidad",
+            "definition": "Periodo en que un mensaje recibido es invisible; 30 segundos por defecto"
+          },
+          {
+            "id": "p2",
+            "term": "ChangeMessageVisibility",
+            "definition": "Amplía o acorta la visibilidad de un mensaje concreto"
+          },
+          {
+            "id": "p3",
+            "term": "Sondeo largo",
+            "definition": "Espera hasta 20 segundos a que haya un mensaje y reduce respuestas vacías"
+          },
+          {
+            "id": "p4",
+            "term": "SendMessageBatch",
+            "definition": "Envía hasta 10 mensajes en una sola llamada"
+          },
+          {
+            "id": "p5",
+            "term": "DLQ",
+            "definition": "Cola que recibe los mensajes que no se procesan bien"
+          },
+          {
+            "id": "p6",
+            "term": "maxReceiveCount",
+            "definition": "Veces que se puede recibir un mensaje antes de pasar a la DLQ"
+          },
+          {
+            "id": "p7",
+            "term": "Política de filtro",
+            "definition": "En una suscripción de SNS, deja pasar solo los mensajes que cumplen sus condiciones"
+          },
+          {
+            "id": "p8",
+            "term": "Patrón de eventos",
+            "definition": "Regla de EventBridge que elige eventos por el contenido de sus campos"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, recuerda: SQS guarda y el consumidor borra, SNS reparte con filtros y EventBridge enruta por patrones.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Recibir y borrar en SQS",
+              "Sondeo y lotes",
+              "Mensajes fallidos",
+              "Filtrar y enrutar"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-4-2-memoria-01",
+      "title": "SQS, SNS y EventBridge: concepto y significado",
+      "statement": "Empareja cada concepto de mensajería con lo que significa.",
+      "concepts": [
+        "SQS",
+        "SNS",
+        "EventBridge"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C6"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-4-2-reflexion-01",
+      "title": "Reflexión: cómo repartiría mensajes entre mis componentes",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una tienda con pedidos, pagos y envíos) y escribe un registro breve de decisión sobre cómo comunicarías sus componentes con mensajes, en 5 a 7 líneas:\n\n1) Decisión: qué usarías (cola SQS, tema SNS con filtros o reglas de EventBridge), cómo configurarías visibilidad, sondeo y cola de fallidos, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, un tema sin filtros o llamadas directas) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (idempotencia de los consumidores, vigilancia de la cola de fallidos, patrones).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el servicio y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "mensajería",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 20
+    }
+  ]
+}
