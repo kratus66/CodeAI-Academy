@@ -1,0 +1,1307 @@
+{
+  "code": "AWS-U3.2.4",
+  "lessons": [
+    {
+      "slug": "aws-u3-2-4-lambda-destinos-colas-de-fallidos-reintentos-y-acceso-a-una-vpc",
+      "title": "Lambda: destinos, colas de fallidos, reintentos y acceso a una VPC",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-lambda-errores-invocacion-asincrona",
+          "order": 0,
+          "note": "Edad máxima del evento y reintentos de una invocación asíncrona."
+        },
+        {
+          "resourceSlug": "aws-lambda-registros-invocaciones-asincronas",
+          "order": 1,
+          "note": "Destinos y colas de mensajes fallidos para invocaciones asíncronas."
+        },
+        {
+          "resourceSlug": "aws-lambda-vpc",
+          "order": 2,
+          "note": "Conectar una función a una VPC: permisos, internet y Hyperplane ENI."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 3,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una invocación asíncrona no devuelve el error al invocador: Lambda lo reintenta y, si se agota, descarta el evento salvo que haya un destino o una cola de mensajes fallidos que lo conserve. Distinto es el acceso a la red: una función conectada a una VPC solo ve los recursos de esa VPC y necesita permisos para crear interfaces de red. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para Lambda, el enunciado describe un evento que se pierde o una función que no alcanza un recurso, y tú eliges el ajuste. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Edad máxima del evento: hasta 6 horas en la cola asíncrona; al superarse, Lambda lo descarta.",
+            "Reintentos asíncronos: de 0 a 2; al agotarse, se descarta salvo que haya destino o cola de fallidos.",
+            "Destino: recibe el registro completo (solicitud y respuesta); admite SQS, SNS, S3 (solo fallo), Lambda y EventBridge.",
+            "Cola de fallidos: SQS o SNS estándar; solo recibe el contenido del evento.",
+            "Permisos: el rol de ejecución necesita el permiso del destino; los tipos FIFO no se admiten.",
+            "Función en una VPC: solo accede a recursos de la VPC; para salir a internet se configura la VPC para ello.",
+            "Hyperplane ENI: interfaz de red gestionada; se comparte entre funciones con las mismas subredes y grupos."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Reintentos y edad máxima en una invocación asíncrona",
+          "text": "En una invocación asíncrona Lambda pone el evento en una cola y lo reintenta si la función devuelve un error. Dos ajustes lo controlan: MaximumEventAgeInSeconds, el tiempo que se conserva el evento (hasta 6 horas), y MaximumRetryAttempts, el número de reintentos (de 0 a 2). Se configuran en la función, una versión o un alias, por ejemplo con put-function-event-invoke-config (que sobrescribe la configuración existente) o update-function-event-invoke-config (que no reinicia las demás opciones). Cuando un evento supera la edad máxima o falla todos los reintentos, Lambda lo descarta; para conservar una copia se configura un destino de fallo."
+        },
+        {
+          "type": "paragraph",
+          "title": "Destinos y colas de mensajes fallidos",
+          "text": "Lambda puede enviar el registro de una invocación asíncrona a una cola SQS estándar, un tema SNS estándar, un bucket de S3 (solo en fallo), otra función Lambda o EventBridge, con destinos separados para éxito y para fallo. El registro es un JSON con detalles de la solicitud y la respuesta. Como alternativa existe la cola de mensajes fallidos, una cola SQS o un tema SNS estándar para eventos descartados que solo recibe el contenido del evento. El rol de ejecución debe tener el permiso del destino (sqs:SendMessage, sns:Publish, s3:PutObject y s3:ListBucket, lambda:InvokeFunction o events:PutEvents). Los tipos FIFO no se admiten y SNS tiene un límite de 256 KB por mensaje, por lo que para cargas grandes conviene SQS o S3. Si la entrega falla, Lambda emite la métrica DestinationDeliveryFailures. Poner la concurrencia reservada a 0 hace que los eventos nuevos vayan al destino de fallo o a la cola de fallidos sin reintentos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Una función dentro de una VPC",
+          "text": "Para que una función acceda a recursos como una base de datos privada se conecta a las subredes que los contienen. Lambda crea interfaces de red Hyperplane ENI y necesita permisos EC2, que concede la política administrada AWSLambdaVPCAccessExecutionRole; esos permisos también los hereda el código de la función, así que conviene limitarlos con una política de denegación. Por defecto una función tiene acceso a internet, pero al conectarla a una VPC solo accede a los recursos de esa VPC: para salir a internet hay que configurar la VPC para ello, y conectarla a una subred pública no da internet ni una IP pública. Las funciones con la misma combinación de subredes y grupos de seguridad comparten ENI, y cada ENI admite hasta 65.000 conexiones."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una función de pedidos que no debe perder eventos",
+          "text": "Una función asíncrona procesa pedidos y consulta una base de datos privada. Paso 1: configura 2 reintentos y una edad máxima de 1 hora. Paso 2: añade un destino de fallo SQS, no una cola de fallidos, para conservar también los detalles de la respuesta, y da sqs:SendMessage al rol. Paso 3: conecta la función a las subredes privadas de la base de datos con AWSLambdaVPCAccessExecutionRole. Paso 4: como también llama a una API pública, configura la VPC con salida a internet. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una política de fallos como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const politica = {\n  reintentos: 2,\n  edadMaximaSegundos: 3600,\n  destinoFallo: \"cola-de-pedidos-fallidos\",\n  vpc: { subredes: \"privadas\", salidaAInternet: true },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué pasa con un evento asíncrono",
+          "code": "flowchart TB\n  E[\"Evento en la cola asíncrona\"] --> F[\"La función devuelve un error\"]\n  F --> Q{\"Quedan reintentos y no supera la edad máxima\"}\n  Q -->|\"Sí\"| R[\"Reintentar\"]\n  Q -->|\"No\"| D{\"Hay destino de fallo\"}\n  D -->|\"Sí\"| S[\"Enviar el registro al destino\"]\n  D -->|\"No\"| X[\"Descartar el evento\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: creer que la subred pública da internet a la función",
+          "text": "El enunciado dice que la función está en una subred pública y no alcanza una API externa. Las opciones sugieren que basta con la subred pública. Comprueba primero si la VPC está configurada con salida a internet."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: no configurar un destino de fallo",
+          "text": "Causa: dejar una función asíncrona sin destino ni cola de fallidos. Consecuencia: tras agotar los reintentos el evento se descarta y se pierde. Solución: configura un destino de fallo y comprueba los permisos del rol."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: usar un tema FIFO como destino",
+          "text": "Causa: elegir una cola o un tema FIFO por costumbre. Consecuencia: no se admite y la entrega falla (DestinationDeliveryFailures). Solución: usa una cola SQS estándar o un tema SNS estándar."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: conectar a una VPC y perder internet",
+          "text": "Causa: adjuntar la función a una VPC sin pensar en la salida a internet. Consecuencia: la función deja de llamar a servicios públicos. Solución: configura la VPC para dar salida a internet o usa solo recursos de la VPC."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Configurar reintentos, destinos y colas de fallidos de una invocación asíncrona y razonar el acceso a la red de una función en una VPC. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada ajuste el dato que lo determina. Explica con tus palabras el diagrama «Qué pasa con un evento asíncrono». Después responde: ¿qué información pierdes si usas una cola de fallidos en vez de un destino?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El evento que se descarta sin avisar»: la función de decisión ignora la edad y el destino de fallo. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La función en una VPC que no sale a internet». Decide qué condiciones dan acceso a internet. Criterio de paso: las pruebas pasan y justificas la regla con la página de VPC."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de destinos y VPC. Audítala en «Auditar una guía de destinos y VPC de Lambda generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: rango de reintentos y edad máxima, qué recibe un destino frente a una cola de fallidos, qué tipos no se admiten y qué pasa con internet al entrar en una VPC. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una función que procesa registros de DynamoDB falla en un lote. Decide qué destino usarías y si cambia algo respecto a una función asíncrona. Pregunta de cierre: un compañero dice que basta con poner la función en una subred pública para llamar a una API externa; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "MaximumEventAgeInSeconds, el tiempo que Lambda conserva el evento en la cola asíncrona (hasta 6 horas), y MaximumRetryAttempts, las veces que reintenta si la función devuelve un error (de 0 a 2). Al excederse o agotarse, Lambda descarta el evento."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-4-tarjeta-01",
+      "title": "Tarjeta: errores en invocación asíncrona",
+      "statement": "¿Qué dos ajustes controlan los errores de una invocación asíncrona?",
+      "concepts": [
+        "MaximumEventAge",
+        "reintentos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Recibe un registro JSON de la invocación asíncrona, con detalles de la solicitud y la respuesta. Se admiten SQS estándar, SNS estándar, S3 (solo en fallo), otra función Lambda y EventBridge. Puede haber destinos distintos para éxito y para fallo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-4-tarjeta-02",
+      "title": "Tarjeta: destinos",
+      "statement": "¿Qué es un destino y a dónde puede enviar?",
+      "concepts": [
+        "destino",
+        "OnFailure"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una cola de mensajes fallidos (DLQ) es una cola SQS estándar o un tema SNS estándar para eventos descartados y solo recibe el contenido del evento, sin detalles de la respuesta. Un destino de fallo envía el registro completo de la invocación."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-4-tarjeta-03",
+      "title": "Tarjeta: cola de mensajes fallidos",
+      "statement": "¿En qué se diferencia una cola de fallidos de un destino de fallo?",
+      "concepts": [
+        "DLQ",
+        "destino de fallo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El rol de ejecución debe tener el permiso adecuado (sqs:SendMessage, sns:Publish, s3:PutObject y s3:ListBucket, lambda:InvokeFunction o events:PutEvents). No valen colas ni temas FIFO; si falla la entrega, se emite la métrica DestinationDeliveryFailures."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-4-tarjeta-04",
+      "title": "Tarjeta: permisos del destino",
+      "statement": "¿Qué hay que comprobar para que Lambda envíe a un destino?",
+      "concepts": [
+        "permisos",
+        "DestinationDeliveryFailures"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por defecto una función tiene acceso a internet, pero al conectarla a una VPC solo accede a los recursos de esa VPC. Para salir a internet hay que configurar la VPC para ello; conectar la función a una subred pública no le da internet ni IP pública."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-4-tarjeta-05",
+      "title": "Tarjeta: Lambda en una VPC",
+      "statement": "¿Qué ocurre con el acceso a internet al conectar una función a una VPC?",
+      "concepts": [
+        "VPC",
+        "internet"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Lambda crea interfaces de red Hyperplane ENI y necesita permisos EC2; la política administrada AWSLambdaVPCAccessExecutionRole los concede. Las funciones con la misma combinación de subredes y grupos de seguridad comparten ENI. Cada ENI admite hasta 65.000 conexiones."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-4-tarjeta-06",
+      "title": "Tarjeta: permisos y ENI de Hyperplane",
+      "statement": "¿Qué permisos y recursos de red usa una función en una VPC?",
+      "concepts": [
+        "Hyperplane ENI",
+        "AWSLambdaVPCAccessExecutionRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Estado = { fallo: boolean; intentos: number; edadSegundos: number };\ntype Config = { maximoReintentos: number; edadMaximaSegundos: number; destinoFallo: boolean };\n\nexport function siguientePaso(estado: Estado, config: Config): \"exito\" | \"reintentar\" | \"enviar-a-destino\" | \"descartar\" {\n  if (!estado.fallo) return \"exito\";\n  if (estado.intentos - 1 < config.maximoReintentos) return \"reintentar\";\n  return \"descartar\";\n}\n",
+      "solution": {
+        "code": "type Estado = { fallo: boolean; intentos: number; edadSegundos: number };\ntype Config = { maximoReintentos: number; edadMaximaSegundos: number; destinoFallo: boolean };\n\nexport function siguientePaso(estado: Estado, config: Config): \"exito\" | \"reintentar\" | \"enviar-a-destino\" | \"descartar\" {\n  if (!estado.fallo) return \"exito\";\n  const quedanReintentos = estado.intentos - 1 < config.maximoReintentos;\n  const dentroDeEdad = estado.edadSegundos <= config.edadMaximaSegundos;\n  if (quedanReintentos && dentroDeEdad) return \"reintentar\";\n  return config.destinoFallo ? \"enviar-a-destino\" : \"descartar\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Hay dos condiciones para reintentar y un destino que decide qué pasa al final."
+        },
+        {
+          "level": 2,
+          "text": "Además de los reintentos que quedan, el evento no puede haber superado la edad máxima."
+        },
+        {
+          "level": 3,
+          "text": "Si no se reintenta, devuelve enviar-a-destino cuando exista destinoFallo y descartar si no."
+        }
+      ],
+      "tests": [
+        {
+          "name": "reintenta si quedan reintentos y el evento es joven",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(siguientePaso({ fallo: true, intentos: 1, edadSegundos: 10 }, { maximoReintentos: 2, edadMaximaSegundos: 3600, destinoFallo: true }), \"reintentar\");"
+          }
+        },
+        {
+          "name": "envía al destino de fallo al agotar los reintentos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(siguientePaso({ fallo: true, intentos: 3, edadSegundos: 10 }, { maximoReintentos: 2, edadMaximaSegundos: 3600, destinoFallo: true }), \"enviar-a-destino\");"
+          }
+        },
+        {
+          "name": "un evento demasiado viejo no se reintenta y sin destino se descarta",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(siguientePaso({ fallo: true, intentos: 1, edadSegundos: 7200 }, { maximoReintentos: 2, edadMaximaSegundos: 3600, destinoFallo: false }), \"descartar\");\nassert.strictEqual(siguientePaso({ fallo: false, intentos: 1, edadSegundos: 5 }, { maximoReintentos: 2, edadMaximaSegundos: 3600, destinoFallo: false }), \"exito\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-4-debug-01",
+      "title": "El evento que se descarta sin avisar",
+      "statement": "La función `siguientePaso` decide qué hace Lambda con un evento asíncrono. Recibe el estado (`fallo`, `intentos` totales ya realizados y `edadSegundos` del evento) y la configuración (`maximoReintentos`, `edadMaximaSegundos`, `destinoFallo`). Si no hay fallo devuelve `exito`. Si hay fallo, quedan reintentos (`intentos - 1 < maximoReintentos`) y la edad no supera el máximo, devuelve `reintentar`. En otro caso devuelve `enviar-a-destino` si hay destino de fallo y `descartar` si no. Hoy ignora la edad y siempre descarta. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "reintentos",
+        "destino de fallo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Red = { adjuntaAVpc: boolean; subredPublica: boolean; vpcConSalida: boolean };\n\nexport function tieneInternet(red: Red): boolean {\n  if (!red.adjuntaAVpc) return true;\n  return red.subredPublica || red.vpcConSalida;\n}\n",
+      "solution": {
+        "code": "type Red = { adjuntaAVpc: boolean; subredPublica: boolean; vpcConSalida: boolean };\n\nexport function tieneInternet(red: Red): boolean {\n  if (!red.adjuntaAVpc) return true;\n  return red.vpcConSalida;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una función sin VPC tiene internet",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(tieneInternet({ adjuntaAVpc: false, subredPublica: false, vpcConSalida: false }), true);"
+          }
+        },
+        {
+          "name": "en una subred pública sin salida configurada no hay internet",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(tieneInternet({ adjuntaAVpc: true, subredPublica: true, vpcConSalida: false }), false);"
+          }
+        },
+        {
+          "name": "con la VPC configurada con salida sí hay internet",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(tieneInternet({ adjuntaAVpc: true, subredPublica: false, vpcConSalida: true }), true);\nassert.strictEqual(tieneInternet({ adjuntaAVpc: true, subredPublica: false, vpcConSalida: false }), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-4-debug-02",
+      "title": "La función en una VPC que no sale a internet",
+      "statement": "La función `tieneInternet` recibe la configuración de red de una función (`adjuntaAVpc`, `subredPublica`, `vpcConSalida`) y devuelve si puede acceder a internet. Una función sin VPC tiene acceso a internet. Una función adjunta a una VPC solo lo tiene si la VPC está configurada con salida a internet, aunque la subred sea pública. Hoy cree que una subred pública basta. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "VPC",
+        "acceso a internet"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de destinos y VPC de Lambda (borrador generado por un asistente)\nEscenario: una función asíncrona que procesa pedidos y accede a una base de datos privada.\n1. Los destinos admiten SQS estándar, SNS estándar, S3 (solo en fallo), Lambda y EventBridge.\n2. Los destinos admiten también colas FIFO de SQS y temas FIFO de SNS.\n3. Los reintentos de una invocación asíncrona van de 0 a 2 y la edad máxima del evento llega a 6 horas.\n4. Una cola de mensajes fallidos recibe el registro completo, con los detalles de la respuesta de la función.\n5. Un destino de S3 solo sirve para registrar los fallos, no los éxitos.\n6. Al conectar la función a una VPC, esta conserva el acceso a internet por defecto sin configurar nada más.\n7. Conectar la función a una subred pública le da acceso a internet y una IP pública."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Destinos admitidos",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: se admiten SQS estándar, SNS estándar, S3 solo en fallo, otra función Lambda y EventBridge."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Colas y temas FIFO",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: los tipos FIFO no son un destino admitido y provocan fallos de entrega, con la métrica DestinationDeliveryFailures."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Reintentos y edad máxima",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: los reintentos van de 0 a 2 y la edad máxima del evento en la cola puede llegar a 6 horas."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Cola de fallidos con registro completo",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: una cola de mensajes fallidos solo recibe el contenido del evento, sin detalles de la respuesta; el registro completo lo da un destino."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "S3 solo para fallos",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto aunque parezca raro: un bucket de S3 solo se admite como destino en caso de fallo."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Internet por defecto en una VPC",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: al conectar la función a una VPC solo accede a los recursos de esa VPC; para salir a internet hay que configurar la VPC para ello."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Subred pública e internet",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: conectar la función a una subred pública no le da acceso a internet ni una IP pública."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-2-4-auditoria-01",
+      "title": "Auditar una guía de destinos y VPC de Lambda generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre destinos de invocaciones asíncronas y funciones en una VPC. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "destinos",
+        "DLQ",
+        "VPC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una cola de mensajes fallidos, que solo guarda el contenido del evento",
+            "explanation": "Descartada: no conserva los detalles de la respuesta."
+          },
+          {
+            "id": "b",
+            "text": "Subir la memoria de la función a 10.240 MB",
+            "explanation": "Descartada: no conserva eventos descartados."
+          },
+          {
+            "id": "c",
+            "text": "Subir el tiempo límite a 1.800 segundos",
+            "explanation": "Descartada: no registra los eventos fallidos."
+          },
+          {
+            "id": "d",
+            "text": "Un destino de fallo, que recibe el registro de la invocación",
+            "explanation": "Es la correcta: incluye los detalles de la solicitud y la respuesta."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-01",
+      "title": "Conservar el evento y el error de una invocación fallida",
+      "statement": "Una función asíncrona agota sus reintentos y el equipo necesita conservar el evento y los detalles de la respuesta para analizarlos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "destino de fallo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "1 hora",
+            "explanation": "Descartada: es un valor configurable, pero no el máximo."
+          },
+          {
+            "id": "b",
+            "text": "24 horas",
+            "explanation": "Descartada: supera el máximo permitido."
+          },
+          {
+            "id": "c",
+            "text": "6 horas",
+            "explanation": "Es la correcta: es el máximo de la edad máxima del evento."
+          },
+          {
+            "id": "d",
+            "text": "15 minutos",
+            "explanation": "Descartada: es mucho menos que el máximo permitido."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-02",
+      "title": "Cuánto vive un evento asíncrono",
+      "statement": "Un equipo configura la invocación asíncrona de una función. ¿Cuál es el MAYOR tiempo que Lambda conserva un evento en la cola antes de descartarlo?",
+      "concepts": [
+        "MaximumEventAge"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Se ejecutan con normalidad en la función",
+            "explanation": "Descartada: con reserva 0 la función no procesa eventos."
+          },
+          {
+            "id": "b",
+            "text": "Lambda los envía al destino de fallo, sin reintentos",
+            "explanation": "Es la correcta: se pueden procesar después desde el destino."
+          },
+          {
+            "id": "c",
+            "text": "Se descartan sin dejar rastro",
+            "explanation": "Descartada: van al destino de fallo o a la cola de fallidos."
+          },
+          {
+            "id": "d",
+            "text": "Se reintentan indefinidamente",
+            "explanation": "Descartada: se envían sin reintentos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-03",
+      "title": "Función asíncrona detenida con reserva 0",
+      "statement": "Una función asíncrona con destino de fallo tiene su concurrencia reservada en 0. ¿Qué ocurre con los nuevos eventos con MAYOR probabilidad?",
+      "concepts": [
+        "concurrencia reservada",
+        "DLQ"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Usar un destino de SQS o de S3 para cargas grandes",
+            "explanation": "Es la correcta: SNS tiene un límite de 256 KB por mensaje."
+          },
+          {
+            "id": "b",
+            "text": "Usar un tema FIFO de SNS",
+            "explanation": "Descartada: los temas FIFO no se admiten como destino."
+          },
+          {
+            "id": "c",
+            "text": "Subir el número de reintentos a 5",
+            "explanation": "Descartada: los reintentos van de 0 a 2."
+          },
+          {
+            "id": "d",
+            "text": "Aumentar la memoria de la función",
+            "explanation": "Descartada: no cambia el límite del mensaje de SNS."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-04",
+      "title": "Destino SNS con cargas grandes",
+      "statement": "Un destino de SNS falla porque las cargas se acercan a 1 MB. ¿Qué cambio es el MÁS adecuado?",
+      "concepts": [
+        "destino",
+        "SNS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La función tiene demasiadas capas",
+            "explanation": "Descartada: las capas no afectan al acceso a internet."
+          },
+          {
+            "id": "b",
+            "text": "La memoria está en 128 MB",
+            "explanation": "Descartada: la memoria no determina el acceso a internet."
+          },
+          {
+            "id": "c",
+            "text": "El alias apunta a $LATEST",
+            "explanation": "Descartada: no tiene relación con la conectividad."
+          },
+          {
+            "id": "d",
+            "text": "La VPC no está configurada con salida a internet",
+            "explanation": "Es la correcta: al conectarla solo accede a los recursos de esa VPC."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-05",
+      "title": "Una función en VPC que no alcanza una API pública",
+      "statement": "Tras conectar una función a una VPC, esta deja de llamar a una API pública. ¿Cuál es la causa MÁS probable?",
+      "concepts": [
+        "VPC",
+        "internet"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La política administrada AdministratorAccess",
+            "explanation": "Descartada: concede más permisos de los necesarios."
+          },
+          {
+            "id": "b",
+            "text": "Solo lambda:InvokeFunction",
+            "explanation": "Descartada: no permite crear interfaces de red."
+          },
+          {
+            "id": "c",
+            "text": "La política administrada AWSLambdaVPCAccessExecutionRole",
+            "explanation": "Es la correcta: concede los permisos de red que Lambda necesita."
+          },
+          {
+            "id": "d",
+            "text": "Solo s3:PutObject y s3:ListBucket",
+            "explanation": "Descartada: son permisos de S3, no de red."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-06",
+      "title": "Permisos para conectar a una VPC",
+      "statement": "Un equipo debe dar permisos al rol de ejecución para conectar una función a una VPC con el MENOR esfuerzo. ¿Qué elige?",
+      "concepts": [
+        "AWSLambdaVPCAccessExecutionRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Se pueden definir destinos distintos para éxito y para fallo",
+            "explanation": "Cumple: cada función puede tener varios destinos."
+          },
+          {
+            "id": "b",
+            "text": "Solo se configuran sobre la versión $LATEST",
+            "explanation": "No cumple: se pueden configurar en la función, una versión o un alias."
+          },
+          {
+            "id": "c",
+            "text": "Un bucket de S3 también admite el caso de éxito",
+            "explanation": "No cumple: solo se admite para fallos."
+          },
+          {
+            "id": "d",
+            "text": "Se admiten colas FIFO de SQS",
+            "explanation": "No cumple: no son un destino admitido."
+          },
+          {
+            "id": "e",
+            "text": "El rol de ejecución necesita permiso sobre el destino, como sqs:SendMessage",
+            "explanation": "Cumple: sin él Lambda no puede entregar el registro."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-07",
+      "title": "Dos hechos sobre los destinos",
+      "statement": "Un equipo configura destinos de invocaciones asíncronas. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "destino"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Cada función crea siempre una ENI propia",
+            "explanation": "No cumple: las ENI se comparten por combinación de subredes y grupos de seguridad."
+          },
+          {
+            "id": "b",
+            "text": "Funciones con las mismas subredes y grupos de seguridad pueden compartir una Hyperplane ENI",
+            "explanation": "Cumple: Lambda reutiliza las ENI existentes cuando puede."
+          },
+          {
+            "id": "c",
+            "text": "Quitar los permisos EC2 del rol impide invocar la función",
+            "explanation": "No cumple: los permisos se usan para crear las interfaces, no para invocar."
+          },
+          {
+            "id": "d",
+            "text": "Conectar una función a una subred pública no le da acceso a internet",
+            "explanation": "Cumple: tampoco le da una IP pública."
+          },
+          {
+            "id": "e",
+            "text": "Una VPC con tenencia dedicada admite conexión directa",
+            "explanation": "No cumple: hay que emparejarla con otra VPC de tenencia predeterminada."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-4-quiz-08",
+      "title": "Dos hechos sobre funciones en una VPC",
+      "statement": "Un equipo conecta funciones a una VPC. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "VPC",
+        "Hyperplane ENI"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "MaximumEventAgeInSeconds",
+            "definition": "Tiempo que Lambda conserva un evento asíncrono, hasta 6 horas"
+          },
+          {
+            "id": "p2",
+            "term": "MaximumRetryAttempts",
+            "definition": "Veces que Lambda reintenta tras un error, de 0 a 2"
+          },
+          {
+            "id": "p3",
+            "term": "Destino de fallo",
+            "definition": "Recibe el registro completo de la invocación fallida"
+          },
+          {
+            "id": "p4",
+            "term": "Cola de mensajes fallidos",
+            "definition": "Cola SQS o tema SNS estándar que solo recibe el contenido del evento"
+          },
+          {
+            "id": "p5",
+            "term": "Destino de S3",
+            "definition": "Solo se admite para el caso de fallo"
+          },
+          {
+            "id": "p6",
+            "term": "Reserva a 0",
+            "definition": "Detiene la función; los eventos asíncronos van al destino de fallo"
+          },
+          {
+            "id": "p7",
+            "term": "Hyperplane ENI",
+            "definition": "Interfaz de red gestionada que comparten funciones con las mismas subredes"
+          },
+          {
+            "id": "p8",
+            "term": "AWSLambdaVPCAccessExecutionRole",
+            "definition": "Política administrada con los permisos de red para conectar a una VPC"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, piensa: el destino lleva el registro completo, la cola de fallidos solo el evento y la VPC pierde internet por defecto.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Errores y reintentos asíncronos",
+              "Destinos y colas de fallidos",
+              "Permisos del destino",
+              "Funciones en una VPC"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-2-4-memoria-01",
+      "title": "Destinos y VPC: concepto y significado",
+      "statement": "Empareja cada concepto de destinos y VPC de Lambda con lo que significa.",
+      "concepts": [
+        "destinos",
+        "VPC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-2-4-reflexion-01",
+      "title": "Reflexión: cómo trataría los fallos asíncronos y la red",
+      "statement": "Elige una función asíncrona que conozcas (por ejemplo, una que procesa pedidos) y escribe un registro breve de decisión sobre cómo trataría sus fallos y su red, en 5 a 7 líneas:\n\n1) Decisión: cuántos reintentos y qué edad máxima configurarías, qué destino o cola de fallidos usarías y si la conectarías a una VPC, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, una cola de fallidos en vez de un destino) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (permisos del rol, vigilancia del destino, salida a internet).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la función, el destino y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "destinos",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
