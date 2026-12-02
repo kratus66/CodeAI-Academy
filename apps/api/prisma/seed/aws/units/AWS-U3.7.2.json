@@ -1,0 +1,1228 @@
+{
+  "code": "AWS-U3.7.2",
+  "lessons": [
+    {
+      "slug": "aws-u3-7-2-trazas-distribuidas-x-ray-y-opentelemetry",
+      "title": "Trazas distribuidas: X-Ray y OpenTelemetry",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-xray-que-es",
+          "order": 0,
+          "note": "Qué es AWS X-Ray: trazas, mapa de servicios y demonio."
+        },
+        {
+          "resourceSlug": "aws-xray-conceptos",
+          "order": 1,
+          "note": "Conceptos de X-Ray: segmentos, subsegmentos, muestreo, anotaciones y errores."
+        },
+        {
+          "resourceSlug": "aws-lambda-seguimiento-con-xray",
+          "order": 2,
+          "note": "Seguimiento de funciones de Lambda con X-Ray."
+        },
+        {
+          "resourceSlug": "aws-cloudwatch-formato-metrico-incrustado",
+          "order": 3,
+          "note": "Las páginas de CloudWatch recomiendan OpenTelemetry para métricas nuevas."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 4,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Cuando una solicitud atraviesa varios servicios, los registros y las métricas de cada uno no dicen dónde se perdió el tiempo ni dónde falló. Una traza sigue la solicitud de principio a fin: AWS X-Ray recoge segmentos de cada servicio, los agrupa en trazas y dibuja un mapa de servicios. Anotaciones, metadatos y reglas de muestreo permiten buscar y limitar el coste, y Lambda lo integra con el seguimiento activo. En el examen DVA-C03, dominio 4, en la tarea de aplicar buenas prácticas de registro, supervisión y observabilidad, el enunciado describe un problema de latencia o de errores entre servicios y tú eliges cómo trazar y qué información registrar. Una nota sobre las fuentes: las páginas de trazas de OpenTelemetry y de ADOT no tenían texto legible en esta unidad, de modo que aquí solo se cubre X-Ray; las páginas de CloudWatch leídas recomiendan OpenTelemetry para las métricas de cargas nuevas. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Segmento: trabajo de un recurso (anfitrión, solicitud, respuesta, tiempos, errores); hasta 64 kB.",
+            "Subsegmento: detalle de llamadas a servicios de AWS, API HTTP o SQL; X-Ray infiere nodos para servicios sin segmentos.",
+            "Traza y mapa de servicios: segmentos de una misma solicitud agrupados y una vista de los servicios y sus dependencias.",
+            "Anotaciones: clave-valor indexados (hasta 50 por traza) para filtrar; metadatos: cualquier tipo, sin indexar.",
+            "Muestreo por defecto: la primera solicitud de cada segundo y el 5 % de las adicionales; reglas propias; no configurable en Lambda.",
+            "Lambda: seguimiento activo crea segmentos; PassThrough propaga el contexto; permiso AWSXRayDaemonWriteAccess.",
+            "Errores: Error (4xx), Fault (5xx) y Throttle (429); cabecera X-Amzn-Trace-Id con Root, Parent y Sampled."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Segmentos, trazas y mapa de servicios",
+          "text": "AWS X-Ray recibe datos de los servicios en forma de segmentos y agrupa en una traza los que tienen una solicitud en común; procesa las trazas para generar un mapa de servicios que muestra el cliente, el servicio frontal y los servicios que este llama, y sirve para ver cuellos de botella y picos de latencia. Un segmento da el nombre del recurso y detalla la solicitud, la respuesta, el trabajo hecho (con inicio, fin y subsegmentos) y los problemas; puede llegar a 64 kB. Los subsegmentos aportan más detalle sobre llamadas a servicios de AWS, a API HTTP o a bases de datos SQL, y se pueden definir para funciones o líneas concretas. Para servicios que no envían sus propios segmentos, como DynamoDB, X-Ray usa los subsegmentos para generar segmentos inferidos y nodos descendentes, de modo que se ven todas las dependencias. El SDK envía documentos JSON a un demonio por UDP que los sube por lotes; el demonio viene incluido en Lambda y Elastic Beanstalk."
+        },
+        {
+          "type": "paragraph",
+          "title": "Buscar, muestrear y clasificar",
+          "text": "Las anotaciones son pares clave-valor sencillos que se indexan (hasta 50 por traza) y permiten agrupar y filtrar trazas en la consola o con GetTraceSummaries; los metadatos son pares con valores de cualquier tipo, incluso objetos y listas, que no se indexan y se guardan para consultarlos, no para buscar. Para que el trazado sea eficiente, el SDK aplica por defecto un muestreo que registra la primera solicitud de cada segundo y el 5 % de las adicionales; se pueden definir reglas propias, por ejemplo trazar todas las solicitudes que modifican estado y pocas de las lecturas de alto volumen. X-Ray clasifica los problemas en Error (errores de cliente, 400 a 499), Fault (fallos de servidor, 500 a 599) y Throttle (429 Too Many Requests). La cabecera X-Amzn-Trace-Id lleva el identificador de la traza (Root), el segmento padre (Parent) y la decisión de muestreo (Sampled); la añade el primer servicio integrado, y una aplicación puede quitarla de las solicitudes entrantes para que los usuarios no impongan decisiones de seguimiento."
+        },
+        {
+          "type": "paragraph",
+          "title": "Lambda y X-Ray",
+          "text": "Lambda admite dos modos: con el seguimiento activo crea automáticamente segmentos de las invocaciones y los envía a X-Ray para las solicitudes muestreadas, mientras que PassThrough solo propaga el contexto de seguimiento a los servicios posteriores. Normalmente un servicio previo, como API Gateway o una aplicación instrumentada, decide si se traza una solicitud y lo indica en la cabecera; Lambda la usa. Las trazas de productores como SQS se enlazan con las de las funciones. Lambda registra dos segmentos por traza (AWS::Lambda, que cubre la preparación del entorno, y AWS::Lambda::Function) y la tasa de muestreo no se puede configurar. La función necesita permiso para subir trazas: al activar el seguimiento desde la consola, Lambda añade los permisos; si no, se añade la política AWSXRayDaemonWriteAccess al rol de ejecución. No se admite el seguimiento con asignaciones de origen de eventos de Amazon MSK, Kafka autogestionado, Amazon MQ ni Amazon DocumentDB."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una API con latencia alta",
+          "text": "Una API de pedidos tarda en responder a veces. Paso 1: activa el seguimiento activo en las funciones y da permisos de subida. Paso 2: en el mapa de servicios ve que la llamada a DynamoDB concentra el tiempo. Paso 3: añade como anotación el identificador de cliente para filtrar las trazas lentas y como metadatos los parámetros de la consulta. Paso 4: en la aplicación EC2 de pagos define una regla de muestreo que traza todas las operaciones que modifican estado. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una traza con anotaciones como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const traza = {\n  anotaciones: { clienteId: \"c-42\", etapa: \"produccion\" },\n  metadatos: { consulta: { tabla: \"pedidos\", filtros: [\"estado\", \"fecha\"] } },\n  muestreo: \"primera-por-segundo-y-5-por-ciento\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Una solicitud trazada",
+          "code": "flowchart TB\n  C[\"Cliente\"] --> G[\"API Gateway: añade X-Amzn-Trace-Id\"]\n  G --> F[\"Función de Lambda: segmento AWS::Lambda::Function\"]\n  F --> D[\"DynamoDB: subsegmento e inferido\"]\n  F --> X[\"X-Ray: traza y mapa de servicios\"]\n  G --> X"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar metadatos para buscar trazas",
+          "text": "El enunciado pide filtrar trazas por un dato del negocio y ofrece los metadatos porque admiten más tipos. Comprueba primero si hay que buscar: solo las anotaciones se indexan."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: guardar en metadatos un dato por el que se filtra",
+          "text": "Causa: poner el identificador de cliente en los metadatos. Consecuencia: no se indexa y no se puede filtrar por él. Solución: guarda en una anotación los datos por los que vas a buscar."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: querer configurar el muestreo de una función",
+          "text": "Causa: buscar la tasa de muestreo en la configuración de Lambda. Consecuencia: no se puede configurar para las funciones. Solución: usa reglas de muestreo en las aplicaciones instrumentadas con el SDK."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: olvidar el permiso de subida de trazas",
+          "text": "Causa: activar el seguimiento sin dar permisos al rol. Consecuencia: no se envían trazas a X-Ray. Solución: añade AWSXRayDaemonWriteAccess al rol de ejecución, o activa el seguimiento desde la consola."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Instrumentar una aplicación con X-Ray, elegir entre anotaciones y metadatos, entender el muestreo y trazar funciones de Lambda. Esta unidad prepara el examen DVA-C03, dominio 4. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el mecanismo y el dato que lo determina. Explica con tus palabras el diagrama «Una solicitud trazada». Después responde: ¿por qué un dato por el que se filtra va en una anotación y no en los metadatos?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El error de limitación que se clasifica como fallo del cliente»: la función no distingue el 429. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El muestreo que traza todas las solicitudes». Decide cuándo se traza una solicitud con la regla por defecto. Criterio de paso: las pruebas pasan y justificas cada rama con la página de conceptos."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de trazas. Audítala en «Auditar una guía de trazas generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué es un segmento y un subsegmento, cuándo se usa una anotación y cuándo un metadato, cómo es el muestreo por defecto, qué modos tiene Lambda y cómo clasifica X-Ray un 429. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una función procesa mensajes de SQS y quieres seguir un mensaje desde que se produce hasta que se procesa. Decide qué activas y qué anotación registras. Pregunta de cierre: un compañero traza el 100 % de las solicitudes de lectura de alto volumen; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Recoge datos de las solicitudes que sirve tu aplicación y de las llamadas a servicios descendentes (recursos de AWS, microservicios, bases de datos, API web) para ver, filtrar y analizar. Recibe segmentos, los agrupa en trazas por solicitud y genera un mapa de servicios para localizar cuellos de botella y picos de latencia. El SDK envía documentos JSON a un demonio por UDP, que los sube por lotes."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-2-tarjeta-01",
+      "title": "Tarjeta: qué es X-Ray",
+      "statement": "¿Qué hace AWS X-Ray?",
+      "concepts": [
+        "traza",
+        "mapa de servicios"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un segmento describe el trabajo de un recurso: anfitrión, solicitud, respuesta, tiempos y problemas (hasta 64 kB). Los subsegmentos añaden detalle de llamadas a servicios de AWS, API HTTP o bases de datos SQL y se pueden definir para funciones o líneas concretas. Para servicios que no envían segmentos, como DynamoDB, X-Ray infiere nodos a partir de los subsegmentos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-2-tarjeta-02",
+      "title": "Tarjeta: segmentos y subsegmentos",
+      "statement": "¿Qué diferencia hay entre un segmento y un subsegmento?",
+      "concepts": [
+        "segmento",
+        "subsegmento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Las anotaciones son pares clave-valor sencillos que se indexan (hasta 50 por traza) y sirven para filtrar y agrupar trazas. Los metadatos admiten valores de cualquier tipo, incluso objetos y listas, pero no se indexan: se usan para guardar datos que no hace falta buscar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-2-tarjeta-03",
+      "title": "Tarjeta: anotaciones y metadatos",
+      "statement": "¿Cuándo se usan anotaciones y cuándo metadatos?",
+      "concepts": [
+        "anotación",
+        "metadatos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por defecto traza la primera solicitud de cada segundo y el 5 % de las adicionales, una tasa conservadora para no generar costes. Se pueden crear reglas de muestreo propias, por ejemplo trazar todas las solicitudes que modifican estado y muy pocas en llamadas de solo lectura de alto volumen. En funciones de Lambda no se puede configurar la tasa."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-2-tarjeta-04",
+      "title": "Tarjeta: muestreo",
+      "statement": "¿Cómo decide X-Ray qué solicitudes traza?",
+      "concepts": [
+        "muestreo",
+        "5 %"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con el seguimiento activo, Lambda crea segmentos de cada invocación y los envía a X-Ray para las solicitudes muestreadas; con PassThrough solo propaga el contexto. Registra dos segmentos por traza (AWS::Lambda y AWS::Lambda::Function). Necesita permiso para subir trazas, como la política AWSXRayDaemonWriteAccess; la consola lo añade al activar el seguimiento."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-2-tarjeta-05",
+      "title": "Tarjeta: Lambda y X-Ray",
+      "statement": "¿Cómo se traza una función de Lambda?",
+      "concepts": [
+        "seguimiento activo",
+        "AWSXRayDaemonWriteAccess"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "X-Amzn-Trace-Id lleva el identificador de la traza (Root), el segmento padre y la decisión de muestreo (Sampled); el primer servicio integrado la añade. La aplicación puede quitarla de las solicitudes entrantes para que los usuarios no impongan decisiones. Errores: Error (cliente, 4xx), Fault (servidor, 5xx) y Throttle (429)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-2-tarjeta-06",
+      "title": "Tarjeta: cabecera y errores",
+      "statement": "¿Qué es la cabecera de seguimiento y cómo clasifica X-Ray los errores?",
+      "concepts": [
+        "X-Amzn-Trace-Id",
+        "Fault"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function clasificarEstado(estado: number): \"ok\" | \"error\" | \"fault\" | \"throttle\" {\n  if (estado >= 500 && estado <= 599) return \"fault\";\n  if (estado >= 400 && estado <= 499) return \"error\";\n  return \"ok\";\n}\n",
+      "solution": {
+        "code": "export function clasificarEstado(estado: number): \"ok\" | \"error\" | \"fault\" | \"throttle\" {\n  if (estado === 429) return \"throttle\";\n  if (estado >= 500 && estado <= 599) return \"fault\";\n  if (estado >= 400 && estado <= 499) return \"error\";\n  return \"ok\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "X-Ray distingue tres tipos de problema, no dos. ¿Cuál es el tercero y qué código lo identifica?"
+        },
+        {
+          "level": 2,
+          "text": "Los errores de limitación (429 Too Many Requests) tienen su propia categoría, distinta de los errores de cliente en general."
+        },
+        {
+          "level": 3,
+          "text": "Comprueba primero el 429 y devuelve throttle; deja después fault para 5xx y error para el resto de 4xx."
+        }
+      ],
+      "tests": [
+        {
+          "name": "un 429 es una limitación",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(clasificarEstado(429), \"throttle\");"
+          }
+        },
+        {
+          "name": "un 404 es un error de cliente y un 503 un fallo del servidor",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(clasificarEstado(404), \"error\");\nassert.strictEqual(clasificarEstado(503), \"fault\");"
+          }
+        },
+        {
+          "name": "un 200 es correcto y los límites de rango se respetan",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(clasificarEstado(200), \"ok\");\nassert.strictEqual(clasificarEstado(499), \"error\");\nassert.strictEqual(clasificarEstado(500), \"fault\");\nassert.strictEqual(clasificarEstado(599), \"fault\");\nassert.strictEqual(clasificarEstado(302), \"ok\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-7-2-debug-01",
+      "title": "El error de limitación que se clasifica como fallo del cliente",
+      "statement": "La función `clasificarEstado` clasifica el código de estado HTTP de una respuesta como lo hace X-Ray: `throttle` para 429, `error` para el resto de errores de cliente (400 a 499), `fault` para errores de servidor (500 a 599) y `ok` para cualquier otro estado. Hoy trata el 429 como un error de cliente cualquiera. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "errores de X-Ray",
+        "throttle"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function debeTrazar(ordenEnElSegundo: number, aleatorio: number): boolean {\n  return true;\n}\n",
+      "solution": {
+        "code": "export function debeTrazar(ordenEnElSegundo: number, aleatorio: number): boolean {\n  if (ordenEnElSegundo === 1) return true;\n  return aleatorio < 0.05;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la primera solicitud de cada segundo siempre se traza",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(debeTrazar(1, 0.99), true);"
+          }
+        },
+        {
+          "name": "una solicitud adicional con un valor alto no se traza",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(debeTrazar(2, 0.5), false);"
+          }
+        },
+        {
+          "name": "las adicionales se trazan solo por debajo del 5 %",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(debeTrazar(7, 0.04), true);\nassert.strictEqual(debeTrazar(7, 0.05), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-7-2-debug-02",
+      "title": "El muestreo que traza todas las solicitudes",
+      "statement": "La función `debeTrazar` aplica la regla de muestreo por defecto de X-Ray. Recibe `ordenEnElSegundo` (1 para la primera solicitud de ese segundo, 2 para la segunda, etc.) y `aleatorio`, un número entre 0 y 1. Traza (devuelve `true`) la primera solicitud de cada segundo y, de las siguientes, el 5 %: las que tengan `aleatorio` estrictamente menor que 0,05. Hoy traza todas. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "muestreo",
+        "regla por defecto"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de trazas con X-Ray (borrador generado por un asistente)\nEscenario: una API con funciones de Lambda y llamadas a DynamoDB que se quiere diagnosticar.\n1. X-Ray agrupa los segmentos de una misma solicitud en una traza y genera un mapa de servicios.\n2. Las anotaciones no se indexan y sirven para guardar objetos grandes sin buscarlos.\n3. Por defecto se traza la primera solicitud de cada segundo y el 5 % de las adicionales.\n4. La tasa de muestreo de X-Ray de una función de Lambda se puede configurar.\n5. Con el seguimiento activo, Lambda crea segmentos; con PassThrough solo propaga el contexto de seguimiento.\n6. X-Ray clasifica un estado 429 como un fallo del servidor (fault).\n7. Una aplicación puede quitar la cabecera X-Amzn-Trace-Id de las solicitudes entrantes."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Trazas y mapa de servicios",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: X-Ray agrupa los segmentos con una solicitud común en trazas y genera un mapa de servicios."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Anotaciones sin indexar",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: las anotaciones sí se indexan y sirven para filtrar trazas; los metadatos son los que no se indexan y admiten objetos."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Muestreo por defecto",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: por defecto se traza la primera solicitud de cada segundo y el 5 % de las adicionales."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Muestreo configurable en Lambda",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: no se puede configurar la tasa de muestreo de X-Ray para las funciones de Lambda."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Activo frente a PassThrough",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: con el seguimiento activo Lambda crea segmentos y los envía a X-Ray; PassThrough solo propaga el contexto a los servicios posteriores."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "429 como fallo del servidor",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los errores de limitación (429) se clasifican como Throttle; Fault son los errores de servidor 5xx."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Cabecera de seguimiento",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: una aplicación puede quitar X-Amzn-Trace-Id de las solicitudes entrantes para evitar que los usuarios impongan decisiones de seguimiento."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-7-2-auditoria-01",
+      "title": "Auditar una guía de trazas generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre trazas distribuidas con AWS X-Ray. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "X-Ray",
+        "anotaciones",
+        "muestreo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Revisar solo las métricas de CPU de cada instancia",
+            "explanation": "Descartada: no muestran el recorrido de una solicitud."
+          },
+          {
+            "id": "b",
+            "text": "AWS X-Ray, con sus trazas y su mapa de servicios",
+            "explanation": "Es la correcta: muestra el tiempo de cada llamada y los cuellos de botella."
+          },
+          {
+            "id": "c",
+            "text": "Cifrar las solicitudes con una clave de KMS",
+            "explanation": "Descartada: protege los datos, no localiza latencia."
+          },
+          {
+            "id": "d",
+            "text": "Añadir una cola de mensajes entre todos los servicios",
+            "explanation": "Descartada: cambia la arquitectura sin diagnosticar."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-01",
+      "title": "Localizar el servicio que añade latencia",
+      "statement": "Un equipo quiere identificar qué servicio añade latencia en una cadena de llamadas entre varios servicios. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "X-Ray",
+        "mapa de servicios"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Registrar el identificador como una anotación",
+            "explanation": "Es la correcta: las anotaciones se indexan y sirven para filtrar trazas."
+          },
+          {
+            "id": "b",
+            "text": "Guardarlo como metadato de la traza",
+            "explanation": "Descartada: los metadatos no se indexan y no sirven para buscar."
+          },
+          {
+            "id": "c",
+            "text": "Escribirlo solo en el cuerpo de la respuesta",
+            "explanation": "Descartada: X-Ray no lo indexa."
+          },
+          {
+            "id": "d",
+            "text": "Cambiar el nombre del servicio por cada cliente",
+            "explanation": "Descartada: satura el mapa de servicios."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-02",
+      "title": "Buscar las trazas de un cliente",
+      "statement": "Un equipo quiere filtrar las trazas por el identificador de cliente en la consola de X-Ray. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "anotación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Guardarlo como anotación, que se indexa",
+            "explanation": "Descartada: las anotaciones son pares sencillos y se indexan."
+          },
+          {
+            "id": "b",
+            "text": "Guardarlo en el nombre del segmento",
+            "explanation": "Descartada: no es un lugar para datos de depuración."
+          },
+          {
+            "id": "c",
+            "text": "No guardarlo en ninguna parte",
+            "explanation": "Descartada: se pierde información útil para el diagnóstico."
+          },
+          {
+            "id": "d",
+            "text": "Guardarlo como metadatos, que admiten objetos y no se indexan",
+            "explanation": "Es la correcta: admiten valores de cualquier tipo, incluidos objetos."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-03",
+      "title": "Guardar un objeto de depuración que no se busca",
+      "statement": "Un equipo quiere guardar un objeto grande con datos de depuración en la traza, sin necesidad de buscarlo. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "metadatos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Usar el modo PassThrough para que cree los segmentos",
+            "explanation": "Descartada: solo propaga el contexto, no crea segmentos."
+          },
+          {
+            "id": "b",
+            "text": "Configurar la tasa de muestreo de la función al 100 %",
+            "explanation": "Descartada: no se puede configurar para las funciones."
+          },
+          {
+            "id": "c",
+            "text": "Activar el seguimiento activo y dar permiso de subida, como AWSXRayDaemonWriteAccess",
+            "explanation": "Es la correcta: Lambda crea los segmentos y los envía con ese permiso."
+          },
+          {
+            "id": "d",
+            "text": "Quitar el permiso de registro del rol",
+            "explanation": "Descartada: no tiene relación con el seguimiento."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-04",
+      "title": "Activar el seguimiento de una función",
+      "statement": "Un equipo quiere que una función de Lambda envíe trazas a X-Ray. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "seguimiento activo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Como Fault, un fallo del servidor",
+            "explanation": "Descartada: Fault es para errores 5xx."
+          },
+          {
+            "id": "b",
+            "text": "Como Throttle",
+            "explanation": "Es la correcta: los errores de limitación tienen su propia categoría."
+          },
+          {
+            "id": "c",
+            "text": "Como Error genérico de cliente sin más",
+            "explanation": "Descartada: se distingue como limitación."
+          },
+          {
+            "id": "d",
+            "text": "Como una solicitud correcta",
+            "explanation": "Descartada: 429 es un estado de error."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-05",
+      "title": "Un 429 en una traza",
+      "statement": "Una llamada devuelve 429 Too Many Requests. ¿Cómo la clasifica X-Ray con MAYOR exactitud?",
+      "concepts": [
+        "throttle",
+        "errores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Reglas de muestreo propias con tasas distintas según la solicitud",
+            "explanation": "Es la correcta: permiten trazar siempre las operaciones críticas."
+          },
+          {
+            "id": "b",
+            "text": "Dejar solo el muestreo por defecto",
+            "explanation": "Descartada: traza la primera de cada segundo y el 5 % del resto."
+          },
+          {
+            "id": "c",
+            "text": "Desactivar X-Ray por completo",
+            "explanation": "Descartada: se pierde la visibilidad de las operaciones críticas."
+          },
+          {
+            "id": "d",
+            "text": "Trazar todas las solicitudes sin límite",
+            "explanation": "Descartada: genera costes innecesarios en lecturas de alto volumen."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-06",
+      "title": "Trazar todas las operaciones que modifican estado",
+      "statement": "Una aplicación en EC2 instrumentada con el SDK de X-Ray debe trazar todas las solicitudes que modifican estado y muy pocas lecturas de alto volumen. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "reglas de muestreo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El nodo del mapa de servicios nunca usa los datos del segmento del servicio",
+            "explanation": "No cumple: usa los del segmento del servicio si está disponible."
+          },
+          {
+            "id": "b",
+            "text": "Un segmento puede tener un tamaño ilimitado",
+            "explanation": "No cumple: un documento de segmento puede llegar a 64 kB."
+          },
+          {
+            "id": "c",
+            "text": "Para servicios que no envían segmentos, como DynamoDB, X-Ray infiere nodos a partir de subsegmentos",
+            "explanation": "Cumple: así se ven dependencias sin trazado propio."
+          },
+          {
+            "id": "d",
+            "text": "Un segmento describe el trabajo de un recurso y los subsegmentos detallan las llamadas descendentes",
+            "explanation": "Cumple: los subsegmentos dan más detalle de tiempos y llamadas."
+          },
+          {
+            "id": "e",
+            "text": "Un subsegmento no puede representar una llamada a una base de datos SQL",
+            "explanation": "No cumple: puede contener detalles de una llamada SQL."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-07",
+      "title": "Dos hechos sobre segmentos y subsegmentos",
+      "statement": "Un equipo revisa los componentes de una traza. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "segmento",
+        "subsegmento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El seguimiento funciona con todos los orígenes de eventos sin excepción",
+            "explanation": "No cumple: no se admite con algunos, como Amazon MSK o Amazon MQ."
+          },
+          {
+            "id": "b",
+            "text": "Con el seguimiento activo, Lambda crea los segmentos de las invocaciones automáticamente",
+            "explanation": "Cumple: los envía para las solicitudes muestreadas."
+          },
+          {
+            "id": "c",
+            "text": "La tasa de muestreo es configurable para cada función",
+            "explanation": "No cumple: no se puede configurar para las funciones."
+          },
+          {
+            "id": "d",
+            "text": "En modo PassThrough Lambda crea y envía sus propios segmentos",
+            "explanation": "No cumple: solo propaga el contexto de seguimiento."
+          },
+          {
+            "id": "e",
+            "text": "Lambda registra dos segmentos por traza: AWS::Lambda y AWS::Lambda::Function",
+            "explanation": "Cumple: crean dos nodos en el mapa de servicios."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-2-quiz-08",
+      "title": "Dos hechos sobre Lambda y X-Ray",
+      "statement": "Un equipo traza funciones de Lambda con X-Ray. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "seguimiento activo",
+        "Lambda"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-7-2-reflexion-01",
+      "title": "Reflexión: cómo trazaría una solicitud entre servicios",
+      "statement": "Elige una aplicación con varios servicios (por ejemplo, una API que llama a funciones y a DynamoDB) y escribe un registro breve de decisión sobre cómo trazarías sus solicitudes, en 5 a 7 líneas:\n\n1) Decisión: qué instrumentarías con X-Ray, qué anotaciones y metadatos guardarías y qué muestreo aplicarías, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, trazarlo todo o confiar solo en los registros) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (permisos, anotaciones, reglas de muestreo, coste).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Excelencia operativa) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el dato de la traza y el motivo. Escríbelo con tus palabras.",
+      "concepts": [
+        "trazas",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html",
+        "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-xray.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
