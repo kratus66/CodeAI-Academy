@@ -1,0 +1,1244 @@
+{
+  "code": "AWS-U3.3.3",
+  "lessons": [
+    {
+      "slug": "aws-u3-3-3-dynamodb-streams-y-procesamiento-de-eventos",
+      "title": "DynamoDB Streams y procesamiento de eventos",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-dynamodb-streams",
+          "order": 0,
+          "note": "Qué es un stream: registros ordenados, 24 horas y tipos de vista."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-streams-lambda",
+          "order": 1,
+          "note": "Disparadores de Lambda sobre un stream de DynamoDB."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-streams-buenas-practicas-lambda",
+          "order": 2,
+          "note": "Buenas prácticas: clientes fuera del manejador y consumo al menos una vez."
+        },
+        {
+          "resourceSlug": "aws-lambda-ddb-respuesta-parcial",
+          "order": 3,
+          "note": "Respuesta parcial de un lote con ReportBatchItemFailures."
+        },
+        {
+          "resourceSlug": "aws-lambda-ddb-parametros",
+          "order": 4,
+          "note": "Parámetros del mapeo de origen de eventos para DynamoDB."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 5,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "DynamoDB Streams captura, ordenada en el tiempo y durante hasta 24 horas, cada modificación de elementos de una tabla, para que una aplicación reaccione en casi tiempo real. Lambda lo consume con un mapeo de origen de eventos que entrega lotes al menos una vez, de modo que el código debe ser idempotente y saber informar de fallos parciales. En el examen DVA-C03, dominio 1, en la tarea de usar almacenes de datos en el desarrollo de aplicaciones, el enunciado describe una reacción a cambios de datos o un fallo de procesamiento y tú eliges la vista, la configuración o la respuesta correcta. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Stream: secuencia ordenada de modificaciones, hasta 24 horas, cifrada en reposo.",
+            "Tipos de vista: KEYS_ONLY, NEW_IMAGE, OLD_IMAGE y NEW_AND_OLD_IMAGES; no se pueden editar.",
+            "Garantía del stream: cada registro aparece una vez y, por elemento, en orden.",
+            "Disparador de Lambda: sondea cuatro veces por segundo; hasta dos funciones por stream.",
+            "Garantía del consumidor: al menos una vez; el código debe ser idempotente.",
+            "Errores: reintento del lote, límites de reintentos y antigüedad, división del lote y destino de descartados.",
+            "Respuesta parcial: ReportBatchItemFailures con el número de secuencia; Lambda reintenta desde el menor."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Qué captura un stream",
+          "text": "Cuando se habilita un stream, DynamoDB escribe un registro por cada creación, actualización o borrado de un elemento, con al menos su clave. El parámetro StreamViewType decide qué más se guarda: solo las claves (KEYS_ONLY), el elemento tras la modificación (NEW_IMAGE), antes de ella (OLD_IMAGE) o ambos (NEW_AND_OLD_IMAGES). El tipo de vista no se puede editar: hay que deshabilitar el stream y crear otro, que tendrá otro descriptor. Cada registro aparece exactamente una vez en el stream y, para cada elemento, en el mismo orden que sus modificaciones. Los registros se agrupan en fragmentos efímeros que pueden dividirse; un fragmento padre se procesa antes que sus hijos, y cada partición de la tabla escribe en un único fragmento. Se leen desde un punto de conexión de Streams, distinto del de la tabla."
+        },
+        {
+          "type": "paragraph",
+          "title": "Consumir con Lambda",
+          "text": "Un disparador asocia el stream a una función: Lambda sondea el stream cuatro veces por segundo e invoca la función de forma síncrona con un lote de registros. Se pueden suscribir hasta dos funciones al mismo stream; con más de dos puede haber limitación de lectura. La función debe ser corta y no ejecutar lógica compleja; en un stream de alto ritmo es mejor lanzar un flujo asíncrono de procesamiento posterior. Los clientes de servicios se crean en el código de inicialización, no en el manejador. La garantía de una sola vez es del stream; el consumidor ofrece entrega al menos una vez y puede repetir un registro, por ejemplo al reintentar una invocación, así que el código debe ser idempotente."
+        },
+        {
+          "type": "paragraph",
+          "title": "Errores, reintentos y respuesta parcial",
+          "text": "Si la función devuelve un error, Lambda reintenta el lote hasta que tiene éxito o los datos expiran, y detiene el fragmento afectado para mantener el orden. El mapeo permite limitar los reintentos (MaximumRetryAttempts, de 0 a 10.000; -1 es infinito) y la antigüedad del registro (MaximumRecordAgeInSeconds), dividir el lote en dos al fallar (BisectBatchOnFunctionError) y enviar los registros descartados a un destino SQS o SNS estándar; por defecto el lote es de 100 registros (máximo 10.000) y ParallelizationFactor es 1 (máximo 10). Con ReportBatchItemFailures en FunctionResponseTypes, la función devuelve batchItemFailures con el itemIdentifier del número de secuencia fallido; Lambda toma el menor como punto de control y reintenta desde ahí. Una lista vacía o nula es un éxito completo; un identificador vacío, nulo o con mala clave, un fallo completo."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: notificar cuando cambia un pedido",
+          "text": "Una función envía una notificación cuando cambia el estado de un pedido. Paso 1: necesita comparar el estado anterior con el nuevo, así que elige NEW_AND_OLD_IMAGES. Paso 2: como el consumidor entrega al menos una vez, guarda el número de secuencia de lo ya notificado para ser idempotente. Paso 3: activa ReportBatchItemFailures y devuelve el número de secuencia del primer registro fallido. Paso 4: limita los reintentos y configura un destino SQS para los registros descartados. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Un consumidor de stream como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const consumidor = {\n  vista: \"NEW_AND_OLD_IMAGES\",\n  respuestaParcial: true,\n  reintentos: { maximo: 5, destinoDescartados: \"cola-estandar\" },\n  idempotencia: \"guardar-numero-de-secuencia\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Del cambio al consumidor",
+          "code": "flowchart TB\n  T[\"Tabla: cambio de un elemento\"] --> S[\"Stream: registro con la vista elegida\"]\n  S --> M[\"Mapeo de origen de eventos: lote\"]\n  M --> F[\"Función: procesa en orden\"]\n  F -->|\"Todo bien\"| OK[\"Lista de fallos vacía\"]\n  F -->|\"Falla uno\"| P[\"Devuelve su número de secuencia\"]\n  P --> R[\"Lambda reintenta desde ese registro\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: confundir la garantía del stream con la del consumidor",
+          "text": "El enunciado dice que cada registro aparece exactamente una vez y ofrece opciones que eliminan la idempotencia. Comprueba primero si la garantía describe el stream o el consumidor: el consumidor puede repetir registros."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: suponer exactamente una vez en el consumidor",
+          "text": "Causa: no proteger el código frente a registros repetidos. Consecuencia: se duplican notificaciones o importes tras un reintento. Solución: escribe código idempotente, por ejemplo guardando el número de secuencia procesado."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: devolver una lista vacía tras un fallo",
+          "text": "Causa: tragarse el error y responder con éxito. Consecuencia: Lambda avanza el punto de control y el registro fallido se pierde. Solución: devuelve el número de secuencia del registro fallido con ReportBatchItemFailures activado."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: elegir siempre la vista más completa",
+          "text": "Causa: usar NEW_AND_OLD_IMAGES por si acaso. Consecuencia: cada registro lleva más datos de los necesarios. Solución: elige la vista que captura solo lo que el consumidor necesita."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir la vista de un stream de DynamoDB y consumirlo con Lambda de forma idempotente, con respuesta parcial y errores controlados. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la decisión y el dato que la determina. Explica con tus palabras el diagrama «Del cambio al consumidor». Después responde: ¿por qué la garantía de una sola vez del stream no evita duplicados en el consumidor?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El lote cuyo fallo se pierde»: el manejador se traga los errores y siempre informa de éxito. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La vista que captura de más». Decide qué vista cubre cada necesidad. Criterio de paso: las pruebas pasan y justificas cada vista con la página del stream."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de DynamoDB Streams. Audítala en «Auditar una guía de DynamoDB Streams generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: cuánto dura un registro, qué cuatro vistas existen, qué garantiza el stream y qué el consumidor, cuántas funciones se pueden suscribir y cómo se reporta un fallo parcial. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un flujo de pedidos debe actualizar un total cada vez que cambia un importe. Decide la vista, cómo evitas sumar dos veces y qué haces con un registro defectuoso. Pregunta de cierre: un compañero suscribe cuatro funciones al mismo stream; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una secuencia ordenada en el tiempo de modificaciones de elementos de una tabla (crear, actualizar, borrar), guardada hasta 24 horas y cifrada en reposo. Cada registro lleva al menos la clave del elemento y un número de secuencia. Se lee desde un punto de conexión de Streams propio."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-3-tarjeta-01",
+      "title": "Tarjeta: qué es un stream",
+      "statement": "¿Qué captura DynamoDB Streams y durante cuánto tiempo?",
+      "concepts": [
+        "stream",
+        "24 horas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "KEYS_ONLY (solo las claves), NEW_IMAGE (el elemento tras la modificación), OLD_IMAGE (antes de ella) y NEW_AND_OLD_IMAGES (ambas). El tipo de vista no se puede editar: hay que deshabilitar el stream y crear otro, con otro descriptor."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-3-tarjeta-02",
+      "title": "Tarjeta: tipos de vista",
+      "statement": "¿Qué información puede llevar cada registro del stream?",
+      "concepts": [
+        "StreamViewType",
+        "imágenes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cada registro aparece exactamente una vez en el stream y, por elemento, en el mismo orden que las modificaciones. Los registros se agrupan en fragmentos efímeros que pueden dividirse; se procesa un fragmento padre antes que sus hijos. Cada partición escribe en un único fragmento."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-3-tarjeta-03",
+      "title": "Tarjeta: garantías y fragmentos",
+      "statement": "¿Qué garantiza el stream y cómo se organizan sus registros?",
+      "concepts": [
+        "orden",
+        "fragmentos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Lambda sondea el stream cuatro veces por segundo e invoca la función de forma síncrona con un lote. Se pueden suscribir hasta dos funciones al mismo stream: con más de dos puede haber limitación de lectura. La función debe ser corta y puede lanzar un flujo asíncrono si el trabajo es largo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-3-tarjeta-04",
+      "title": "Tarjeta: disparador de Lambda",
+      "statement": "¿Cómo consume Lambda un stream y con qué límite?",
+      "concepts": [
+        "disparador",
+        "dos funciones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por defecto reintenta el lote hasta que tiene éxito o los datos expiran. Se puede limitar los reintentos (MaximumRetryAttempts), la antigüedad (MaximumRecordAgeInSeconds), dividir el lote al fallar (BisectBatchOnFunctionError) y enviar los registros descartados a una cola SQS o un tema SNS estándar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-3-tarjeta-05",
+      "title": "Tarjeta: errores en el mapeo",
+      "statement": "¿Qué opciones tiene un mapeo de origen de eventos de un stream ante errores?",
+      "concepts": [
+        "BisectBatchOnFunctionError",
+        "destino"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se activa ReportBatchItemFailures en FunctionResponseTypes y la función devuelve batchItemFailures con el itemIdentifier del número de secuencia fallido. Lambda toma el menor como punto de control y reintenta desde ahí. Una lista vacía o nula es un éxito completo; un identificador vacío o con mala clave, un fallo completo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-3-tarjeta-06",
+      "title": "Tarjeta: respuesta parcial",
+      "statement": "¿Cómo se reporta qué registros fallaron en un lote?",
+      "concepts": [
+        "ReportBatchItemFailures",
+        "número de secuencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Registro = { eventName: string; dynamodb: { SequenceNumber: string } };\ntype Evento = { Records: Registro[] };\n\nexport async function procesar(evento: Evento, tratar: (registro: Registro) => Promise<void>): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {\n  for (const registro of evento.Records) {\n    try {\n      await tratar(registro);\n    } catch {\n      // se ignora el error\n    }\n  }\n  return { batchItemFailures: [] };\n}\n",
+      "solution": {
+        "code": "type Registro = { eventName: string; dynamodb: { SequenceNumber: string } };\ntype Evento = { Records: Registro[] };\n\nexport async function procesar(evento: Evento, tratar: (registro: Registro) => Promise<void>): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {\n  for (const registro of evento.Records) {\n    try {\n      await tratar(registro);\n    } catch {\n      return { batchItemFailures: [{ itemIdentifier: registro.dynamodb.SequenceNumber }] };\n    }\n  }\n  return { batchItemFailures: [] };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "¿Qué ve Lambda si la función siempre devuelve una lista vacía de fallos?"
+        },
+        {
+          "level": 2,
+          "text": "Una lista vacía significa éxito completo, así que Lambda avanza el punto de control y el registro fallido no se reintenta."
+        },
+        {
+          "level": 3,
+          "text": "En el catch, devuelve de inmediato el número de secuencia del registro fallido en batchItemFailures."
+        }
+      ],
+      "tests": [
+        {
+          "name": "si todo va bien devuelve una lista vacía",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const evento = { Records: [{ eventName: \"INSERT\", dynamodb: { SequenceNumber: \"1\" } }, { eventName: \"MODIFY\", dynamodb: { SequenceNumber: \"2\" } }] };\nconst r = await procesar(evento, async () => {});\nassert.deepStrictEqual(r, { batchItemFailures: [] });"
+          }
+        },
+        {
+          "name": "informa del número de secuencia del registro que falla",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const evento = { Records: [{ eventName: \"INSERT\", dynamodb: { SequenceNumber: \"10\" } }, { eventName: \"MODIFY\", dynamodb: { SequenceNumber: \"20\" } }] };\nconst r = await procesar(evento, async (reg) => { if (reg.dynamodb.SequenceNumber === \"20\") throw new Error(\"fallo\"); });\nassert.deepStrictEqual(r, { batchItemFailures: [{ itemIdentifier: \"20\" }] });"
+          }
+        },
+        {
+          "name": "deja de procesar tras el primer fallo para conservar el orden",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const visto: string[] = [];\nconst evento = { Records: [{ eventName: \"INSERT\", dynamodb: { SequenceNumber: \"1\" } }, { eventName: \"INSERT\", dynamodb: { SequenceNumber: \"2\" } }, { eventName: \"INSERT\", dynamodb: { SequenceNumber: \"3\" } }] };\nconst r = await procesar(evento, async (reg) => { visto.push(reg.dynamodb.SequenceNumber); if (reg.dynamodb.SequenceNumber === \"2\") throw new Error(\"fallo\"); });\nassert.deepStrictEqual(visto, [\"1\", \"2\"]);\nassert.deepStrictEqual(r.batchItemFailures, [{ itemIdentifier: \"2\" }]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-3-3-debug-01",
+      "title": "El lote cuyo fallo se pierde",
+      "statement": "La función `procesar` es el manejador de un stream de DynamoDB con respuesta parcial. Recibe el evento (`Records`, cada uno con `dynamodb.SequenceNumber`) y una función `tratar` que puede lanzar un error. Debe tratar los registros en orden y, al fallar uno, dejar de procesar y devolver `{ batchItemFailures: [{ itemIdentifier: <número de secuencia del fallido> }] }`; si todos van bien, devuelve `{ batchItemFailures: [] }`. Hoy se traga los errores y siempre informa de éxito. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "ReportBatchItemFailures",
+        "número de secuencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function vistaMinima(antes: boolean, despues: boolean): \"KEYS_ONLY\" | \"NEW_IMAGE\" | \"OLD_IMAGE\" | \"NEW_AND_OLD_IMAGES\" {\n  return \"NEW_AND_OLD_IMAGES\";\n}\n",
+      "solution": {
+        "code": "export function vistaMinima(antes: boolean, despues: boolean): \"KEYS_ONLY\" | \"NEW_IMAGE\" | \"OLD_IMAGE\" | \"NEW_AND_OLD_IMAGES\" {\n  if (antes && despues) return \"NEW_AND_OLD_IMAGES\";\n  if (despues) return \"NEW_IMAGE\";\n  if (antes) return \"OLD_IMAGE\";\n  return \"KEYS_ONLY\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "con ambos necesarios devuelve las dos imágenes",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(vistaMinima(true, true), \"NEW_AND_OLD_IMAGES\");"
+          }
+        },
+        {
+          "name": "si no hace falta ninguna imagen basta con las claves",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(vistaMinima(false, false), \"KEYS_ONLY\");"
+          }
+        },
+        {
+          "name": "solo la imagen posterior o solo la anterior",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(vistaMinima(false, true), \"NEW_IMAGE\");\nassert.strictEqual(vistaMinima(true, false), \"OLD_IMAGE\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-3-3-debug-02",
+      "title": "La vista que captura de más",
+      "statement": "La función `vistaMinima` recibe dos booleanos: si el consumidor necesita el elemento `antes` de la modificación y si necesita el elemento `despues`. Debe devolver el tipo de vista del stream que captura solo lo necesario: `NEW_AND_OLD_IMAGES` si necesita ambos, `NEW_IMAGE` si solo necesita el posterior, `OLD_IMAGE` si solo necesita el anterior y `KEYS_ONLY` si no necesita ninguno (basta con las claves). Hoy devuelve siempre la vista más completa. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "StreamViewType",
+        "mínimo necesario"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de DynamoDB Streams y Lambda (borrador generado por un asistente)\nEscenario: una función de Lambda consume el stream de una tabla de pedidos para enviar notificaciones.\n1. Un stream conserva los registros hasta 24 horas.\n2. Cada registro aparece exactamente una vez en el stream y, por elemento, en el orden de las modificaciones.\n3. Un consumidor de Lambda procesa cada registro exactamente una vez, así que no hace falta código idempotente.\n4. El tipo de vista de un stream existente se puede cambiar con una actualización de la tabla.\n5. Se pueden suscribir hasta dos funciones de Lambda al mismo stream sin riesgo de limitación de lectura.\n6. La respuesta parcial de un lote se aplica aunque no se active ReportBatchItemFailures en el mapeo.\n7. Si la función devuelve un error, Lambda reintenta el lote hasta que tiene éxito o los datos expiran."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Retención de 24 horas",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: DynamoDB Streams guarda la secuencia de modificaciones en un registro durante un máximo de 24 horas."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Garantía del stream",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: cada registro aparece exactamente una vez en el stream y, por elemento, en el orden de las modificaciones."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Exactamente una vez en el consumidor",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: un consumidor de Lambda ofrece entrega al menos una vez y puede procesar un registro más de una vez, por lo que el código debe ser idempotente."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Cambiar el tipo de vista",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: el tipo de vista no se puede editar; hay que deshabilitar el stream y crear uno nuevo."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Dos funciones por stream",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: se pueden suscribir hasta dos funciones al mismo stream; con más de dos puede haber limitación de lectura."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Respuesta parcial sin activarla",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: Lambda no procesa las respuestas parciales a menos que ReportBatchItemFailures esté activado en el mapeo."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Reintento del lote",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: si la función devuelve un error, Lambda reintenta el lote hasta que tiene éxito o los datos expiran."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-3-3-auditoria-01",
+      "title": "Auditar una guía de DynamoDB Streams generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre DynamoDB Streams y su consumo con Lambda. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "stream",
+        "idempotencia",
+        "respuesta parcial"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "KEYS_ONLY, con solo los atributos de clave",
+            "explanation": "Descartada: no incluye ninguna imagen del elemento."
+          },
+          {
+            "id": "b",
+            "text": "NEW_IMAGE, con el elemento posterior",
+            "explanation": "Descartada: no incluye el valor anterior."
+          },
+          {
+            "id": "c",
+            "text": "OLD_IMAGE, con el elemento anterior",
+            "explanation": "Descartada: no incluye el valor nuevo."
+          },
+          {
+            "id": "d",
+            "text": "NEW_AND_OLD_IMAGES, con el elemento antes y después",
+            "explanation": "Es la correcta: captura las dos imágenes de la modificación."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-01",
+      "title": "Ver el valor anterior y el nuevo",
+      "statement": "Una función necesita comparar el valor anterior y el nuevo de un elemento cuando se modifica. ¿Qué tipo de vista de stream es el MÁS adecuado?",
+      "concepts": [
+        "StreamViewType"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "1 hora",
+            "explanation": "Descartada: es menos de lo que conserva el stream."
+          },
+          {
+            "id": "b",
+            "text": "7 días",
+            "explanation": "Descartada: supera la retención del stream."
+          },
+          {
+            "id": "c",
+            "text": "24 horas",
+            "explanation": "Es la correcta: los registros de un fragmento se eliminan tras 24 horas."
+          },
+          {
+            "id": "d",
+            "text": "30 días",
+            "explanation": "Descartada: supera la retención del stream."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-02",
+      "title": "Cuánto vive un registro del stream",
+      "statement": "Un equipo planifica la lectura de un stream de DynamoDB. ¿Cuál es el tiempo MÁXIMO que se conservan sus registros?",
+      "concepts": [
+        "retención"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Editar el tipo de vista con UpdateTable",
+            "explanation": "Descartada: no se puede modificar una vez creado el stream."
+          },
+          {
+            "id": "b",
+            "text": "Deshabilitar el stream y crear otro con la vista nueva",
+            "explanation": "Es la correcta: el tipo de vista no se puede editar."
+          },
+          {
+            "id": "c",
+            "text": "Volver a habilitar el stream sin deshabilitarlo",
+            "explanation": "Descartada: habilitar un stream sobre una tabla que ya tiene uno produce un error."
+          },
+          {
+            "id": "d",
+            "text": "Cambiar el tipo en la función de Lambda",
+            "explanation": "Descartada: el tipo se define en el stream, no en el consumidor."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-03",
+      "title": "Cambiar la vista de un stream ya creado",
+      "statement": "Un equipo quiere cambiar el tipo de vista de un stream que ya está habilitado. ¿Qué es lo MÁS correcto?",
+      "concepts": [
+        "StreamViewType"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar ReportBatchItemFailures y devolver el número de secuencia fallido",
+            "explanation": "Es la correcta: Lambda toma ese punto de control y reintenta desde ahí."
+          },
+          {
+            "id": "b",
+            "text": "Devolver una lista vacía de fallos",
+            "explanation": "Descartada: una lista vacía se trata como éxito completo."
+          },
+          {
+            "id": "c",
+            "text": "Lanzar una excepción tras procesar todos los registros",
+            "explanation": "Descartada: se reintenta el lote completo."
+          },
+          {
+            "id": "d",
+            "text": "Reducir la ventana de agrupación a 0",
+            "explanation": "Descartada: no indica qué registro falló."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-04",
+      "title": "Reintentar solo desde el registro fallido",
+      "statement": "Una función procesa un lote de 100 registros y el 40 falla; se busca reintentar solo desde él. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ReportBatchItemFailures"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El stream no está cifrado en reposo",
+            "explanation": "Descartada: el cifrado no causa limitación de lectura."
+          },
+          {
+            "id": "b",
+            "text": "El tamaño de lote es demasiado pequeño",
+            "explanation": "Descartada: no explica la limitación por número de lectores."
+          },
+          {
+            "id": "c",
+            "text": "La tabla usa TTL",
+            "explanation": "Descartada: TTL no limita la lectura del stream."
+          },
+          {
+            "id": "d",
+            "text": "Hay más de dos funciones suscritas al mismo stream",
+            "explanation": "Es la correcta: con más de dos puede haber limitación de lectura."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-05",
+      "title": "Limitación de lectura con tres funciones",
+      "statement": "Un equipo suscribe tres funciones de Lambda al mismo stream y aparece limitación de lectura. ¿Cuál es la causa MÁS probable?",
+      "concepts": [
+        "disparador",
+        "límite"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dejar los reintentos infinitos por defecto",
+            "explanation": "Descartada: el registro se reintenta hasta que expira y bloquea el fragmento."
+          },
+          {
+            "id": "b",
+            "text": "Subir BatchSize a 10.000",
+            "explanation": "Descartada: no resuelve el registro defectuoso."
+          },
+          {
+            "id": "c",
+            "text": "Limitar los reintentos y configurar un destino SQS o SNS estándar",
+            "explanation": "Es la correcta: se descartan los registros tras los intentos y se guarda un registro."
+          },
+          {
+            "id": "d",
+            "text": "Subir ParallelizationFactor a 10",
+            "explanation": "Descartada: no cambia el tratamiento del error."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-06",
+      "title": "Un registro que bloquea el fragmento",
+      "statement": "Un registro defectuoso impide avanzar el fragmento y se quiere descartarlo tras unos intentos conservando una copia. ¿Qué configuración es la MÁS adecuada?",
+      "concepts": [
+        "MaximumRetryAttempts",
+        "destino"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Cada registro aparece exactamente una vez en el stream",
+            "explanation": "Cumple: es la garantía del propio stream."
+          },
+          {
+            "id": "b",
+            "text": "Los registros se conservan 30 días",
+            "explanation": "No cumple: se conservan un máximo de 24 horas."
+          },
+          {
+            "id": "c",
+            "text": "El tipo de vista de un stream se puede editar en cualquier momento",
+            "explanation": "No cumple: no se puede editar una vez creado."
+          },
+          {
+            "id": "d",
+            "text": "Un consumidor de Lambda procesa cada registro exactamente una vez",
+            "explanation": "No cumple: puede repetirse, por ejemplo si se reintenta la invocación."
+          },
+          {
+            "id": "e",
+            "text": "Un consumidor de Lambda puede procesar el mismo registro más de una vez",
+            "explanation": "Cumple: la entrega al consumidor es al menos una vez."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-07",
+      "title": "Dos garantías de un stream",
+      "statement": "Un equipo repasa las garantías de DynamoDB Streams y de su consumo con Lambda. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "garantías",
+        "al menos una vez"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "MaximumRetryAttempts en -1 descarta el registro de inmediato",
+            "explanation": "No cumple: -1 significa reintentos infinitos."
+          },
+          {
+            "id": "b",
+            "text": "BisectBatchOnFunctionError divide el lote en dos cuando la función falla",
+            "explanation": "Cumple: ayuda a aislar el registro defectuoso."
+          },
+          {
+            "id": "c",
+            "text": "El tamaño de lote máximo es 100",
+            "explanation": "No cumple: el valor por defecto es 100 y el máximo es 10.000."
+          },
+          {
+            "id": "d",
+            "text": "MaximumRetryAttempts en -1 significa reintentar hasta que el registro expira",
+            "explanation": "Cumple: -1 equivale a reintentos infinitos."
+          },
+          {
+            "id": "e",
+            "text": "StartingPosition solo admite LATEST",
+            "explanation": "No cumple: admite TRIM_HORIZON y LATEST."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-3-quiz-08",
+      "title": "Dos parámetros del mapeo de un stream",
+      "statement": "Un equipo configura el mapeo de origen de eventos de un stream. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "BisectBatchOnFunctionError",
+        "MaximumRetryAttempts"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-3-3-reflexion-01",
+      "title": "Reflexión: cómo consumiría un stream de forma segura",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una que notifica cuando cambia un pedido) y escribe un registro breve de decisión sobre cómo consumiría el stream de su tabla, en 5 a 7 líneas:\n\n1) Decisión: qué tipo de vista elegirías, cómo configurarías los reintentos y la respuesta parcial, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, la vista más completa o reintentos infinitos) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (idempotencia, destino de fallos, límite de funciones por stream).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el stream y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "stream",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.Lambda.BestPracticesWithDynamoDB.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-params.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
