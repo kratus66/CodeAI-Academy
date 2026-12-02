@@ -1,0 +1,1473 @@
+{
+  "code": "AWS-U4.4.1",
+  "lessons": [
+    {
+      "slug": "aws-u4-4-1-cloudformation-operativo",
+      "title": "CloudFormation operativo: conjuntos de cambios, detección de deriva y StackSets",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-cloudformation-que-es",
+          "order": 0,
+          "note": "Qué es CloudFormation: plantillas, pilas y recursos."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-conjuntos-de-cambios",
+          "order": 1,
+          "note": "Conjuntos de cambios: vista previa de una actualización antes de aplicarla."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-crear-conjunto-de-cambios",
+          "order": 2,
+          "note": "Crear un conjunto de cambios con una plantilla o parámetros modificados."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-ver-conjunto-de-cambios",
+          "order": 3,
+          "note": "Leer un conjunto de cambios: Add, Modify, Remove y cambios por propiedad."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-ejecutar-conjunto-de-cambios",
+          "order": 4,
+          "note": "Ejecutar un conjunto de cambios y su relación con la política de pila."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-deriva",
+          "order": 5,
+          "note": "Detección de deriva: estados de la pila y de los recursos."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-politicas-de-pila",
+          "order": 6,
+          "note": "Política de pila: protege recursos durante las actualizaciones."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-proteccion-contra-eliminacion",
+          "order": 7,
+          "note": "Protección contra eliminación de pilas."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-deletionpolicy",
+          "order": 8,
+          "note": "DeletionPolicy: Delete, Retain y Snapshot al borrar la pila o el recurso."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-updatereplacepolicy",
+          "order": 9,
+          "note": "UpdateReplacePolicy: qué pasa con el recurso viejo al reemplazarlo."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-opciones-de-fallo",
+          "order": 10,
+          "note": "Opciones de fallo: conservar lo aprovisionado y reintentar o revertir."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-solucion-de-problemas",
+          "order": 11,
+          "note": "Solución de problemas: eliminación fallida, dependencias, permisos y reversión."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-stacksets-conceptos",
+          "order": 12,
+          "note": "StackSets: cuentas, permisos, instancias y opciones de operación."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-stacksets-despliegue-automatico",
+          "order": 13,
+          "note": "Despliegue automático de StackSets con AWS Organizations."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-3",
+          "order": 14,
+          "note": "Guía de SOA-C03, dominio 3: tareas 3.1 y 3.2 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 15,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Escribir una plantilla de CloudFormation es la parte fácil; lo difícil es cambiar en producción, sin sustos, lo que ya existe. Una actualización puede reemplazar una base de datos y perder sus datos, alguien puede tocar a mano un recurso y dejar la pila fuera de sincronía, un fallo a mitad de camino puede revertirlo todo, y una línea base de seguridad debe llegar a decenas de cuentas y Regiones. CloudFormation ofrece herramientas para cada caso: los conjuntos de cambios para previsualizar, la detección de deriva para encontrar cambios manuales, las políticas de pila y de retención para proteger, las opciones de fallo para depurar y los StackSets para desplegar a escala. En el examen SOA-C03, dominio 3, tarea 3.1 (aprovisionar y mantener recursos en la nube), el enunciado describe un problema operativo y tú eliges la herramienta y el ajuste. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las herramientas frente a frente",
+          "items": [
+            "Conjunto de cambios: vista previa de una actualización; no toca la pila hasta que se ejecuta, y al ejecutarlo se eliminan los demás de esa pila.",
+            "Deriva: compara la configuración real con la esperada; estados de pila IN_SYNC, DRIFTED y NOT_CHECKED, y de recurso IN_SYNC, MODIFIED, DELETED y NOT_CHECKED.",
+            "Política de pila: JSON que permite o deniega Update:Modify, Update:Replace y Update:Delete; todo se deniega salvo Allow explícito y un Deny siempre gana.",
+            "DeletionPolicy: Delete, Retain o Snapshot para cuando se borra la pila o se quita el recurso de la plantilla.",
+            "UpdateReplacePolicy: qué hacer con el recurso viejo cuando una actualización lo reemplaza.",
+            "Protección contra eliminación: impide borrar la pila entera, pero no impide actualizarla.",
+            "StackSet: una plantilla desplegada como pilas en varias cuentas y Regiones, con permisos autoadministrados o administrados por el servicio."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Previsualizar antes de cambiar",
+          "text": "Un conjunto de cambios se crea enviando una plantilla o parámetros modificados: CloudFormation los compara con la pila y muestra qué añadiría, modificaría o eliminaría, sin tocar nada hasta que lo ejecutes. En cada modificación hay que mirar si el recurso se interrumpe o se reemplaza (se recrea con un nuevo ID físico), porque un reemplazo de una base de datos o de un bucket puede perder datos. Con describe-change-set se ven los detalles en JSON y, con --include-property-values, los cambios por propiedad. Puedes crear varios conjuntos para comparar alternativas, pero al ejecutar uno se eliminan los demás. Un conjunto de cambios no garantiza el éxito: valida errores comunes al crearlo (sintaxis, conflictos de nombre, cuotas), pero los fallos de ejecución todavía pueden ocurrir. Si la pila tiene una política de pila, se aplica también al ejecutar el conjunto y no se puede sustituir por una política temporal."
+        },
+        {
+          "type": "paragraph",
+          "title": "Deriva, protecciones y fallos",
+          "text": "La detección de deriva busca cambios hechos fuera de CloudFormation: un recurso ha derivado si alguna propiedad real difiere de la esperada o se ha eliminado, y una pila deriva si lo hace alguno de sus recursos. Los recursos sin soporte quedan en NOT_CHECKED, hacen falta permisos de lectura sobre cada recurso y cloudformation:DetectStackDrift, y la detección solo informa: tú decides si corriges el recurso o actualizas la plantilla. Para proteger, una política de pila deniega acciones de actualización sobre recursos concretos (en cuanto la defines, todo lo no permitido de forma explícita se deniega), DeletionPolicy decide el destino del recurso al borrar la pila (Delete por defecto, Retain, Snapshot) y UpdateReplacePolicy cubre el reemplazo; la protección contra eliminación solo bloquea borrar la pila. Si un fallo interrumpe la operación, la opción de conservar los recursos aprovisionados con éxito permite investigar y elegir Retry, Update o Roll back. Una pila en DELETE_FAILED, por ejemplo por un bucket con objetos, puede borrarse reintentando con RetainResources."
+        },
+        {
+          "type": "paragraph",
+          "title": "Desplegar a escala con StackSets",
+          "text": "Un StackSet se crea en una cuenta administradora y despliega la misma plantilla como pilas en cuentas y Regiones de destino. Con permisos autoadministrados creas tú los roles de administración y ejecución; con permisos administrados por el servicio (AWS Organizations) los crea StackSets y, si activas el despliegue automático, añade o quita pilas cuando las cuentas entran, salen o cambian de unidad organizativa. Las opciones de operación controlan el máximo de cuentas simultáneas, la tolerancia a fallos por Región (con porcentaje se redondea hacia abajo), la concurrencia de Regiones (secuencial por defecto o paralela) y, al eliminar, si se retienen las pilas. Un StackSet es un recurso regional: solo lo ves y gestionas en la Región donde lo creaste."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: actualizar una pila con base de datos y línea base",
+          "text": "Un equipo renombra el recurso de una base de datos en la plantilla. Paso 1: crea un conjunto de cambios y ve Remove del recurso viejo y Add del nuevo: el renombrado equivale a un reemplazo. Paso 2: al ver el reemplazo, añade UpdateReplacePolicy Snapshot y DeletionPolicy Snapshot, y vuelve a crear el conjunto. Paso 3: establece una política de pila que deniegue Update:Replace y Update:Delete sobre la base de datos, para que solo se permitan modificaciones. Paso 4: antes de la actualización, lanza la detección de deriva para saber si alguien cambió algo a mano. Paso 5: la línea base de seguridad se despliega con un StackSet administrado por el servicio. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una plantilla con retención y la política de pila que la protege (valores ficticios)",
+          "language": "typescript",
+          "code": "export const plantilla = {\n  AWSTemplateFormatVersion: \"2010-09-09\",\n  Resources: {\n    BaseDatos: {\n      Type: \"AWS::RDS::DBInstance\",\n      DeletionPolicy: \"Snapshot\",\n      UpdateReplacePolicy: \"Snapshot\",\n      Properties: { DBInstanceIdentifier: \"pedidos\" },\n    },\n  },\n};\n\nexport const politicaDePila = {\n  Statement: [\n    { Effect: \"Allow\", Action: \"Update:*\", Principal: \"*\", Resource: \"*\" },\n    { Effect: \"Deny\", Action: [\"Update:Replace\", \"Update:Delete\"], Principal: \"*\", Resource: \"LogicalResourceId/BaseDatos\" },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "De la plantilla modificada a la actualización",
+          "code": "flowchart LR\n  P[\"Plantilla o parámetros modificados\"] --> C[\"Crear conjunto de cambios\"]\n  C --> R{\"Revisar: Add, Modify, Remove y Replacement\"}\n  R -->|\"Aceptable\"| E[\"Ejecutar el conjunto de cambios\"]\n  R -->|\"Reemplaza datos\"| A[\"Ajustar la plantilla: UpdateReplacePolicy\"]\n  A --> C\n  E --> D[\"Detección de deriva periódica\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la deriva no previsualiza y el conjunto de cambios no detecta cambios manuales",
+          "text": "El enunciado pide ver el efecto de una plantilla nueva o encontrar qué se cambió a mano. Las opciones mezclan conjuntos de cambios y deriva. Recuerda: el conjunto de cambios compara la pila con lo que envías; la deriva compara la configuración real con la plantilla vigente."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: ejecutar un conjunto de cambios sin mirar el reemplazo",
+          "text": "Causa: revisar solo que la acción sea Modify y no comprobar si el recurso se reemplaza. Consecuencia: se recrea una base de datos o un bucket con un nuevo ID físico y los datos se pierden. Solución: revisa la columna de reemplazo, añade UpdateReplacePolicy (Retain o Snapshot) y genera de nuevo el conjunto."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: confundir las protecciones",
+          "text": "Causa: pensar que la protección contra eliminación o una política de pila sustituyen a IAM o se aplican siempre. Consecuencia: una actualización reemplaza un recurso crítico o un usuario sin protección borra datos, porque la política solo actúa en actualizaciones y la protección solo en eliminaciones de la pila. Solución: combina política de pila, DeletionPolicy, UpdateReplacePolicy y la protección contra eliminación, y controla el acceso con IAM."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: desplegar a muchas cuentas sin límites de fallo",
+          "text": "Causa: lanzar un StackSet con concurrencia alta y tolerancia a fallos permisiva sin probar antes. Consecuencia: un error de plantilla se propaga a decenas de cuentas antes de que la operación se detenga. Solución: limita el máximo de cuentas simultáneas, ajusta la tolerancia a fallos y prueba primero en pocas cuentas."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Cambiar con seguridad una pila de CloudFormation: previsualizar con un conjunto de cambios, detectar la deriva, proteger con políticas de pila, DeletionPolicy y UpdateReplacePolicy, depurar fallos y desplegar con StackSets. Esta unidad prepara el examen SOA-C03, dominio 3. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la herramienta y el dato que la decide. Explica con tus palabras el diagrama «De la plantilla modificada a la actualización». Después responde: ¿por qué DeletionPolicy no protege a un recurso que una actualización reemplaza?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La política del bucket que apunta a un recurso que ya no existe» y después el laboratorio guiado «Plantilla de línea base para un StackSet»: usa el arnés para validar la plantilla, comprobar el orden de creación y las reglas de seguridad. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Base de datos protegida: plantilla y política de pila». Decide qué acciones deniega la política y por qué no debe denegar Update:Modify. Criterio de paso: las pruebas pasan y justificas cada condición con las páginas de política de pila y de UpdateReplacePolicy."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una plantilla falla antes de empezar, ejecuta el validador, lee la ruta de cada problema y comprueba las referencias a los ID lógicos. Contrasta tu diagnóstico con las páginas oficiales y explica por qué fallaba la plantilla original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué hace un conjunto de cambios y qué no garantiza, qué estados tiene un recurso en la detección de deriva, qué diferencia hay entre DeletionPolicy y UpdateReplacePolicy, qué limita la tolerancia a fallos de un StackSet y qué modelos de permisos existen. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la pila tiene un recurso que no admite detección de deriva y alguien lo cambió a mano. Decide cómo te enteras y cómo lo corriges. Pregunta de cierre: un compañero propone ejecutar un StackSet a todas las cuentas a la vez con tolerancia a fallos alta para ir más rápido; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es una vista previa de una actualización: se envía una plantilla o parámetros modificados, CloudFormation los compara con la pila y muestra qué resultaría, sin tocarla hasta que se ejecuta. No garantiza el éxito: valida errores comunes al crearlo (sintaxis, nombres en conflicto, cuotas), pero los fallos de ejecución aún pueden ocurrir. Al ejecutar uno, se eliminan los demás de la pila."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-4-1-tarjeta-01",
+      "title": "Tarjeta: conjunto de cambios",
+      "statement": "¿Qué es un conjunto de cambios y qué garantiza?",
+      "concepts": [
+        "conjunto de cambios",
+        "vista previa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Para cada recurso, la acción (Add, Modify o Remove) y, si es Modify, si hay interrupción o reemplazo (el recurso se recrea con un nuevo ID físico). Con describe-change-set se ven los detalles en JSON y, con --include-property-values, los cambios por propiedad (antes y después). Si un recurso con datos se reemplaza, decídelo antes de ejecutar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-4-1-tarjeta-02",
+      "title": "Tarjeta: leer el conjunto",
+      "statement": "¿Qué debes mirar en un conjunto de cambios antes de ejecutarlo?",
+      "concepts": [
+        "Replacement",
+        "describe-change-set"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Detecta cambios hechos fuera de CloudFormation: un recurso derivó si alguna propiedad real difiere de la esperada (o se borró). Estado de la pila: IN_SYNC, DRIFTED o NOT_CHECKED; de cada recurso: IN_SYNC, MODIFIED, DELETED o NOT_CHECKED (los que no la soportan). Las propiedades diferentes se marcan ADD, REMOVE o NOT_EQUAL. Solo informa: no corrige nada."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-4-1-tarjeta-03",
+      "title": "Tarjeta: deriva",
+      "statement": "¿Qué detecta la detección de deriva y cómo se informa?",
+      "concepts": [
+        "deriva",
+        "DRIFTED",
+        "NOT_CHECKED"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un documento JSON que permite o deniega acciones de actualización (Update:Modify, Update:Replace, Update:Delete, Update:*) sobre recursos concretos. Una vez establecida, todo se deniega salvo un Allow explícito, y un Deny siempre gana. Principal solo admite «*». Se aplica solo en actualizaciones y no sustituye a IAM; también se aplica al ejecutar un conjunto de cambios."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-4-1-tarjeta-04",
+      "title": "Tarjeta: política de pila",
+      "statement": "¿Cómo protege una política de pila y qué no hace?",
+      "concepts": [
+        "política de pila",
+        "Update:Replace"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "DeletionPolicy (Delete, Retain, Snapshot) decide el destino del recurso cuando se borra la pila o se quita de la plantilla, pero no si se reemplaza. UpdateReplacePolicy decide el destino del recurso viejo cuando una actualización lo reemplaza. La protección contra eliminación solo impide borrar la pila entera, y no protege contra actualizaciones."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-4-1-tarjeta-05",
+      "title": "Tarjeta: proteger al borrar o reemplazar",
+      "statement": "¿Qué diferencia hay entre DeletionPolicy, UpdateReplacePolicy y la protección contra eliminación?",
+      "concepts": [
+        "DeletionPolicy",
+        "UpdateReplacePolicy",
+        "Retain"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un StackSet despliega la misma plantilla como pilas en varias cuentas y Regiones desde una cuenta administradora. Con permisos autoadministrados creas tú los roles de administración y ejecución; con permisos administrados por el servicio (AWS Organizations) StackSets crea los roles y puede desplegar de forma automática en las cuentas que se añadan. Es un recurso regional."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-4-1-tarjeta-06",
+      "title": "Tarjeta: StackSets",
+      "statement": "¿Qué es un StackSet y qué modelos de permisos existen?",
+      "concepts": [
+        "StackSet",
+        "cuenta administradora",
+        "Organizations"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El máximo de cuentas simultáneas limita cuántas cuentas operan a la vez. La tolerancia a fallos es cuántas pilas pueden fallar por Región antes de que la operación se detenga (con porcentaje, se redondea hacia abajo). La concurrencia de Regiones es secuencial por defecto o paralela. Retener pilas, al eliminar, deja las pilas y sus recursos en las cuentas de destino."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-4-1-tarjeta-07",
+      "title": "Tarjeta: opciones de un StackSet",
+      "statement": "¿Qué controlan la tolerancia a fallos, la concurrencia y retener pilas?",
+      "concepts": [
+        "tolerancia a fallos",
+        "concurrencia",
+        "retener pilas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Plantilla de la capa de registros tras renombrar el recurso.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"CuboRegistros\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"DeletionPolicy\": \"Retain\",\n      \"UpdateReplacePolicy\": \"Retain\",\n      \"Properties\": {\n        \"PublicAccessBlockConfiguration\": {\n          \"BlockPublicAcls\": true,\n          \"BlockPublicPolicy\": true,\n          \"IgnorePublicAcls\": true,\n          \"RestrictPublicBuckets\": true\n        }\n      }\n    },\n    \"PoliticaCubo\": {\n      \"Type\": \"AWS::S3::BucketPolicy\",\n      \"Properties\": {\n        \"Bucket\": {\n          \"Ref\": \"Cubo\"\n        },\n        \"PolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Deny\",\n              \"Principal\": \"*\",\n              \"Action\": \"s3:*\",\n              \"Resource\": \"*\",\n              \"Condition\": {\n                \"Bool\": {\n                  \"aws:SecureTransport\": \"false\"\n                }\n              }\n            }\n          ]\n        }\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Plantilla de la capa de registros tras renombrar el recurso.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"CuboRegistros\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"DeletionPolicy\": \"Retain\",\n      \"UpdateReplacePolicy\": \"Retain\",\n      \"Properties\": {\n        \"PublicAccessBlockConfiguration\": {\n          \"BlockPublicAcls\": true,\n          \"BlockPublicPolicy\": true,\n          \"IgnorePublicAcls\": true,\n          \"RestrictPublicBuckets\": true\n        }\n      }\n    },\n    \"PoliticaCubo\": {\n      \"Type\": \"AWS::S3::BucketPolicy\",\n      \"Properties\": {\n        \"Bucket\": {\n          \"Ref\": \"CuboRegistros\"\n        },\n        \"PolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Deny\",\n              \"Principal\": \"*\",\n              \"Action\": \"s3:*\",\n              \"Resource\": \"*\",\n              \"Condition\": {\n                \"Bool\": {\n                  \"aws:SecureTransport\": \"false\"\n                }\n              }\n            }\n          ]\n        }\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.cfn.validateTemplate(plantilla) y lee la ruta y el mensaje de cada problema."
+        },
+        {
+          "level": 2,
+          "text": "Cambiar el ID lógico de un recurso equivale a quitar uno y crear otro: todo lo que lo referenciaba debe apuntar al nombre nuevo."
+        },
+        {
+          "level": 3,
+          "text": "En PoliticaCubo, la propiedad Bucket debe ser { Ref: \"CuboRegistros\" }; no toques nada más."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la plantilla es válida según el validador",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);"
+          }
+        },
+        {
+          "name": "el bucket se crea antes que su política",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.dependencyOrder(plantilla), [\"CuboRegistros\", \"PoliticaCubo\"]);"
+          }
+        },
+        {
+          "name": "conserva los recursos, sus políticas de retención y la referencia nueva",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = plantilla.Resources;\nassert.strictEqual(r.CuboRegistros.Type, \"AWS::S3::Bucket\");\nassert.strictEqual(r.CuboRegistros.DeletionPolicy, \"Retain\");\nassert.strictEqual(r.CuboRegistros.UpdateReplacePolicy, \"Retain\");\nassert.strictEqual(r.PoliticaCubo.Type, \"AWS::S3::BucketPolicy\");\nassert.deepStrictEqual(r.PoliticaCubo.Properties.Bucket, { Ref: \"CuboRegistros\" });"
+          }
+        },
+        {
+          "name": "el bucket sigue bloqueando el acceso público",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.securityIssues(plantilla, [{ type: \"s3-no-public-access-block\", requireAll: true }]), []);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-4-1-debug-01",
+      "title": "La política del bucket que apunta a un recurso que ya no existe",
+      "statement": "Un equipo renombró el recurso `Cubo` a `CuboRegistros` en una plantilla JSON (`export const plantilla = {...}`, con el modelo del evaluador cfn del arnés) y, al crear el conjunto de cambios, la pila falla antes de empezar: la política `PoliticaCubo` sigue usando `Ref` hacia `Cubo`, que ya no existe. El arnés indica que la plantilla no es válida. Corrígela con el cambio mínimo, sin renombrar recursos ni quitar `DeletionPolicy`/`UpdateReplacePolicy`, y sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.cfn.validateTemplate` y `aws.cfn.dependencyOrder`. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "referencia Ref",
+        "validación",
+        "orden de creación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Línea base de un StackSet.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"Entorno\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"CuboAuditoria\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"Properties\": {}\n    },\n    \"SgInterno\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Acceso interno\",\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 22,\n            \"ToPort\": 22,\n            \"CidrIp\": \"0.0.0.0/0\"\n          }\n        ]\n      }\n    }\n  },\n  \"Outputs\": {\n    \"ArnCubo\": {\n      \"Value\": {\n        \"Fn::GetAtt\": \"CuboAuditoria.Arn\"\n      },\n      \"Export\": {\n        \"Name\": \"cubo-auditoria\"\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Línea base de un StackSet.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"Entorno\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"CuboAuditoria\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"DeletionPolicy\": \"Retain\",\n      \"UpdateReplacePolicy\": \"Retain\",\n      \"Properties\": {\n        \"PublicAccessBlockConfiguration\": {\n          \"BlockPublicAcls\": true,\n          \"BlockPublicPolicy\": true,\n          \"IgnorePublicAcls\": true,\n          \"RestrictPublicBuckets\": true\n        }\n      }\n    },\n    \"SgInterno\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Acceso interno\",\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 443,\n            \"ToPort\": 443,\n            \"CidrIp\": \"10.0.0.0/8\"\n          }\n        ]\n      }\n    }\n  },\n  \"Outputs\": {\n    \"ArnCubo\": {\n      \"Value\": {\n        \"Fn::GetAtt\": [\n          \"CuboAuditoria\",\n          \"Arn\"\n        ]\n      },\n      \"Export\": {\n        \"Name\": {\n          \"Fn::Sub\": \"${AWS::StackName}-cubo-auditoria\"\n        }\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Empieza por aws.cfn.validateTemplate y por aws.cfn.securityIssues con las reglas de bucket y de grupo de seguridad; después repasa el enunciado punto por punto."
+        },
+        {
+          "level": 2,
+          "text": "Hay cuatro defectos: la salida usa la forma de cadena de Fn::GetAtt, el bucket no bloquea el acceso público ni tiene políticas de retención, y el grupo de seguridad abre el puerto 22 al mundo."
+        },
+        {
+          "level": 3,
+          "text": "Usa [\"CuboAuditoria\", \"Arn\"] en GetAtt, añade el bloqueo y las dos políticas Retain al bucket, cambia el ingreso a tcp 443 desde 10.0.0.0/8 y exporta con Fn::Sub: \"${AWS::StackName}-cubo-auditoria\"."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la plantilla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);"
+          }
+        },
+        {
+          "name": "el bucket bloquea el acceso público y nada abre el puerto 22 al mundo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.securityIssues(plantilla, [{ type: \"s3-no-public-access-block\", requireAll: true }, { type: \"sg-open-ingress\", port: 22 }, { type: \"sg-open-ingress\", port: 443 }]), []);"
+          }
+        },
+        {
+          "name": "el bucket conserva sus datos al borrar la pila y al reemplazarse",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const c = plantilla.Resources.CuboAuditoria;\nassert.strictEqual(c.Type, \"AWS::S3::Bucket\");\nassert.strictEqual(c.DeletionPolicy, \"Retain\");\nassert.strictEqual(c.UpdateReplacePolicy, \"Retain\");"
+          }
+        },
+        {
+          "name": "el grupo de seguridad solo admite tcp 443 desde la red interna",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const g = plantilla.Resources.SgInterno;\nassert.strictEqual(g.Type, \"AWS::EC2::SecurityGroup\");\nconst i = g.Properties.SecurityGroupIngress;\nassert.strictEqual(i.length, 1);\nassert.strictEqual(i[0].IpProtocol, \"tcp\");\nassert.strictEqual(Number(i[0].FromPort), 443);\nassert.strictEqual(Number(i[0].ToPort), 443);\nassert.strictEqual(i[0].CidrIp, \"10.0.0.0/8\");"
+          }
+        },
+        {
+          "name": "la salida usa GetAtt con lista y un nombre de exportación con Fn::Sub",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const o = plantilla.Outputs.ArnCubo;\nassert.deepStrictEqual(o.Value, { \"Fn::GetAtt\": [\"CuboAuditoria\", \"Arn\"] });\nconst sub = o.Export.Name[\"Fn::Sub\"];\nassert.strictEqual(typeof sub, \"string\");\nassert.ok(sub.includes(\"${AWS::StackName}\"));"
+          }
+        },
+        {
+          "name": "conserva el parámetro Entorno de tipo texto",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(plantilla.Parameters.Entorno.Type, \"String\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u4-4-1-lab-guiado-01",
+      "title": "Plantilla de línea base para un StackSet: bucket de auditoría y red interna",
+      "statement": "Un equipo despliega una línea base con un StackSet en todas las cuentas de la organización. La plantilla JSON (`export const plantilla = {…}`) debe tener: un parámetro `Entorno` de tipo texto; un bucket `CuboAuditoria` (`AWS::S3::Bucket`) con las cuatro opciones de `PublicAccessBlockConfiguration` activadas y con `DeletionPolicy` y `UpdateReplacePolicy` en `Retain`, para que los registros sobrevivan a un borrado o a un reemplazo; un grupo de seguridad `SgInterno` (`AWS::EC2::SecurityGroup`) que solo admita `tcp` 443 desde `10.0.0.0/8` (ni 22 ni `0.0.0.0/0`); y una salida `ArnCubo` con el ARN del bucket (`Fn::GetAtt` con la forma `[recurso, atributo]`) exportada con un nombre construido con `Fn::Sub` a partir de `${AWS::StackName}`, para que no choque entre pilas. El código inicial tiene varios defectos: corrígelo con ayuda del arnés (`aws.cfn.validateTemplate` y `aws.cfn.securityIssues`) sin cambiar el nombre del valor exportado. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "StackSets",
+        "DeletionPolicy",
+        "UpdateReplacePolicy",
+        "Outputs"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Pila de producción de la base de datos.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"NombreBd\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"SgBd\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Base de datos\",\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 5432,\n            \"ToPort\": 5432,\n            \"CidrIp\": \"0.0.0.0/0\"\n          }\n        ]\n      }\n    },\n    \"BaseDatos\": {\n      \"Type\": \"AWS::RDS::DBInstance\",\n      \"DeletionPolicy\": \"Snapshot\",\n      \"Properties\": {\n        \"DBInstanceIdentifier\": {\n          \"Ref\": \"NombreBd\"\n        },\n        \"VPCSecurityGroups\": [\n          {\n            \"Fn::GetAtt\": [\n              \"SgDb\",\n              \"GroupId\"\n            ]\n          }\n        ]\n      }\n    }\n  }\n};\n\nexport const politicaDePila = {\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Action\": \"Update:Modify\",\n      \"Principal\": \"*\",\n      \"Resource\": \"*\"\n    }\n  ]\n};\n",
+      "solution": {
+        "code": "// Pila de producción de la base de datos.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"NombreBd\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"SgBd\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Base de datos\",\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 5432,\n            \"ToPort\": 5432,\n            \"CidrIp\": \"10.0.0.0/16\"\n          }\n        ]\n      }\n    },\n    \"BaseDatos\": {\n      \"Type\": \"AWS::RDS::DBInstance\",\n      \"DeletionPolicy\": \"Snapshot\",\n      \"Properties\": {\n        \"DBInstanceIdentifier\": {\n          \"Ref\": \"NombreBd\"\n        },\n        \"VPCSecurityGroups\": [\n          {\n            \"Fn::GetAtt\": [\n              \"SgBd\",\n              \"GroupId\"\n            ]\n          }\n        ]\n      },\n      \"UpdateReplacePolicy\": \"Snapshot\"\n    }\n  }\n};\n\nexport const politicaDePila = {\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Action\": \"Update:*\",\n      \"Principal\": \"*\",\n      \"Resource\": \"*\"\n    },\n    {\n      \"Effect\": \"Deny\",\n      \"Action\": [\n        \"Update:Replace\",\n        \"Update:Delete\"\n      ],\n      \"Principal\": \"*\",\n      \"Resource\": \"LogicalResourceId/BaseDatos\"\n    }\n  ]\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la plantilla es válida y el grupo de seguridad se crea antes que la base de datos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);\nassert.deepStrictEqual(aws.cfn.dependencyOrder(plantilla), [\"SgBd\", \"BaseDatos\"]);"
+          }
+        },
+        {
+          "name": "el puerto 5432 ya no está abierto al mundo",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.securityIssues(plantilla, [{ type: \"sg-open-ingress\", port: 5432 }]), []);\nassert.strictEqual(plantilla.Resources.SgBd.Properties.SecurityGroupIngress[0].CidrIp, \"10.0.0.0/16\");"
+          }
+        },
+        {
+          "name": "la base de datos conserva una copia al borrar la pila y al reemplazarse",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const b = plantilla.Resources.BaseDatos;\nassert.strictEqual(b.Type, \"AWS::RDS::DBInstance\");\nassert.strictEqual(b.DeletionPolicy, \"Snapshot\");\nassert.strictEqual(b.UpdateReplacePolicy, \"Snapshot\");\nassert.deepStrictEqual(b.Properties.VPCSecurityGroups, [{ \"Fn::GetAtt\": [\"SgBd\", \"GroupId\"] }]);"
+          }
+        },
+        {
+          "name": "la política permite todas las actualizaciones sobre todos los recursos",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const s = politicaDePila.Statement;\nconst allow = s.find((x) => x.Effect === \"Allow\");\nassert.ok(allow, \"Falta una sentencia Allow\");\nassert.strictEqual(allow.Action, \"Update:*\");\nassert.strictEqual(allow.Resource, \"*\");"
+          }
+        },
+        {
+          "name": "la política deniega reemplazar y eliminar solo la base de datos",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const s = politicaDePila.Statement;\nconst deny = s.find((x) => x.Effect === \"Deny\");\nassert.ok(deny, \"Falta una sentencia Deny\");\nassert.strictEqual(deny.Resource, \"LogicalResourceId/BaseDatos\");\nconst acciones = [].concat(deny.Action);\nassert.ok(acciones.includes(\"Update:Replace\"));\nassert.ok(acciones.includes(\"Update:Delete\"));"
+          }
+        },
+        {
+          "name": "la política sigue permitiendo modificar la base de datos y usa el principal admitido",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const s = politicaDePila.Statement;\nconst deny = s.find((x) => x.Effect === \"Deny\");\nassert.ok(deny);\nconst acciones = [].concat(deny.Action);\nassert.ok(!acciones.includes(\"Update:Modify\") && !acciones.includes(\"Update:*\"), \"Denegar Modify impediría cambiar el tamaño\");\nassert.ok(s.every((x) => x.Principal === \"*\"));"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u4-4-1-lab-autonomo-01",
+      "title": "Base de datos protegida: plantilla y política de pila",
+      "statement": "Un equipo de operaciones define la pila de producción de una base de datos con dos valores exportados: `export const plantilla = {…}` y `export const politicaDePila = {…}`, ambos con defectos. (1) En la plantilla, el grupo de seguridad `SgBd` abre el puerto `5432` a `0.0.0.0/0` y debe aceptar solo la red `10.0.0.0/16`; la instancia `BaseDatos` (`AWS::RDS::DBInstance`) apunta con `Fn::GetAtt` a un grupo de seguridad que no existe (`SgDb`) en lugar de `SgBd`, y solo tiene `DeletionPolicy` `Snapshot`: debe tener también `UpdateReplacePolicy` `Snapshot`, para que el reemplazo de la instancia no pierda los datos. (2) La política de pila debe permitir cualquier actualización (`Update:*`) sobre todos los recursos, pero denegar `Update:Replace` y `Update:Delete` sobre el recurso con ID lógico `BaseDatos` (con la forma `LogicalResourceId/BaseDatos`), de modo que sí se puedan hacer modificaciones, como cambiar el tamaño de la instancia. Todas las sentencias llevan `Principal` con `\"*\"`, el único valor admitido. Comprueba la plantilla con `aws.cfn.validateTemplate`, `aws.cfn.dependencyOrder` y `aws.cfn.securityIssues`; el arnés no evalúa la política de pila, así que contrástala con la página oficial. No cambies los nombres de los valores exportados. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "política de pila",
+        "Update:Replace",
+        "UpdateReplacePolicy",
+        "referencia Fn::GetAtt"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Actualizar la pila de forma directa y revisar los eventos después",
+            "explanation": "Descartada: los cambios ya se habrían aplicado a producción."
+          },
+          {
+            "id": "b",
+            "text": "Crear un conjunto de cambios con la plantilla nueva y revisarlo antes de ejecutarlo",
+            "explanation": "Es la correcta: muestra el efecto sin modificar la pila hasta ejecutarlo."
+          },
+          {
+            "id": "c",
+            "text": "Lanzar la detección de deriva sobre la pila actual",
+            "explanation": "Descartada: la deriva compara contra la plantilla vigente, no contra una nueva."
+          },
+          {
+            "id": "d",
+            "text": "Activar la protección contra eliminación de la pila",
+            "explanation": "Descartada: solo impide borrar la pila, no previsualiza nada."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-01",
+      "title": "Ver qué cambiaría una actualización antes de aplicarla",
+      "statement": "Antes de actualizar una pila de producción, un equipo quiere ver qué recursos se añadirían, modificarían o eliminarían, sin aplicar nada todavía. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "conjunto de cambios",
+        "actualización"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Añadir UpdateReplacePolicy con Snapshot o Retain y generar de nuevo el conjunto de cambios",
+            "explanation": "Es la correcta: así el recurso viejo se conserva o se respalda al reemplazarlo."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutarlo sin cambios porque la DeletionPolicy ya cubre el reemplazo",
+            "explanation": "Descartada: DeletionPolicy no se aplica a los recursos que se reemplazan."
+          },
+          {
+            "id": "c",
+            "text": "Ejecutarlo y recuperar los datos desde la pila anterior",
+            "explanation": "Descartada: el recurso viejo se elimina al terminar la actualización."
+          },
+          {
+            "id": "d",
+            "text": "Activar la protección contra eliminación de la pila",
+            "explanation": "Descartada: no evita reemplazos durante una actualización."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-02",
+      "title": "Un recurso con datos aparece como reemplazo",
+      "statement": "El conjunto de cambios de una actualización muestra que la instancia de base de datos de la pila será reemplazada (nuevo ID físico). ¿Qué es lo MÁS adecuado antes de ejecutarlo?",
+      "concepts": [
+        "Replacement",
+        "UpdateReplacePolicy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear un conjunto de cambios con la misma plantilla",
+            "explanation": "Descartada: compara con la plantilla enviada, no con la configuración real del recurso."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutar la política de pila sobre el recurso",
+            "explanation": "Descartada: la política solo actúa durante actualizaciones de la pila."
+          },
+          {
+            "id": "c",
+            "text": "Activar la reversión de la pila para volver al estado anterior",
+            "explanation": "Descartada: no detecta qué difiere ni corrige cambios manuales."
+          },
+          {
+            "id": "d",
+            "text": "Ejecutar la detección de deriva en la pila y revisar el estado de cada recurso",
+            "explanation": "Es la correcta: identifica los recursos MODIFIED o DELETED fuera de CloudFormation."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-03",
+      "title": "Alguien cambió un grupo de seguridad a mano",
+      "statement": "Un compañero modificó desde la consola un recurso creado por una pila, y el equipo quiere saber qué recursos ya no coinciden con la plantilla. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "deriva",
+        "DetectStackDrift"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar la protección contra eliminación de la pila",
+            "explanation": "Descartada: solo bloquea borrar la pila completa, no reemplazar un recurso."
+          },
+          {
+            "id": "b",
+            "text": "Poner DeletionPolicy Retain en la base de datos",
+            "explanation": "Descartada: conserva el recurso al borrarlo, pero no impide la actualización."
+          },
+          {
+            "id": "c",
+            "text": "Establecer una política de pila que deniegue Update:Replace y Update:Delete sobre ese recurso",
+            "explanation": "Es la correcta: un Deny explícito sobre el ID lógico protege la base de datos."
+          },
+          {
+            "id": "d",
+            "text": "Ejecutar la detección de deriva antes de cada actualización",
+            "explanation": "Descartada: informa de cambios manuales, no bloquea reemplazos."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-04",
+      "title": "Impedir que una actualización reemplace la base de datos",
+      "statement": "Cualquier miembro del equipo puede actualizar la pila, pero nadie debe poder reemplazar ni eliminar la base de datos durante una actualización. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "política de pila",
+        "Update:Replace"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dejar que la reversión elimine todo y volver a crear la pila",
+            "explanation": "Descartada: pierde lo ya aprovisionado en cada intento."
+          },
+          {
+            "id": "b",
+            "text": "Usar la opción de conservar los recursos aprovisionados con éxito y elegir Retry tras corregir el problema",
+            "explanation": "Es la correcta: continúa desde el fallo sin deshacer lo creado."
+          },
+          {
+            "id": "c",
+            "text": "Activar la protección contra eliminación para que la pila no se borre",
+            "explanation": "Descartada: no cambia cómo se gestiona un fallo de creación."
+          },
+          {
+            "id": "d",
+            "text": "Crear un conjunto de cambios con la plantilla original",
+            "explanation": "Descartada: un conjunto de cambios no reanuda una creación fallida."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-05",
+      "title": "Investigar un recurso fallido sin retroceder todo",
+      "statement": "Al crear una pila, una instancia de EC2 falla. El equipo quiere investigarla y reintentar desde ese punto sin recrear los recursos ya aprovisionados. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "opciones de fallo",
+        "reintentar"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un StackSet con permisos administrados por el servicio y despliegue automático",
+            "explanation": "Es la correcta: crea los roles solo y despliega en las cuentas que se añadan."
+          },
+          {
+            "id": "b",
+            "text": "Una pila normal creada a mano en cada cuenta y Región",
+            "explanation": "Descartada: no escala y no cubre las cuentas nuevas."
+          },
+          {
+            "id": "c",
+            "text": "Un conjunto de cambios ejecutado en cada cuenta",
+            "explanation": "Descartada: un conjunto de cambios actualiza una pila de una cuenta, no despliega a muchas."
+          },
+          {
+            "id": "d",
+            "text": "Un StackSet con permisos autoadministrados y roles creados a mano",
+            "explanation": "Descartada: exige crear los roles y no despliega solo en cuentas nuevas."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-06",
+      "title": "Una línea base en todas las cuentas y Regiones",
+      "statement": "Una organización quiere desplegar la misma plantilla de línea base en todas sus cuentas y en tres Regiones, y que las cuentas nuevas la reciban solas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "StackSets",
+        "Organizations"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una política de pila admite como Principal el ARN de un rol concreto",
+            "explanation": "No cumple: el único valor admitido es el comodín «*»."
+          },
+          {
+            "id": "b",
+            "text": "Una política de pila sustituye a los permisos de IAM de los usuarios",
+            "explanation": "No cumple: es solo una salvaguarda; el acceso se controla con IAM."
+          },
+          {
+            "id": "c",
+            "text": "La protección contra eliminación impide borrar la pila, pero no impide actualizarla",
+            "explanation": "Cumple: solo cubre intentos de eliminar la pila."
+          },
+          {
+            "id": "d",
+            "text": "Una política de pila se aplica solo durante actualizaciones y un Deny siempre prevalece sobre un Allow",
+            "explanation": "Cumple: es el comportamiento documentado de las sentencias."
+          },
+          {
+            "id": "e",
+            "text": "La protección contra eliminación impide que una actualización reemplace un recurso",
+            "explanation": "No cumple: no evita reemplazos de recursos individuales."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-07",
+      "title": "Dos hechos sobre las protecciones de una pila",
+      "statement": "Un equipo revisa cómo proteger una pila de producción. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "política de pila",
+        "protección contra eliminación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un StackSet creado en una Región se ve desde todas las Regiones",
+            "explanation": "No cumple: es un recurso regional y solo se ve en su Región."
+          },
+          {
+            "id": "b",
+            "text": "La tolerancia a fallos se cuenta por Región y, si es un porcentaje, se redondea hacia abajo",
+            "explanation": "Cumple: así lo describe la documentación de las opciones."
+          },
+          {
+            "id": "c",
+            "text": "La concurrencia de Regiones es en paralelo por defecto",
+            "explanation": "No cumple: por defecto es secuencial, una Región cada vez."
+          },
+          {
+            "id": "d",
+            "text": "La cuenta de destino es la que crea y administra el StackSet",
+            "explanation": "No cumple: lo administra la cuenta administradora."
+          },
+          {
+            "id": "e",
+            "text": "Al eliminar pilas con la opción de retener, las pilas y sus recursos siguen en las cuentas de destino",
+            "explanation": "Cumple: se desasocian del StackSet pero se conservan."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-4-1-quiz-08",
+      "title": "Dos hechos sobre las operaciones de un StackSet",
+      "statement": "Un equipo configura las opciones de operación de un StackSet. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "tolerancia a fallos",
+        "retener pilas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-4-1-reflexion-01",
+      "title": "Reflexión: cómo actualizarías una pila crítica sin sustos",
+      "statement": "Elige una carga que conozcas (por ejemplo, una aplicación con una base de datos, un bucket de registros y una línea base de seguridad que debe estar en varias cuentas) y escribe un registro breve de decisión sobre cómo cambiarías su infraestructura con CloudFormation, en 5 a 7 líneas:\n\n1) Decisión: qué haces antes de ejecutar una actualización (conjunto de cambios, revisión del reemplazo), cómo vigilas los cambios manuales (detección de deriva) y si usarías un StackSet para la línea base.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, actualizar la pila de forma directa o corregir a mano en cada cuenta) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (políticas de pila, DeletionPolicy y UpdateReplacePolicy, protección contra eliminación, tolerancia a fallos de las operaciones y revisión periódica de la deriva).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Excelencia operativa o Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, la decisión y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "conjunto de cambios",
+        "deriva",
+        "StackSets"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-execute.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-protect-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
