@@ -1,0 +1,1591 @@
+{
+  "code": "AWS-U4.3.1",
+  "lessons": [
+    {
+      "slug": "aws-u4-3-1-elasticidad-operativa",
+      "title": "Elasticidad operativa: Auto Scaling, cachés y réplicas",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-escalado-dinamico",
+          "order": 0,
+          "note": "Escalado dinámico: tipos de política, alarmas de CloudWatch y límites de mínimo y máximo."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-seguimiento-de-objetivo",
+          "order": 1,
+          "note": "Seguimiento de objetivo: la opción recomendada, como un termostato."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-escalado-por-pasos",
+          "order": 2,
+          "note": "Escalado por pasos y simple: ajustes según el tamaño de la brecha y tipos de ajuste."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-escalado-programado",
+          "order": 3,
+          "note": "Escalado programado: acciones puntuales o recurrentes con cron y zona horaria."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-escalado-predictivo",
+          "order": 4,
+          "note": "Escalado predictivo: pronóstico a partir de datos históricos para adelantar capacidad."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-calentamiento-de-instancias",
+          "order": 5,
+          "note": "Calentamiento predeterminado de instancias y su efecto en las métricas agregadas."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-periodos-de-enfriamiento",
+          "order": 6,
+          "note": "Periodos de enfriamiento: solo frenan las políticas de escalado simple."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-grupos-calientes",
+          "order": 7,
+          "note": "Grupos calientes: instancias preinicializadas para aplicaciones con arranque largo."
+        },
+        {
+          "resourceSlug": "aws-ec2-auto-scaling-actualizacion-de-instancias",
+          "order": 8,
+          "note": "Actualización de instancias: reemplazo gradual al cambiar la AMI o la plantilla."
+        },
+        {
+          "resourceSlug": "aws-rds-replicas-de-lectura",
+          "order": 9,
+          "note": "Réplicas de lectura de RDS: copias de solo lectura con replicación asíncrona."
+        },
+        {
+          "resourceSlug": "aws-elasticache-alta-disponibilidad-replicacion",
+          "order": 10,
+          "note": "Grupos de replicación de ElastiCache: de 1 a 5 réplicas por fragmento."
+        },
+        {
+          "resourceSlug": "aws-elasticache-multi-az-conmutacion",
+          "order": 11,
+          "note": "Multi-AZ en ElastiCache: conmutación automática a una réplica."
+        },
+        {
+          "resourceSlug": "aws-elasticache-auto-scaling",
+          "order": 12,
+          "note": "Auto Scaling de ElastiCache: fragmentos y réplicas con Application Auto Scaling."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-auto-scaling",
+          "order": 13,
+          "note": "Auto Scaling de DynamoDB: capacidad aprovisionada con utilización objetivo."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-2",
+          "order": 14,
+          "note": "Dominio 2 de la guía de SOA-C03."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 15,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una carga elástica crece cuando hace falta y se encoge cuando no, sin que nadie toque nada a las tres de la madrugada. Lo difícil no es activar el escalado, sino elegir el mecanismo que encaja con el patrón de la demanda: reaccionar a una métrica, seguir un calendario, adelantarse con un pronóstico o tener capacidad ya preparada. A eso se suman las bases de datos y las cachés, que escalan con réplicas, fragmentos y capacidad aprovisionada. En el examen SOA-C03, dominio 2, tarea 2.1 (implementar escalabilidad y elasticidad), y 2.2 para la alta disponibilidad de la caché, el enunciado describe un patrón de tráfico y tú eliges el mecanismo y el ajuste. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Seguimiento de objetivo: mantiene una métrica cerca de un valor; es la opción recomendada.",
+            "Escalado por pasos: ajustes distintos según el tamaño de la brecha de la alarma; tú gestionas las alarmas.",
+            "Escalado simple: un único ajuste con enfriamiento; AWS recomienda no usarlo.",
+            "Escalado programado: fija capacidad en momentos concretos con un cron de cinco campos y zona horaria.",
+            "Escalado predictivo: pronostica con datos históricos y añade capacidad por adelantado.",
+            "Calentamiento predeterminado: no viene activado; evita que las instancias nuevas distorsionen la métrica.",
+            "Grupo caliente: instancias preinicializadas; solo compensa con arranques largos.",
+            "Bases de datos y cachés: réplicas de lectura, Multi-AZ y escalado de fragmentos o de capacidad aprovisionada."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Escalado dinámico: cuál elegir",
+          "text": "El escalado dinámico ajusta la capacidad deseada del grupo cuando cambia la carga y siempre respeta su mínimo y su máximo: con un máximo de 3, 2 instancias y una política que suma 3, el grupo añade solo 1. Hay tres tipos. El seguimiento de objetivo mantiene una métrica cerca de un valor, como un termostato; elimina la necesidad de definir alarmas y ajustes, y funciona mejor con métricas que cambian en proporción inversa a la capacidad, como la CPU media o las solicitudes por destino. El escalado por pasos aplica ajustes distintos según el tamaño de la brecha de la alarma (por ejemplo, sumar 10, 30 o 40 instancias según la métrica llegue al 60, 75 u 85 por ciento), usa un porcentaje de la capacidad o unidades de capacidad, y exige crear y mantener las alarmas. El escalado simple es similar a los pasos, pero con un único ajuste y un enfriamiento entre actividades. AWS recomienda el seguimiento de objetivo y desaconseja el escalado simple con enfriamientos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Calendario y pronóstico",
+          "text": "El escalado programado crea acciones, puntuales o recurrentes, que fijan la capacidad deseada y, si hace falta, la mínima y la máxima en momentos concretos. Las recurrentes usan un cron de cinco campos (minuto, hora, día del mes, mes y día de la semana) y una zona horaria; por ejemplo, 30 6 * * 2 es cada martes a las 6:30. Tras la acción, las políticas dinámicas pueden seguir ajustando dentro de ese rango, así que ambos enfoques se combinan. El escalado predictivo analiza datos históricos para detectar patrones diarios o semanales y pronosticar la demanda; añade capacidad antes de que llegue la carga y encaja con tráfico cíclico, cargas que se encienden y apagan y aplicaciones lentas en inicializarse. Frente al escalado solo dinámico, que es reactivo, se anticipa; y frente al programado, no obliga a revisar los patrones a mano."
+        },
+        {
+          "type": "paragraph",
+          "title": "Calentamiento, enfriamiento y grupos calientes",
+          "text": "El calentamiento predeterminado de instancias define cuánto espera una instancia, desde que llega a InService, antes de contribuir a las métricas agregadas. No viene activado ni configurado por defecto, y conviene habilitarlo: mientras las instancias se calientan, el escalado hacia fuera solo ocurre si la métrica de las que ya están calientes supera el umbral, y el escalado hacia dentro queda bloqueado. Las instancias en calentamiento sí se cuentan como capacidad al decidir cuántas añadir, de modo que varias brechas parecidas producen una única actividad. Sin calentamiento predeterminado, la actualización de instancias usa el periodo de gracia de las comprobaciones de estado, y el seguimiento de objetivo y los pasos usan el enfriamiento predeterminado. El enfriamiento, por su parte, solo frena las actividades iniciadas por políticas simples: el seguimiento de objetivo, los pasos y las acciones programadas pueden escalar de inmediato, y una instancia no saludable se sustituye sin esperar. Si el arranque es muy largo, un grupo caliente mantiene instancias preinicializadas junto al grupo: su tamaño por defecto es el máximo menos la capacidad deseada, se puede fijar con MaxGroupPreparedCapacity y, si no hay problema de latencia, solo suma costos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Bases de datos y cachés",
+          "text": "Las lecturas se escalan hacia fuera con réplicas. Una réplica de lectura de RDS es una copia de solo lectura que recibe las actualizaciones de forma asíncrona y descarga a la instancia principal; se factura como una instancia estándar y no se cobra la transferencia de replicación dentro de la misma Región. ElastiCache para Valkey y Redis OSS agrupa de 2 a 6 nodos en un grupo de replicación con 1 a 5 réplicas por fragmento; como la copia es asíncrona, si falla la primaria puede perderse algo de datos. Con Multi-AZ, la primaria conmuta a una réplica sin crear ni aprovisionar un nodo nuevo, y el nombre DNS del punto de enlace se propaga: quien escribe en el punto de enlace primario no cambia nada, pero quien lee de puntos de enlace individuales debe cambiar el de la réplica promovida. El Auto Scaling de ElastiCache usa Application Auto Scaling para añadir o quitar fragmentos y réplicas con seguimiento de objetivo o programación, y solo con el modo de clúster activado. DynamoDB, en modo aprovisionado, usa también Application Auto Scaling con una utilización objetivo: se dispara tras dos minutos consecutivos por encima del objetivo y, mientras la tabla se actualiza, las solicitudes que superan la capacidad anterior se limitan."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una tienda que se prepara para sus ventas",
+          "text": "Una tienda tiene un grupo de Auto Scaling, RDS y ElastiCache. Paso 1: una política de seguimiento de objetivo mantiene la CPU media en el 50 por ciento. Paso 2: se activa el calentamiento predeterminado para que las instancias nuevas no distorsionen la media. Paso 3: como cada mañana hay un pico, se añade escalado predictivo; para una venta anunciada a una hora fija, una acción programada sube el mínimo. Paso 4: las lecturas de informes se envían a una réplica de lectura de RDS. Paso 5: la caché usa Multi-AZ para conmutar a una réplica si falla la primaria. Resultado: cada decisión salió del patrón de la demanda y de lo que describen las páginas oficiales."
+        },
+        {
+          "type": "code",
+          "title": "Una política de pasos como valor (datos ficticios)",
+          "language": "typescript",
+          "code": "export const pasos = [\n  { desde: 60, ajuste: 10 },\n  { desde: 75, ajuste: 30 },\n  { desde: 85, ajuste: 40 },\n];\n// Con la alarma en 80, manda el paso de 75: se suman 30 instancias,\n// pero el grupo nunca supera su capacidad máxima."
+        },
+        {
+          "type": "mermaid",
+          "title": "Elegir el mecanismo de elasticidad",
+          "code": "flowchart TD\n  D[\"Patrón de la demanda\"] --> A{\"¿Se sabe la hora exacta?\"}\n  A -->|\"Sí\"| P[\"Escalado programado con cron\"]\n  A -->|\"Hay un patrón cíclico\"| F[\"Escalado predictivo\"]\n  A -->|\"No, depende de la carga\"| T[\"Seguimiento de objetivo\"]\n  T --> W[\"Calentamiento predeterminado\"]\n  W --> H{\"¿Arranque muy largo?\"}\n  H -->|\"Sí\"| G[\"Grupo caliente\"]\n  H -->|\"No\"| N[\"Nada más\"]\n  D --> R[\"Lecturas: réplicas de RDS y ElastiCache\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: el enfriamiento que no frena a los pasos",
+          "text": "El enunciado dice que el grupo escala demasiado deprisa y las opciones proponen alargar el enfriamiento. Comprueba qué política usa: el enfriamiento solo afecta a las políticas simples, mientras que el seguimiento de objetivo y los pasos se controlan con el calentamiento de instancias."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: suponer que el calentamiento está activado",
+          "text": "Causa: dar por hecho que las instancias nuevas ya esperan antes de contar en la métrica. Consecuencia: las instancias en arranque distorsionan la media y el grupo lanza más instancias de las necesarias. Solución: habilita y configura el calentamiento predeterminado del grupo y comprueba su valor."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: crear un grupo caliente en cualquier grupo",
+          "text": "Causa: añadir instancias preinicializadas a una aplicación que arranca en segundos. Consecuencia: se pagan instancias que no aportan nada y crece el costo sin mejorar la latencia. Solución: úsalo solo si el primer arranque causa latencia notable y ajusta su tamaño con MaxGroupPreparedCapacity."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: cambiar de endpoint de lectura tras una conmutación",
+          "text": "Causa: olvidar que quien lee de puntos de enlace individuales de ElastiCache debe cambiar al de la réplica promovida. Consecuencia: la aplicación sigue leyendo de un nodo caído o con un rol equivocado y falla tras la conmutación. Solución: escribe siempre en el punto de enlace primario y revisa los puntos de lectura tras cada conmutación."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre seguimiento de objetivo, pasos, escalado programado y predictivo, y decidir calentamiento, grupos calientes, réplicas y Multi-AZ ante un patrón de demanda. Esta unidad prepara el examen SOA-C03, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el mecanismo, el ajuste y el dato que lo determina. Explica con tus palabras el diagrama «Elegir el mecanismo de elasticidad». Después responde: ¿por qué el enfriamiento no frena a una política de seguimiento de objetivo?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La política por pasos que escala de más y se sale del rango»: elige mal el paso y no respeta el mínimo ni el máximo. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La métrica agregada que cuenta instancias que aún no están calientes». Decide qué instancias aportan a la media y qué devuelves cuando ninguna lo hace. Criterio de paso: las pruebas pasan y justificas cada regla con la página del calentamiento predeterminado."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de elasticidad. Audítala en «Auditar una guía de elasticidad generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué tres tipos de política dinámica hay y cuál se recomienda, qué hace el calentamiento, cuándo conviene un grupo caliente y cómo conmuta ElastiCache. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una aplicación recibe un pico enorme y puntual el día de un lanzamiento, con instancias que tardan diez minutos en arrancar y una tabla de DynamoDB en modo aprovisionado. Decide qué usas para cada parte. Pregunta de cierre: un compañero propone subir el enfriamiento de todos los grupos «para que escalen más despacio»; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Seguimiento de objetivo (mantiene una métrica cerca de un valor, como un termostato), por pasos (ajustes que varían con el tamaño de la brecha de la alarma) y simple (un solo ajuste con enfriamiento entre actividades). AWS recomienda el seguimiento de objetivo con una métrica que cambie en proporción inversa a la capacidad, como la CPU media."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-1-tarjeta-01",
+      "title": "Tarjeta: tipos de escalado dinámico",
+      "statement": "¿Qué tres tipos de política de escalado dinámico tiene Auto Scaling y cuál se recomienda?",
+      "concepts": [
+        "seguimiento de objetivo",
+        "pasos",
+        "simple"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El grupo nunca sale de su rango. Con un máximo de 3, una capacidad actual de 2 y una política que suma 3 instancias, solo añade 1. Con un mínimo de 2, una capacidad actual de 3 y una política que quita 2, solo quita 1."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-1-tarjeta-02",
+      "title": "Tarjeta: límites de capacidad",
+      "statement": "¿Qué pasa si una política pide más o menos capacidad que el máximo o el mínimo?",
+      "concepts": [
+        "mínimo",
+        "máximo",
+        "capacidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El programado fija la capacidad deseada, mínima o máxima en momentos concretos (cron de cinco campos y zona horaria) y sirve para cargas predecibles. El predictivo analiza datos históricos, detecta patrones diarios o semanales y añade capacidad por adelantado: encaja con tráfico cíclico y arranques lentos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-1-tarjeta-03",
+      "title": "Tarjeta: escalado programado y predictivo",
+      "statement": "¿Cuándo usas escalado programado y cuándo predictivo?",
+      "concepts": [
+        "programado",
+        "predictivo",
+        "cron"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El calentamiento (predeterminado, no activado de fábrica) fija cuánto tarda una instancia en InService en contar para las métricas agregadas; mientras tanto el escalado hacia dentro queda bloqueado. El enfriamiento solo pausa las políticas de escalado simple; el seguimiento de objetivo y los pasos escalan hacia fuera sin esperarlo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-1-tarjeta-04",
+      "title": "Tarjeta: calentamiento y enfriamiento",
+      "statement": "¿En qué se diferencian el calentamiento de instancias y el periodo de enfriamiento?",
+      "concepts": [
+        "calentamiento",
+        "enfriamiento",
+        "escalado simple"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un conjunto de instancias preinicializadas junto al grupo de Auto Scaling; al salir cuentan para la capacidad deseada (arranque en caliente). Por defecto su tamaño es el máximo menos la capacidad deseada, o se fija con MaxGroupPreparedCapacity. Si el primer arranque no causa latencia, solo añade costo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-1-tarjeta-05",
+      "title": "Tarjeta: grupos calientes",
+      "statement": "¿Qué es un grupo caliente y cuándo no compensa?",
+      "concepts": [
+        "grupo caliente",
+        "MaxGroupPreparedCapacity",
+        "costo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "RDS usa réplicas de lectura (copias de solo lectura con replicación asíncrona). ElastiCache añade réplicas, con Multi-AZ para conmutar a una réplica, y su Auto Scaling ajusta fragmentos y réplicas solo con el modo de clúster activado. DynamoDB usa Application Auto Scaling con una utilización objetivo en el modo aprovisionado."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-1-tarjeta-06",
+      "title": "Tarjeta: réplicas y cachés que escalan",
+      "statement": "¿Cómo se escalan lecturas en RDS, ElastiCache y DynamoDB?",
+      "concepts": [
+        "réplica de lectura",
+        "ElastiCache",
+        "DynamoDB"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Paso { desde: number; ajuste: number }\nexport function capacidadTrasPasos(actual: number, min: number, max: number, valor: number, pasos: Paso[]): number {\n  for (const paso of pasos) {\n    if (valor >= paso.desde) {\n      return actual + paso.ajuste;\n    }\n  }\n  return actual;\n}\n",
+      "solution": {
+        "code": "export interface Paso { desde: number; ajuste: number }\nexport function capacidadTrasPasos(actual: number, min: number, max: number, valor: number, pasos: Paso[]): number {\n  let elegido: Paso | null = null;\n  for (const paso of pasos) {\n    if (valor >= paso.desde && (elegido === null || paso.desde > elegido.desde)) {\n      elegido = paso;\n    }\n  }\n  if (elegido === null) return actual;\n  return Math.min(max, Math.max(min, actual + elegido.ajuste));\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba una política que suma 3 instancias con el máximo ya casi alcanzado. ¿Qué debería devolver la función?"
+        },
+        {
+          "level": 2,
+          "text": "No te quedes con el primer paso que encaja: de todos los pasos cuyo umbral se alcanza, manda el de umbral más alto. Después acota el resultado."
+        },
+        {
+          "level": 3,
+          "text": "Recorre todos los pasos guardando el que cumple valor >= desde y tiene el mayor desde. Si no hay ninguno, devuelve actual; si lo hay, devuelve Math.min(max, Math.max(min, actual + ajuste))."
+        }
+      ],
+      "tests": [
+        {
+          "name": "una política que suma más de lo permitido se queda en el máximo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(capacidadTrasPasos(2, 1, 3, 70, [{ desde: 60, ajuste: 3 }]), 3);"
+          }
+        },
+        {
+          "name": "con varios pasos aplica el de umbral más alto alcanzado, aunque lleguen desordenados",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const P = [{ desde: 85, ajuste: 4 }, { desde: 60, ajuste: 1 }, { desde: 75, ajuste: 2 }];\nassert.strictEqual(capacidadTrasPasos(4, 1, 20, 80, P), 6);\nassert.strictEqual(capacidadTrasPasos(4, 1, 20, 90, P), 8);"
+          }
+        },
+        {
+          "name": "un ajuste negativo no baja del mínimo",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(capacidadTrasPasos(3, 2, 10, 20, [{ desde: 10, ajuste: -2 }]), 2);"
+          }
+        },
+        {
+          "name": "si el valor no alcanza ningún umbral la capacidad no cambia",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(capacidadTrasPasos(5, 1, 10, 30, [{ desde: 60, ajuste: 2 }]), 5);"
+          }
+        },
+        {
+          "name": "un valor justo en el umbral aplica el paso",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(capacidadTrasPasos(2, 1, 10, 60, [{ desde: 60, ajuste: 2 }]), 4);"
+          }
+        },
+        {
+          "name": "sin pasos no hay cambio",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(capacidadTrasPasos(2, 1, 10, 99, []), 2);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-3-1-debug-01",
+      "title": "La política por pasos que escala de más y se sale del rango",
+      "statement": "La función `capacidadTrasPasos` simula una política de escalado por pasos de Auto Scaling. Recibe la capacidad `actual`, el `min` y el `max` del grupo, el `valor` de la métrica que disparó la alarma y los `pasos` (cada uno con `desde`, el umbral de la métrica, y `ajuste`, las instancias a sumar o restar). Reglas: se aplica el paso con el `desde` más alto que no supere al `valor` (los pasos pueden llegar desordenados); si ningún paso aplica, la capacidad no cambia; el resultado nunca sale del rango entre `min` y `max`. Es una simulación simplificada de la página de escalado por pasos. Hoy usa el primer paso que encaja, aunque no sea el mayor, y no respeta el mínimo ni el máximo. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "escalado por pasos",
+        "ajustes por pasos",
+        "mínimo y máximo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Instancia { enServicio: number | null; cpu: number }\nexport function metricaAgregada(instancias: Instancia[], ahora: number, calentamiento: number): number | null {\n  if (instancias.length === 0) return 0;\n  let suma = 0;\n  for (const i of instancias) {\n    suma += i.cpu;\n  }\n  return suma / instancias.length;\n}\n",
+      "solution": {
+        "code": "export interface Instancia { enServicio: number | null; cpu: number }\nexport function metricaAgregada(instancias: Instancia[], ahora: number, calentamiento: number): number | null {\n  const aportan = instancias.filter((i) => i.enServicio !== null && ahora - i.enServicio >= calentamiento);\n  if (aportan.length === 0) return null;\n  let suma = 0;\n  for (const i of aportan) {\n    suma += i.cpu;\n  }\n  return suma / aportan.length;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una instancia que aún se calienta no cuenta en la media",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const I = [{ enServicio: 0, cpu: 40 }, { enServicio: 9, cpu: 95 }];\nassert.strictEqual(metricaAgregada(I, 10, 5), 40);"
+          }
+        },
+        {
+          "name": "si ninguna instancia aporta, no hay métrica",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(metricaAgregada([{ enServicio: 8, cpu: 90 }], 10, 5), null);"
+          }
+        },
+        {
+          "name": "una instancia que aún no está InService no aporta",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const I = [{ enServicio: null, cpu: 99 }, { enServicio: 1, cpu: 20 }];\nassert.strictEqual(metricaAgregada(I, 20, 5), 20);"
+          }
+        },
+        {
+          "name": "una instancia que cumple justo el calentamiento ya aporta",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const I = [{ enServicio: 5, cpu: 60 }, { enServicio: 0, cpu: 40 }];\nassert.strictEqual(metricaAgregada(I, 10, 5), 50);"
+          }
+        },
+        {
+          "name": "con calentamiento 0 cuentan todas las que están InService",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const I = [{ enServicio: 10, cpu: 80 }, { enServicio: 3, cpu: 40 }];\nassert.strictEqual(metricaAgregada(I, 10, 0), 60);"
+          }
+        },
+        {
+          "name": "sin instancias no hay métrica",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(metricaAgregada([], 10, 5), null);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u4-3-1-debug-02",
+      "title": "La métrica agregada que cuenta instancias que aún no están calientes",
+      "statement": "La función `metricaAgregada` simula la métrica de un grupo de Auto Scaling con el calentamiento predeterminado activado. Recibe las `instancias` (cada una con `enServicio`, el minuto en que llegó a InService o `null` si aún no llegó, y `cpu`), el minuto `ahora` y el `calentamiento` en minutos. Reglas: una instancia aporta su `cpu` solo si ya está InService y han pasado al menos `calentamiento` minutos desde `enServicio`; la métrica es la media de las que aportan; si ninguna aporta, devuelve `null`. Es una simulación simplificada de la página del calentamiento predeterminado. Hoy promedia todas las instancias, incluidas las que no están calientes ni en servicio, y devuelve 0 cuando no hay datos. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "calentamiento de instancias",
+        "métricas agregadas",
+        "escalado dinámico"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de elasticidad de una tienda en línea (borrador generado por un asistente)\nEscenario: un grupo de Auto Scaling detrás de un balanceador, una base de datos de RDS y un clúster de ElastiCache.\n1. El calentamiento predeterminado de instancias viene activado de fábrica, así que no hay que configurarlo.\n2. Para mantener la CPU media cerca de un valor se recomienda una política de seguimiento de objetivo.\n3. Las políticas de escalado por pasos esperan siempre a que termine el periodo de enfriamiento antes de escalar hacia fuera.\n4. Si una política suma 3 instancias, el máximo es 3 y hay 2, el grupo añade solo 1.\n5. Conviene crear un grupo caliente en todos los grupos, porque no tiene ningún costo adicional.\n6. Tras una conmutación de ElastiCache con Multi-AZ, quien lee de los puntos de enlace individuales debe cambiar el de la réplica promovida.\n7. Las réplicas de lectura de RDS se actualizan de forma síncrona, así que nunca muestran datos atrasados."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Calentamiento activado de fábrica",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: el calentamiento predeterminado de instancias no está activado ni configurado por defecto; AWS recomienda habilitarlo para mejorar las políticas de seguimiento de objetivo y por pasos."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Seguimiento de objetivo recomendado",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: AWS recomienda el seguimiento de objetivo con una métrica como la CPU media o las solicitudes por destino, que cambia en proporción inversa a la capacidad."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Los pasos esperan al enfriamiento",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: el seguimiento de objetivo y los pasos pueden iniciar un escalado hacia fuera de inmediato; el enfriamiento solo afecta a las políticas de escalado simple."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "La política que se pasa del máximo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el grupo nunca sale de su mínimo y máximo, así que con un máximo de 3 y 2 instancias solo añade 1."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Grupo caliente siempre",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: crear un grupo caliente cuando no hace falta genera costos innecesarios; solo compensa si el primer arranque causa latencia notable."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Puntos de enlace tras la conmutación",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el nombre DNS del punto de enlace primario se propaga, pero quien lee de puntos de enlace individuales debe cambiar el de la réplica promovida."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Réplicas de lectura síncronas",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: Amazon RDS copia las actualizaciones a la réplica de forma asíncrona, así que la réplica puede ir por detrás de la principal."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u4-3-1-auditoria-01",
+      "title": "Auditar una guía de elasticidad generada por IA",
+      "statement": "Un asistente de IA redactó esta guía para hacer elástica una aplicación web con base de datos y caché. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "Auto Scaling",
+        "calentamiento",
+        "ElastiCache"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Solo una política de escalado simple con un enfriamiento largo",
+            "explanation": "Descartada: reacciona tarde, cuando el pico ya llegó."
+          },
+          {
+            "id": "b",
+            "text": "Aumentar la capacidad mínima del grupo las 24 horas",
+            "explanation": "Descartada: paga capacidad ociosa toda la noche."
+          },
+          {
+            "id": "c",
+            "text": "Una política de escalado predictivo que pronostica con datos históricos",
+            "explanation": "Es la correcta: adelanta la capacidad según el patrón diario."
+          },
+          {
+            "id": "d",
+            "text": "Cambiar el tipo de instancia por uno mayor en cada lanzamiento",
+            "explanation": "Descartada: no adelanta la capacidad al pico."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-01",
+      "title": "Adelantarse al pico diario con arranque lento",
+      "statement": "Una aplicación tiene mucho tráfico en horario laboral y poco de noche, y sus instancias tardan en inicializarse. Se quiere añadir capacidad antes de la primera oleada sin calcular los horarios a mano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "escalado predictivo",
+        "patrones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una política por pasos con tres alarmas creadas y mantenidas a mano",
+            "explanation": "Descartada: obliga a definir y mantener alarmas."
+          },
+          {
+            "id": "b",
+            "text": "Una política de seguimiento de objetivo sobre la utilización media de CPU",
+            "explanation": "Es la correcta: Auto Scaling gestiona las alarmas y los ajustes."
+          },
+          {
+            "id": "c",
+            "text": "Una política simple con un único ajuste y un enfriamiento de varios minutos",
+            "explanation": "Descartada: no ajusta en proporción a la carga."
+          },
+          {
+            "id": "d",
+            "text": "Una acción programada que fija la capacidad deseada cada hora",
+            "explanation": "Descartada: no responde a la carga real."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-02",
+      "title": "Mantener la CPU media sin gestionar alarmas",
+      "statement": "Un equipo quiere que la CPU media del grupo se mantenga cerca del 50 por ciento sin definir alarmas de CloudWatch ni ajustes a mano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "seguimiento de objetivo",
+        "CPU media"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Acciones de escalado programado recurrentes con una expresión cron y la zona horaria",
+            "explanation": "Es la correcta: suben y bajan la capacidad en esos momentos."
+          },
+          {
+            "id": "b",
+            "text": "Una política de escalado simple que espere al pico para reaccionar",
+            "explanation": "Descartada: reacciona después de que llegue la carga."
+          },
+          {
+            "id": "c",
+            "text": "Lanzar las instancias a mano cada miércoles",
+            "explanation": "Descartada: depende de una persona y no se repite sola."
+          },
+          {
+            "id": "d",
+            "text": "Una acción programada de un solo uso con fecha fija",
+            "explanation": "Descartada: no se repite cada semana."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-03",
+      "title": "El pico semanal que ya conocemos",
+      "statement": "Cada miércoles a las 8:00 (hora de Madrid) llega un pico de tráfico conocido, y el viernes por la tarde baja. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "escalado programado",
+        "cron"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Sobredimensionar permanentemente la capacidad mínima del grupo",
+            "explanation": "Descartada: evita la latencia a costa de pagar capacidad ociosa."
+          },
+          {
+            "id": "b",
+            "text": "Reducir el periodo de enfriamiento a cero en todas las políticas",
+            "explanation": "Descartada: no acorta el arranque de las instancias."
+          },
+          {
+            "id": "c",
+            "text": "Desactivar las comprobaciones de estado durante el arranque",
+            "explanation": "Descartada: oculta el problema pero no lo resuelve."
+          },
+          {
+            "id": "d",
+            "text": "Añadir un grupo caliente de instancias preinicializadas junto al grupo",
+            "explanation": "Es la correcta: las instancias salen ya listas para el servicio."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-04",
+      "title": "Una aplicación que tarda minutos en arrancar",
+      "statement": "Las instancias de un grupo escriben muchos datos en disco al iniciar y tardan tanto que los usuarios notan latencia en cada escalado hacia fuera. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "grupo caliente",
+        "latencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Bajar el umbral de la alarma para que se dispare antes",
+            "explanation": "Descartada: escalaría aún más."
+          },
+          {
+            "id": "b",
+            "text": "Fijar un máximo igual al mínimo del grupo",
+            "explanation": "Descartada: elimina la elasticidad en lugar de corregirla."
+          },
+          {
+            "id": "c",
+            "text": "Activar y configurar el calentamiento predeterminado de instancias del grupo",
+            "explanation": "Es la correcta: las instancias nuevas no cuentan hasta que se calientan."
+          },
+          {
+            "id": "d",
+            "text": "Programar acciones de escalado cada cinco minutos",
+            "explanation": "Descartada: no corrigen la métrica distorsionada."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-05",
+      "title": "Instancias nuevas que disparan más escalado",
+      "statement": "Al escalar hacia fuera, las instancias nuevas usan mucha CPU al arrancar, la media del grupo se dispara y el grupo lanza más instancias de las necesarias. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "calentamiento",
+        "métricas agregadas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un solo nodo con copias de seguridad diarias",
+            "explanation": "Descartada: el clúster queda caído hasta restaurar."
+          },
+          {
+            "id": "b",
+            "text": "Un grupo de replicación con réplicas y Multi-AZ con conmutación automática",
+            "explanation": "Es la correcta: una réplica se promueve a primaria."
+          },
+          {
+            "id": "c",
+            "text": "Una alarma de CloudWatch que avise a un operador para crear otro nodo",
+            "explanation": "Descartada: es manual y deja la caché sin servicio más tiempo."
+          },
+          {
+            "id": "d",
+            "text": "Aumentar el tamaño del nodo único a la clase mayor disponible",
+            "explanation": "Descartada: no cubre el fallo del nodo ni de la zona."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-06",
+      "title": "Un nodo primario de caché que falla",
+      "statement": "Un clúster de ElastiCache para Valkey tiene un único nodo primario y se quiere minimizar el tiempo sin servicio si ese nodo o su zona de disponibilidad falla. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Multi-AZ",
+        "conmutación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Con seguimiento de objetivo hay que crear a mano las alarmas de CloudWatch",
+            "explanation": "No cumple: Auto Scaling las gestiona."
+          },
+          {
+            "id": "b",
+            "text": "Una política por pasos puede aplicar ajustes distintos según el tamaño de la brecha de la alarma",
+            "explanation": "Cumple: es su característica principal."
+          },
+          {
+            "id": "c",
+            "text": "Una política de seguimiento de objetivo espera siempre al enfriamiento antes de escalar hacia fuera",
+            "explanation": "No cumple: puede escalar de inmediato."
+          },
+          {
+            "id": "d",
+            "text": "Las acciones programadas no pueden convivir con las políticas dinámicas",
+            "explanation": "No cumple: pueden usarse juntas."
+          },
+          {
+            "id": "e",
+            "text": "Tras un cálculo de capacidad el grupo nunca sale de su mínimo ni de su máximo",
+            "explanation": "Cumple: la capacidad se acota a ese rango."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-07",
+      "title": "Dos hechos sobre el escalado dinámico",
+      "statement": "Un equipo diseña las políticas de escalado dinámico de un grupo de Auto Scaling. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "escalado por pasos",
+        "enfriamiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una réplica de lectura de RDS recibe las actualizaciones de forma asíncrona y descarga las lecturas de la principal",
+            "explanation": "Cumple: es su uso típico."
+          },
+          {
+            "id": "b",
+            "text": "Con el Auto Scaling de DynamoDB no puede producirse nunca limitación de solicitudes",
+            "explanation": "No cumple: durante el ajuste las excedentes se limitan."
+          },
+          {
+            "id": "c",
+            "text": "Las réplicas de lectura de RDS no tienen ningún costo",
+            "explanation": "No cumple: se facturan como instancias estándar."
+          },
+          {
+            "id": "d",
+            "text": "El Auto Scaling de ElastiCache funciona también con el modo de clúster desactivado",
+            "explanation": "No cumple: requiere el modo de clúster activado."
+          },
+          {
+            "id": "e",
+            "text": "DynamoDB usa Application Auto Scaling con una utilización objetivo para ajustar la capacidad aprovisionada",
+            "explanation": "Cumple: así sigue la carga real."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-1-quiz-08",
+      "title": "Dos hechos sobre bases de datos y cachés elásticas",
+      "statement": "Un equipo quiere que su base de datos y su caché soporten más lecturas. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "réplica de lectura",
+        "DynamoDB auto scaling"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Seguimiento de objetivo",
+            "definition": "Mantiene una métrica cerca de un valor, como un termostato"
+          },
+          {
+            "id": "p2",
+            "term": "Escalado por pasos",
+            "definition": "Ajustes que varían con el tamaño de la brecha de la alarma"
+          },
+          {
+            "id": "p3",
+            "term": "Escalado simple",
+            "definition": "Un único ajuste con un enfriamiento entre actividades"
+          },
+          {
+            "id": "p4",
+            "term": "Escalado programado",
+            "definition": "Fija la capacidad en momentos concretos con una expresión cron"
+          },
+          {
+            "id": "p5",
+            "term": "Escalado predictivo",
+            "definition": "Pronostica la demanda con datos históricos y adelanta capacidad"
+          },
+          {
+            "id": "p6",
+            "term": "Calentamiento",
+            "definition": "Tiempo hasta que una instancia cuenta en las métricas agregadas"
+          },
+          {
+            "id": "p7",
+            "term": "Grupo caliente",
+            "definition": "Instancias preinicializadas junto al grupo para escalar más rápido"
+          },
+          {
+            "id": "p8",
+            "term": "Réplica de lectura",
+            "definition": "Copia de solo lectura actualizada de forma asíncrona"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, piensa en qué lo dispara: una métrica, un calendario, un pronóstico o la necesidad de arrancar más rápido.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Los tres tipos de política dinámica",
+              "Las acciones programadas y el pronóstico",
+              "El calentamiento y los grupos calientes",
+              "Las réplicas de lectura"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u4-3-1-memoria-01",
+      "title": "Escalado y réplicas: concepto y significado",
+      "statement": "Empareja cada concepto de elasticidad de Auto Scaling y de bases de datos con lo que significa.",
+      "concepts": [
+        "Auto Scaling",
+        "escalado dinámico"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C4",
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-3-1-reflexion-01",
+      "title": "Reflexión: cuándo reaccionar, cuándo anticiparse y cuándo preparar capacidad",
+      "statement": "Elige una carga que conozcas (por ejemplo, una tienda en línea con un grupo de Auto Scaling, una base de datos de RDS y una caché de ElastiCache) y escribe un registro breve de decisión sobre cómo la harías elástica, en 5 a 7 líneas:\n\n1) Decisión: qué política o combinación usarías (seguimiento de objetivo, pasos, programada o predictiva), qué métrica y qué calentamiento, y qué harías con las lecturas de la base de datos y de la caché.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, sobredimensionar la capacidad mínima o crear un grupo caliente) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (mínimos y máximos, calendarios, revisión del pronóstico, costo de las réplicas y del grupo caliente).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad u Optimización de costos) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, la decisión y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "elasticidad",
+        "Auto Scaling",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-simple-step.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-predictive-scaling.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scaling-cooldowns.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoFailover.html",
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/AutoScaling.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
