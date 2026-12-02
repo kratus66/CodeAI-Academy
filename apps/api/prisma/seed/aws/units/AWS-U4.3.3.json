@@ -1,0 +1,1526 @@
+{
+  "code": "AWS-U4.3.3",
+  "lessons": [
+    {
+      "slug": "aws-u4-3-3-probar-la-recuperacion",
+      "title": "Probar la recuperación: simulacros de DR y Fault Injection Service",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-dr-objetivos",
+          "order": 0,
+          "note": "Objetivos de recuperación: RTO y RPO, y diferencia entre recuperación ante desastres y disponibilidad."
+        },
+        {
+          "resourceSlug": "aws-dr-opciones",
+          "order": 1,
+          "note": "Estrategias de recuperación: copia y restauración, luz piloto, espera templada y activo/activo."
+        },
+        {
+          "resourceSlug": "aws-dr-probar-la-recuperacion",
+          "order": 2,
+          "note": "Probar la recuperación: ensayar los caminos de recuperación y vigilar la deriva."
+        },
+        {
+          "resourceSlug": "aws-backup-pruebas-de-restauracion",
+          "order": 3,
+          "note": "Pruebas de restauración de AWS Backup: planes periódicos que miden la duración."
+        },
+        {
+          "resourceSlug": "aws-fis-que-es",
+          "order": 4,
+          "note": "AWS FIS: experimentos de inyección de fallos basados en ingeniería del caos."
+        },
+        {
+          "resourceSlug": "aws-fis-planificar-experimentos",
+          "order": 5,
+          "note": "Planificar experimentos: estado estable, hipótesis y empezar en preproducción."
+        },
+        {
+          "resourceSlug": "aws-fis-plantillas-de-experimento",
+          "order": 6,
+          "note": "Plantilla de experimento: acciones, destinos, condiciones de parada, rol y opciones."
+        },
+        {
+          "resourceSlug": "aws-fis-acciones",
+          "order": 7,
+          "note": "Acciones: sintaxis, orden con startAfter, duración y acciones de reversión."
+        },
+        {
+          "resourceSlug": "aws-fis-referencia-de-acciones",
+          "order": 8,
+          "note": "Referencia de acciones: acciones predefinidas por tipo de recurso."
+        },
+        {
+          "resourceSlug": "aws-fis-destinos",
+          "order": 9,
+          "note": "Destinos: tipos de recurso, filtros y modo de selección."
+        },
+        {
+          "resourceSlug": "aws-fis-condiciones-de-parada",
+          "order": 10,
+          "note": "Condiciones de parada: alarmas de CloudWatch que detienen el experimento."
+        },
+        {
+          "resourceSlug": "aws-fis-opciones-de-experimento",
+          "order": 11,
+          "note": "Opciones: cuenta única o varias cuentas, destinos vacíos y modo de acciones."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-2",
+          "order": 12,
+          "note": "Dominio 2 de la guía de SOA-C03."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 13,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Tener una estrategia de recuperación no es lo mismo que saber que funciona. Las copias pueden estar incompletas, la Región de recuperación puede haberse quedado sin cuotas o con AMIs viejas, y los equipos descubren esas grietas justo cuando hay un desastre. La respuesta es ensayar: restaurar de forma periódica, comprobar cuánto se tarda y provocar fallos controlados para ver si el sistema se comporta como se espera. Esta unidad conecta las estrategias de recuperación ante desastres con dos herramientas de ensayo, las pruebas de restauración de AWS Backup y AWS Fault Injection Service. En el examen SOA-C03, dominio 2, tarea 2.3 (procedimientos de recuperación ante desastres) y tarea 2.2 (sistemas tolerantes a fallos), el enunciado describe un objetivo de recuperación y tú eliges la estrategia o la forma de comprobarla. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "RPO y RTO: datos que se aceptan perder y tiempo que se acepta sin servicio.",
+            "Copia y restauración: la más barata; hay que rehacer la infraestructura y restaurar los datos.",
+            "Luz piloto: datos replicados y núcleo activo, con los servidores de aplicación apagados.",
+            "Espera templada: copia reducida y funcional que atiende tráfico de inmediato.",
+            "Activo/activo multisitio: la más costosa; sirve tráfico desde varias Regiones.",
+            "Pruebas de restauración de AWS Backup: restauraciones periódicas con medición del tiempo.",
+            "AWS FIS: experimentos reales de inyección de fallos con condiciones de parada."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Objetivos y estrategias de recuperación",
+          "text": "La recuperación ante desastres responde a un evento puntual grave y se mide con dos objetivos: el RPO, cuántos datos se acepta perder, y el RTO, cuánto tiempo se acepta sin servicio. Es distinta de la disponibilidad, que mide valores medios de fallos habituales como un componente, la red o un pico de carga. Las estrategias, de menor a mayor costo y complejidad, son cuatro. Copia y restauración mitiga la pérdida o corrupción de datos y exige redesplegar infraestructura, configuración y código, mejor con infraestructura como código. La luz piloto replica los datos y aprovisiona el núcleo, con los servidores apagados hasta el desastre. La espera templada mantiene una copia reducida y funcional que puede atender tráfico de inmediato con capacidad reducida; la diferencia con la luz piloto es que esta no atiende peticiones sin acciones previas. El activo/activo multisitio sirve tráfico desde varias Regiones y reduce la recuperación a casi cero, aunque la corrupción de datos puede seguir dependiendo de copias. Conviene usar solo operaciones del plano de datos al conmutar, porque tiene objetivos de disponibilidad más altos que el plano de control."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ensayar la recuperación",
+          "text": "El principio de la guía de DR es sencillo: hay que evitar los caminos de recuperación que se ejecutan rara vez, porque el único que funciona es el que se prueba con frecuencia, y conviene tener pocos. Las suposiciones envejecen: la capacidad del secundario que bastaba en el último ensayo puede ya no soportar la carga, y las cuotas de servicio de la Región de recuperación pueden ser insuficientes. También hay que vigilar la deriva de configuración de la Región de DR (AMIs, cuotas): AWS Config registra las configuraciones y puede detectar la deriva y disparar una Automation de Systems Manager, y CloudFormation detecta la deriva de las pilas. Las pruebas de restauración de AWS Backup automatizan una parte: un plan con frecuencia y hora de inicio, recursos asignados y puntos de recuperación concretos o aleatorios; AWS Backup lanza los trabajos, mide el tiempo, permite una validación opcional y después elimina los recursos restaurados. Los resultados sirven como evidencia de cumplimiento, y se recomienda designar una cuenta para las pruebas."
+        },
+        {
+          "type": "paragraph",
+          "title": "AWS Fault Injection Service",
+          "text": "AWS FIS es un servicio gestionado para ejecutar experimentos de inyección de fallos, basados en la ingeniería del caos: se provocan eventos disruptivos para observar cómo responde la aplicación y mejorar su resiliencia. Importante: realiza acciones reales sobre recursos reales, así que hay que planificar y probar primero en preproducción, con experimentos pequeños, como detener una instancia. La planificación pide identificar el despliegue, revisar la arquitectura, definir el estado estable con métricas técnicas o de negocio y formar una hipótesis del tipo «si se realiza la acción, el impacto en la métrica no superará un valor». La plantilla de experimento es el plano: acciones, destinos, condiciones de parada, un rol de IAM, la configuración de informes y opciones. Las acciones tienen un identificador como aws:ec2:stop-instances, pueden ejecutarse en orden con startAfter o a la vez, solo una vez por experimento, y algunas admiten acciones de reversión (no si, por ejemplo, terminas una instancia). Los destinos se eligen por ARN, etiquetas o filtros, con un único tipo de recurso, y se resuelven al inicio; si no se encuentran, el experimento falla salvo que se configure omitir. Las condiciones de parada son alarmas de CloudWatch ligadas al estado estable: si se disparan, FIS detiene el experimento y no se puede reanudar."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un simulacro completo de una tienda",
+          "text": "Una tienda mantiene una Región de espera templada y exige un RTO de 60 minutos. Paso 1: define el estado estable (latencia y errores de pago) y una alarma de CloudWatch. Paso 2: una plantilla de FIS detiene una instancia del grupo de Auto Scaling en preproducción, con esa alarma como condición de parada. Paso 3: observa si el estado estable se mantiene y mejora lo que falle. Paso 4: un plan de pruebas de restauración de AWS Backup restaura cada semana una base de datos de RDS y mide el tiempo. Paso 5: AWS Config avisa de que una AMI de la Región de DR está desactualizada y se corrige. Resultado: cada decisión salió del objetivo de recuperación y de lo que describen las páginas oficiales."
+        },
+        {
+          "type": "code",
+          "title": "Una plantilla de experimento como valor (datos ficticios)",
+          "language": "typescript",
+          "code": "export const plantilla = {\n  description: \"Detener una instancia y vigilar la latencia\",\n  actions: { detener: { actionId: \"aws:ec2:stop-instances\", targets: { Instances: \"web\" } } },\n  targets: { web: { resourceType: \"aws:ec2:instance\", selectionMode: \"COUNT(1)\", resourceTags: { entorno: \"preproduccion\" } } },\n  stopConditions: [{ source: \"aws:cloudwatch:alarm\", value: \"arn:aws:cloudwatch:eu-west-1:111122223333:alarm:latencia-alta\" }],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Del objetivo de recuperación al ensayo",
+          "code": "flowchart TD\n  O[\"Objetivos: RPO y RTO\"] --> E{\"Estrategia de DR\"}\n  E --> B[\"Copia y restauración\"]\n  E --> L[\"Luz piloto\"]\n  E --> W[\"Espera templada\"]\n  E --> A[\"Activo/activo multisitio\"]\n  E --> T[\"Ensayar la recuperación\"]\n  T --> R[\"Pruebas de restauración de AWS Backup: mide el tiempo\"]\n  T --> F[\"AWS FIS: fallos reales con condición de parada\"]\n  T --> C[\"AWS Config: vigilar la deriva de la Región de DR\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la simulación que no es simulación",
+          "text": "El enunciado pide probar la tolerancia a fallos sin riesgo y una opción propone lanzar un experimento de FIS directamente en producción porque «solo simula». Comprueba qué hace la herramienta: AWS FIS ejecuta acciones reales sobre recursos reales, y por eso hay que planificar, probar en preproducción y poner condiciones de parada."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: lanzar FIS en producción sin condición de parada",
+          "text": "Causa: ejecutar un experimento amplio sin alarma de CloudWatch que lo detenga. Consecuencia: si el impacto supera lo aceptable nada lo frena y se provoca una interrupción real para los clientes. Solución: define el estado estable, crea una alarma y añádela como condición de parada; empieza en preproducción con un experimento pequeño."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: confundir luz piloto con espera templada",
+          "text": "Causa: elegir luz piloto cuando se pide un entorno que atienda tráfico al instante. Consecuencia: al ocurrir el desastre hay que encender servidores y desplegar infraestructura, y el RTO se incumple. Solución: usa espera templada si debe atender tráfico de inmediato con capacidad reducida; la luz piloto exige acciones previas."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: creer que tener copias demuestra que se recupera",
+          "text": "Causa: dar por buena la recuperación porque las copias terminan en verde. Consecuencia: en el desastre las restauraciones fallan o tardan más que el RTO y nadie lo había medido. Solución: programa pruebas de restauración que midan la duración y ensaya la conmutación con regularidad."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir la estrategia de recuperación ante desastres que cumple un RTO y un RPO, y diseñar los ensayos con pruebas de restauración de AWS Backup y experimentos de AWS FIS con condiciones de parada. Esta unidad prepara el examen SOA-C03, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la herramienta, el ajuste y el dato que lo determina. Explica con tus palabras el diagrama «Del objetivo de recuperación al ensayo». Después responde: ¿qué diferencia hay entre la luz piloto y la espera templada?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El experimento de FIS que ignora el orden y la alarma»: las acciones deben respetar despuesDe y la alarma debe detener el experimento. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El informe de pruebas de restauración que da por bueno lo lento». Decide cuándo una prueba se aprueba, qué cuenta para el peor tiempo y qué pasa sin pruebas. Criterio de paso: las pruebas pasan y justificas cada regla con la página de pruebas de restauración."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de simulacros de recuperación. Audítala en «Auditar una guía de simulacros de recuperación generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué miden el RTO y el RPO, en qué se distinguen la luz piloto y la espera templada, qué contiene una plantilla de FIS y qué pasa con un experimento detenido. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una empresa tiene un RTO de cuatro horas y un presupuesto ajustado, y su equipo nunca ha ensayado la conmutación. Decide qué estrategia usas y cómo la pruebas. Pregunta de cierre: un compañero propone hacer un ensayo con FIS en producción un viernes por la tarde sin condición de parada; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El RPO es cuántos datos se acepta perder y el RTO cuánto tiempo se acepta sin servicio tras un desastre. La recuperación ante desastres mide objetivos para un evento puntual y busca la continuidad del negocio; la disponibilidad mide valores medios en un periodo y atiende fallos habituales y pequeños, como un componente o un pico de carga."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-3-tarjeta-01",
+      "title": "Tarjeta: RTO y RPO",
+      "statement": "¿Qué miden el RTO y el RPO y en qué se diferencia la recuperación ante desastres de la disponibilidad?",
+      "concepts": [
+        "RTO",
+        "RPO",
+        "disponibilidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Copia y restauración (se reconstruye la infraestructura y se restauran los datos), luz piloto (datos replicados e infraestructura central, con los servidores de aplicación apagados), espera templada (copia reducida pero funcional que atiende tráfico al momento) y activo/activo multisitio (sirve tráfico desde varias Regiones y recupera casi al instante)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-3-tarjeta-02",
+      "title": "Tarjeta: las cuatro estrategias de DR",
+      "statement": "¿Cuáles son las cuatro estrategias de recuperación ante desastres, de menor a mayor costo?",
+      "concepts": [
+        "copia y restauración",
+        "luz piloto",
+        "espera templada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En ambas hay en la Región de recuperación un entorno con copias de los activos. La luz piloto no puede atender peticiones sin una acción previa: hay que encender servidores, quizá desplegar más infraestructura y escalar. La espera templada ya está desplegada y en marcha, y atiende tráfico con capacidad reducida: solo hay que escalar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-3-tarjeta-03",
+      "title": "Tarjeta: luz piloto frente a espera templada",
+      "statement": "¿Cómo distingues la luz piloto de la espera templada?",
+      "concepts": [
+        "luz piloto",
+        "espera templada",
+        "escalar"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La recomendación es no desarrollar caminos de recuperación que se ejecutan rara vez: el único que funciona es el que se prueba con frecuencia, y conviene tener pocos. En la Región de DR se vigila la deriva de configuración (AMIs, cuotas de servicio), por ejemplo con AWS Config, que puede disparar una Automation de Systems Manager, y con la detección de deriva de CloudFormation."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-3-tarjeta-04",
+      "title": "Tarjeta: probar la recuperación",
+      "statement": "¿Por qué hay que ensayar la recuperación y qué más se vigila en la Región de DR?",
+      "concepts": [
+        "ensayo",
+        "deriva",
+        "AWS Config"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se crea un plan con nombre, frecuencia y hora de inicio, se asignan recursos y se eligen puntos de recuperación concretos o aleatorios. AWS Backup lanza trabajos de restauración, mide cuánto tardan y, tras una validación opcional, borra los recursos restaurados. Los resultados sirven como evidencia de cumplimiento del RTO; se recomienda usar una cuenta dedicada a las pruebas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-3-tarjeta-05",
+      "title": "Tarjeta: pruebas de restauración de AWS Backup",
+      "statement": "¿Cómo funcionan las pruebas de restauración de AWS Backup?",
+      "concepts": [
+        "pruebas de restauración",
+        "RTO",
+        "validación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "AWS FIS inyecta fallos reales en recursos reales, según la ingeniería del caos. La plantilla es el plano: acciones, destinos, condiciones de parada (alarmas de CloudWatch que detienen el experimento), un rol de IAM y opciones. Un experimento detenido no se puede reanudar. Antes de producir hay que planificar y probar en preproducción, con un estado estable y una hipótesis."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-3-3-tarjeta-06",
+      "title": "Tarjeta: AWS Fault Injection Service",
+      "statement": "¿Qué es una plantilla de experimento de AWS FIS y qué protege su ejecución?",
+      "concepts": [
+        "FIS",
+        "plantilla",
+        "condición de parada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Accion { nombre: string; duracionMin: number; despuesDe: string[] }\nexport function simularExperimento(acciones: Accion[], alarmaMin: number | null): { estado: string; iniciadas: string[]; fin: number } {\n  let t = 0;\n  const iniciadas: string[] = [];\n  for (const a of acciones) {\n    iniciadas.push(a.nombre);\n    t += a.duracionMin;\n  }\n  return { estado: \"completed\", iniciadas, fin: t };\n}\n",
+      "solution": {
+        "code": "export interface Accion { nombre: string; duracionMin: number; despuesDe: string[] }\nexport function simularExperimento(acciones: Accion[], alarmaMin: number | null): { estado: string; iniciadas: string[]; fin: number } {\n  const fines = new Map<string, number>();\n  const inicios = new Map<string, number>();\n  for (const a of acciones) {\n    const inicio = Math.max(0, ...a.despuesDe.map((n) => fines.get(n) ?? 0));\n    inicios.set(a.nombre, inicio);\n    fines.set(a.nombre, inicio + a.duracionMin);\n  }\n  const finTotal = Math.max(0, ...fines.values());\n  const detenido = alarmaMin !== null && alarmaMin < finTotal;\n  const iniciadas = acciones.filter((a) => !detenido || (inicios.get(a.nombre) as number) < (alarmaMin as number)).map((a) => a.nombre);\n  return { estado: detenido ? \"stopped\" : \"completed\", iniciadas, fin: detenido ? (alarmaMin as number) : finTotal };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba dos acciones sin dependencias y una tercera que espera a ambas. ¿Cuándo termina el experimento?"
+        },
+        {
+          "level": 2,
+          "text": "El inicio de una acción es el fin más tardío de las acciones de despuesDe; sin dependencias empieza en 0. Las acciones del orden de entrada pueden depender solo de las anteriores."
+        },
+        {
+          "level": 3,
+          "text": "Calcula inicio y fin de cada acción con dos mapas. Si alarmaMin no es null y es menor que el fin total, estado stopped, fin igual a alarmaMin y solo se inician las que empiezan antes de la alarma."
+        }
+      ],
+      "tests": [
+        {
+          "name": "las acciones sin dependencias corren en paralelo y la última espera a las dos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const A = [{ nombre: \"a\", duracionMin: 10, despuesDe: [] }, { nombre: \"b\", duracionMin: 20, despuesDe: [] }, { nombre: \"c\", duracionMin: 5, despuesDe: [\"a\", \"b\"] }];\nassert.deepStrictEqual(simularExperimento(A, null), { estado: \"completed\", iniciadas: [\"a\", \"b\", \"c\"], fin: 25 });"
+          }
+        },
+        {
+          "name": "una alarma antes del final detiene el experimento y no inicia las acciones pendientes",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const A = [{ nombre: \"a\", duracionMin: 10, despuesDe: [] }, { nombre: \"b\", duracionMin: 10, despuesDe: [\"a\"] }];\nassert.deepStrictEqual(simularExperimento(A, 5), { estado: \"stopped\", iniciadas: [\"a\"], fin: 5 });"
+          }
+        },
+        {
+          "name": "una acción que empieza justo en el minuto de la alarma no llega a iniciarse",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const A = [{ nombre: \"a\", duracionMin: 10, despuesDe: [] }, { nombre: \"b\", duracionMin: 10, despuesDe: [\"a\"] }];\nassert.deepStrictEqual(simularExperimento(A, 10), { estado: \"stopped\", iniciadas: [\"a\"], fin: 10 });"
+          }
+        },
+        {
+          "name": "una alarma posterior al final no detiene nada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const A = [{ nombre: \"a\", duracionMin: 10, despuesDe: [] }];\nassert.deepStrictEqual(simularExperimento(A, 30), { estado: \"completed\", iniciadas: [\"a\"], fin: 10 });"
+          }
+        },
+        {
+          "name": "una acción con dos dependencias empieza cuando termina la más tardía",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const A = [{ nombre: \"a\", duracionMin: 3, despuesDe: [] }, { nombre: \"b\", duracionMin: 8, despuesDe: [\"a\"] }, { nombre: \"c\", duracionMin: 4, despuesDe: [\"a\", \"b\"] }];\nassert.deepStrictEqual(simularExperimento(A, null), { estado: \"completed\", iniciadas: [\"a\", \"b\", \"c\"], fin: 15 });"
+          }
+        },
+        {
+          "name": "sin acciones el experimento termina en 0",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(simularExperimento([], null), { estado: \"completed\", iniciadas: [], fin: 0 });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-3-3-debug-01",
+      "title": "El experimento de FIS que ignora el orden y la alarma",
+      "statement": "La función `simularExperimento` simula un experimento de AWS FIS. Recibe las `acciones` (cada una con `nombre`, `duracionMin` y `despuesDe`, la lista de nombres de acciones que deben terminar antes de que empiece; si está vacía, empieza en el minuto 0) y `alarmaMin`, el minuto en que la alarma de la condición de parada entra en ALARM o `null` si nunca lo hace. Reglas: una acción empieza cuando termina la última de las que aparecen en `despuesDe`, y las que no dependen entre sí corren en paralelo; el experimento completo termina cuando termina la última acción; si hay alarma y su minuto es anterior al final, el experimento se detiene en ese minuto con estado `\"stopped\"` y solo se inician las acciones que empiezan antes del minuto de la alarma; si no, el estado es `\"completed\"` y el fin es el de la última acción. Devuelve `{ estado, iniciadas, fin }` con las acciones iniciadas en orden de entrada. Es una simulación simplificada de las páginas de acciones y condiciones de parada. Hoy ejecuta todas las acciones una tras otra, sin respetar `despuesDe` ni la alarma. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "AWS FIS",
+        "condición de parada",
+        "acciones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Prueba { recurso: string; minutos: number; ok: boolean }\nexport function evaluarPruebas(resultados: Prueba[], rtoMin: number): { aprobadas: string[]; fallidas: string[]; peor: number; cumple: boolean } {\n  const aprobadas = resultados.filter((r) => r.ok).map((r) => r.recurso);\n  const fallidas = resultados.filter((r) => !r.ok).map((r) => r.recurso);\n  const peor = Math.max(0, ...resultados.map((r) => r.minutos));\n  return { aprobadas, fallidas, peor, cumple: fallidas.length === 0 };\n}\n",
+      "solution": {
+        "code": "export interface Prueba { recurso: string; minutos: number; ok: boolean }\nexport function evaluarPruebas(resultados: Prueba[], rtoMin: number): { aprobadas: string[]; fallidas: string[]; peor: number; cumple: boolean } {\n  const buena = (r: Prueba) => r.ok && r.minutos <= rtoMin;\n  const aprobadas = resultados.filter(buena).map((r) => r.recurso);\n  const fallidas = resultados.filter((r) => !buena(r)).map((r) => r.recurso);\n  const peor = Math.max(0, ...resultados.filter((r) => r.ok).map((r) => r.minutos));\n  return { aprobadas, fallidas, peor, cumple: resultados.length > 0 && fallidas.length === 0 };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una restauración correcta pero más lenta que el RTO es fallida",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = evaluarPruebas([{ recurso: \"rds\", minutos: 90, ok: true }, { recurso: \"ebs\", minutos: 20, ok: true }], 60);\nassert.deepStrictEqual(r.aprobadas, [\"ebs\"]);\nassert.deepStrictEqual(r.fallidas, [\"rds\"]);\nassert.strictEqual(r.cumple, false);"
+          }
+        },
+        {
+          "name": "sin pruebas no se cumple el objetivo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(evaluarPruebas([], 60), { aprobadas: [], fallidas: [], peor: 0, cumple: false });"
+          }
+        },
+        {
+          "name": "una prueba justo en el RTO se aprueba",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = evaluarPruebas([{ recurso: \"a\", minutos: 60, ok: true }], 60);\nassert.deepStrictEqual(r, { aprobadas: [\"a\"], fallidas: [], peor: 60, cumple: true });"
+          }
+        },
+        {
+          "name": "el peor tiempo solo cuenta las pruebas que terminaron bien",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const r = evaluarPruebas([{ recurso: \"a\", minutos: 30, ok: true }, { recurso: \"b\", minutos: 500, ok: false }], 60);\nassert.strictEqual(r.peor, 30);\nassert.deepStrictEqual(r.fallidas, [\"b\"]);"
+          }
+        },
+        {
+          "name": "si todas pasan, se cumple",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = evaluarPruebas([{ recurso: \"a\", minutos: 10, ok: true }, { recurso: \"b\", minutos: 40, ok: true }], 60);\nassert.deepStrictEqual(r, { aprobadas: [\"a\", \"b\"], fallidas: [], peor: 40, cumple: true });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u4-3-3-debug-02",
+      "title": "El informe de pruebas de restauración que da por bueno lo lento",
+      "statement": "La función `evaluarPruebas` resume los resultados de un plan de pruebas de restauración de AWS Backup frente a un RTO. Recibe los `resultados` (cada uno con `recurso`, `minutos` que tardó la restauración y `ok`, si terminó bien) y el `rtoMin`. Reglas: una prueba es aprobada si `ok` es verdadero y `minutos` es menor o igual que `rtoMin`; en otro caso es fallida; `peor` es el mayor número de minutos entre las pruebas que terminaron bien (0 si ninguna lo hizo); `cumple` es verdadero solo si hay al menos una prueba y todas están aprobadas (sin pruebas no se demuestra nada). Devuelve `{ aprobadas, fallidas, peor, cumple }`, con los nombres de recurso en orden de entrada. Es una simulación simplificada de la página de pruebas de restauración. Hoy cuenta como aprobada cualquier prueba que termine bien aunque supere el RTO, calcula `peor` con todas las pruebas y da por cumplido un informe vacío. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "pruebas de restauración",
+        "RTO",
+        "evidencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de simulacros de recuperación de una tienda en línea (borrador generado por un asistente)\nEscenario: una carga activa en una Región con una segunda Región reservada para la recuperación ante desastres.\n1. AWS FIS solo simula las fallas sin tocar los recursos reales, así que puede lanzarse directamente en producción.\n2. Una condición de parada de un experimento de FIS es una alarma de CloudWatch que lo detiene al cruzar el umbral.\n3. Si un experimento se detiene por una condición de parada, se reanuda solo cuando la alarma vuelve a OK.\n4. En la luz piloto los servidores de aplicación están apagados y no atienden peticiones sin una acción previa.\n5. La espera templada no puede atender tráfico hasta que se despliegue infraestructura adicional.\n6. Las pruebas de restauración de AWS Backup se programan en un plan, miden la duración y borran los recursos restaurados tras la validación.\n7. Como las copias se hacen cada día, la recuperación ya está probada y no hace falta ensayar la conmutación."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "FIS solo simula",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: AWS FIS realiza acciones reales sobre recursos reales; antes de producción hay que planificar y probar en preproducción."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Condición de parada",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la condición de parada es una alarma de CloudWatch que detiene el experimento si se alcanza el umbral definido."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Reanudar un experimento detenido",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: un experimento detenido por una condición de parada no se puede reanudar; hay que iniciar otro."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Luz piloto con servidores apagados",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: en la luz piloto la infraestructura central está siempre activa, pero los servidores de aplicación están apagados hasta que se enciendan."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Espera templada sin tráfico",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la espera templada es una copia reducida pero funcional que puede atender tráfico de inmediato con capacidad reducida."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Pruebas de restauración de AWS Backup",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el plan define frecuencia y hora, mide la duración y, tras la validación opcional, elimina los recursos restaurados."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Copias diarias sin ensayo",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: hay que ensayar la conmutación con regularidad para comprobar que se cumplen el RTO y el RPO; el único camino que funciona es el que se prueba."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u4-3-3-auditoria-01",
+      "title": "Auditar una guía de simulacros de recuperación generada por IA",
+      "statement": "Un asistente de IA redactó esta guía de simulacros de recuperación para una carga con varias Regiones. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "FIS",
+        "estrategias de DR",
+        "pruebas de restauración"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un plan de pruebas de restauración de AWS Backup con frecuencia mensual",
+            "explanation": "Es la correcta: lanza las restauraciones y mide su duración."
+          },
+          {
+            "id": "b",
+            "text": "Una restauración manual al año en la cuenta de producción",
+            "explanation": "Descartada: es poco frecuente y manual."
+          },
+          {
+            "id": "c",
+            "text": "Revisar solo que los trabajos de copia terminen en verde",
+            "explanation": "Descartada: no demuestra que se pueda restaurar."
+          },
+          {
+            "id": "d",
+            "text": "Documentar el procedimiento de restauración en un manual",
+            "explanation": "Descartada: un manual no demuestra el tiempo real."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-01",
+      "title": "Demostrar cada mes que se cumple el RTO",
+      "statement": "Una empresa debe demostrar cada mes que sus copias se restauran dentro del RTO, sin intervención manual y con evidencia de cuánto tardó cada restauración. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "pruebas de restauración",
+        "RTO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Detener las instancias a mano y vigilar los paneles",
+            "explanation": "Descartada: no hay parada automática."
+          },
+          {
+            "id": "b",
+            "text": "Una prueba de carga con más tráfico sin fallos reales",
+            "explanation": "Descartada: no simula la pérdida de instancias."
+          },
+          {
+            "id": "c",
+            "text": "Una regla de EventBridge que apague instancias cada noche",
+            "explanation": "Descartada: no incluye ninguna protección."
+          },
+          {
+            "id": "d",
+            "text": "Un experimento de AWS FIS con una condición de parada basada en una alarma de CloudWatch",
+            "explanation": "Es la correcta: detiene el ensayo al cruzar el umbral."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-02",
+      "title": "Ver cómo reacciona la aplicación a una instancia caída",
+      "statement": "Un equipo quiere comprobar cómo responde su aplicación cuando se detienen instancias de EC2 y que el ensayo se detenga solo si la latencia pasa de un umbral. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "AWS FIS",
+        "condición de parada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Lanzar un experimento amplio en producción para ver todo a la vez",
+            "explanation": "Descartada: se recomienda no empezar en producción."
+          },
+          {
+            "id": "b",
+            "text": "Omitir la hipótesis porque FIS ya sabe qué resultado es correcto",
+            "explanation": "Descartada: la hipótesis la define el equipo."
+          },
+          {
+            "id": "c",
+            "text": "Definir el estado estable, formar una hipótesis y empezar con un experimento pequeño en preproducción",
+            "explanation": "Es la correcta: es la guía de planificación."
+          },
+          {
+            "id": "d",
+            "text": "Esperar a que ocurra una falla real y registrar lo que pase",
+            "explanation": "Descartada: no es un ensayo controlado."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-03",
+      "title": "Antes del primer experimento de caos",
+      "statement": "Un equipo va a lanzar su primer experimento con AWS FIS. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "planificación",
+        "estado estable",
+        "hipótesis"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La estrategia de activo/activo multisitio",
+            "explanation": "Descartada: es la más compleja y costosa."
+          },
+          {
+            "id": "b",
+            "text": "La estrategia de luz piloto",
+            "explanation": "Es la correcta: mantiene datos e infraestructura central activos y los servidores apagados."
+          },
+          {
+            "id": "c",
+            "text": "Solo copias de seguridad en la misma Región",
+            "explanation": "Descartada: no protege frente al fallo de la Región."
+          },
+          {
+            "id": "d",
+            "text": "Un entorno completo y encendido en la Región de recuperación",
+            "explanation": "Descartada: cuesta más de lo que se pide."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-04",
+      "title": "Un DR barato con los servidores apagados",
+      "statement": "Se necesita una recuperación más rápida que la copia y restauración, con datos replicados en otra Región y el menor costo posible: los servidores de aplicación pueden estar apagados hasta el desastre. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "luz piloto",
+        "RTO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La estrategia de espera templada",
+            "explanation": "Es la correcta: es una copia reducida pero funcional."
+          },
+          {
+            "id": "b",
+            "text": "La estrategia de luz piloto",
+            "explanation": "Descartada: necesita acciones previas antes de atender peticiones."
+          },
+          {
+            "id": "c",
+            "text": "Copia y restauración con plantillas de CloudFormation",
+            "explanation": "Descartada: hay que reconstruir todo tras el desastre."
+          },
+          {
+            "id": "d",
+            "text": "Un entorno con servidores apagados y sin datos replicados",
+            "explanation": "Descartada: no puede atender tráfico ni conserva datos."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-05",
+      "title": "Una copia reducida que ya atiende tráfico",
+      "statement": "En la Región de recuperación debe existir un entorno ya desplegado y funcional que pueda atender tráfico de inmediato, aunque con capacidad reducida, y escale cuando haya un desastre. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "espera templada",
+        "capacidad reducida"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Revisar los recursos a mano una vez al año",
+            "explanation": "Descartada: tarda demasiado y falla en el siguiente cambio."
+          },
+          {
+            "id": "b",
+            "text": "Eliminar la Región de DR y confiar solo en las copias",
+            "explanation": "Descartada: se pierde la capacidad de recuperación."
+          },
+          {
+            "id": "c",
+            "text": "Aumentar el tamaño de las instancias de la Región principal",
+            "explanation": "Descartada: no corrige la Región de recuperación."
+          },
+          {
+            "id": "d",
+            "text": "AWS Config para registrar las configuraciones, con avisos o una Automation de Systems Manager",
+            "explanation": "Es la correcta: detecta la deriva y puede corregirla."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-06",
+      "title": "La Región de DR que se queda desactualizada",
+      "statement": "En un ensayo, la recuperación falló porque las AMIs y las cuotas de servicio de la Región de DR estaban desactualizadas. Se quiere detectar esa deriva de forma continua. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "deriva de configuración",
+        "AWS Config"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una copia diaria correcta demuestra que se cumple el RTO",
+            "explanation": "No cumple: no mide el tiempo de restauración."
+          },
+          {
+            "id": "b",
+            "text": "Hay que evitar caminos de recuperación que se ejecutan rara vez, porque el que no se prueba puede fallar",
+            "explanation": "Cumple: las suposiciones se quedan obsoletas."
+          },
+          {
+            "id": "c",
+            "text": "La disponibilidad y la recuperación ante desastres miden exactamente lo mismo",
+            "explanation": "No cumple: se refieren a eventos distintos."
+          },
+          {
+            "id": "d",
+            "text": "La recuperación ante desastres mide objetivos de un evento puntual, mientras que la disponibilidad mide valores medios",
+            "explanation": "Cumple: son enfoques distintos."
+          },
+          {
+            "id": "e",
+            "text": "Cuantos más caminos de recuperación distintos haya, más fiable es el sistema",
+            "explanation": "No cumple: conviene tener pocos y ensayarlos."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-07",
+      "title": "Dos hechos sobre ensayar la recuperación",
+      "statement": "Un equipo diseña su programa de ensayos de recuperación ante desastres. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "ensayo",
+        "RTO",
+        "RPO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Las acciones pueden ejecutarse en orden con startAfter o a la vez",
+            "explanation": "Cumple: se controlan con las dependencias."
+          },
+          {
+            "id": "b",
+            "text": "AWS FIS simula las fallas sin afectar a los recursos reales",
+            "explanation": "No cumple: realiza acciones reales."
+          },
+          {
+            "id": "c",
+            "text": "La plantilla contiene acciones, destinos y condiciones de parada, además de un rol de IAM",
+            "explanation": "Cumple: es el plano del experimento."
+          },
+          {
+            "id": "d",
+            "text": "Una acción puede ejecutarse varias veces en el mismo experimento con el mismo nombre",
+            "explanation": "No cumple: solo una vez; se repite con otro nombre."
+          },
+          {
+            "id": "e",
+            "text": "Un experimento detenido por una condición de parada se reanuda al volver la alarma a OK",
+            "explanation": "No cumple: no se puede reanudar."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-3-3-quiz-08",
+      "title": "Dos hechos sobre los experimentos de FIS",
+      "statement": "Un equipo prepara una plantilla de experimento de AWS FIS. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "AWS FIS",
+        "plantilla de experimento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "RTO",
+            "definition": "Tiempo que se acepta sin servicio tras un desastre"
+          },
+          {
+            "id": "p2",
+            "term": "RPO",
+            "definition": "Cantidad de datos que se acepta perder, medida en tiempo"
+          },
+          {
+            "id": "p3",
+            "term": "Luz piloto",
+            "definition": "Datos replicados y núcleo activo; servidores de aplicación apagados"
+          },
+          {
+            "id": "p4",
+            "term": "Espera templada",
+            "definition": "Copia reducida y funcional que atiende tráfico de inmediato"
+          },
+          {
+            "id": "p5",
+            "term": "Activo/activo multisitio",
+            "definition": "Sirve tráfico desde varias Regiones; recuperación casi inmediata"
+          },
+          {
+            "id": "p6",
+            "term": "Plantilla de experimento",
+            "definition": "Plano de FIS con acciones, destinos y condiciones de parada"
+          },
+          {
+            "id": "p7",
+            "term": "Condición de parada",
+            "definition": "Alarma de CloudWatch que detiene un experimento de FIS"
+          },
+          {
+            "id": "p8",
+            "term": "Prueba de restauración",
+            "definition": "Plan de AWS Backup que restaura de forma periódica y mide el tiempo"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, piensa en cuánto se tarda, cuántos datos se pierden y quién detiene un ensayo cuando algo sale mal.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Los objetivos de recuperación",
+              "Las estrategias de DR de menor a mayor costo",
+              "Las pruebas de restauración",
+              "La plantilla y las condiciones de parada de FIS"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u4-3-3-memoria-01",
+      "title": "Recuperación y ensayos: concepto y significado",
+      "statement": "Empareja cada concepto de recuperación ante desastres y de AWS FIS con lo que significa.",
+      "concepts": [
+        "recuperación ante desastres",
+        "AWS FIS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-3-3-reflexion-01",
+      "title": "Reflexión: cómo sabrías que tu recuperación funciona",
+      "statement": "Elige una carga que conozcas (por ejemplo, una web con instancias de EC2, una base de datos y un bucket de S3, con una segunda Región disponible) y escribe un registro breve de decisión sobre cómo comprobarías que se recupera, en 5 a 7 líneas:\n\n1) Decisión: qué estrategia de recuperación elegirías (copia y restauración, luz piloto, espera templada o activo/activo) según tu RTO y RPO, y cómo la ensayarías (pruebas de restauración de AWS Backup, experimentos de FIS, simulacros de conmutación).\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, confiar en que las copias se hacen o ensayar solo una vez al año) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (planes de pruebas, plantillas con sus condiciones de parada, vigilancia de la deriva, costo de la Región de recuperación y el estado estable).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, la decisión y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "recuperación ante desastres",
+        "ensayos",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/introduction.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/restore-testing.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/getting-started-planning.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-templates.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/action-sequence.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/targets.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/stop-conditions.html",
+        "https://docs.aws.amazon.com/fis/latest/userguide/experiment-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
