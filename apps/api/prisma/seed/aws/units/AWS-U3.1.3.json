@@ -1,0 +1,1310 @@
+{
+  "code": "AWS-U3.1.3",
+  "lessons": [
+    {
+      "slug": "aws-u3-1-3-errores-limitacion-e-idempotencia-reintentos-seguros",
+      "title": "Errores, limitación e idempotencia: reintentos seguros",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-builders-idempotencia",
+          "order": 0,
+          "note": "Biblioteca de los constructores de Amazon: reintentos seguros con APIs idempotentes."
+        },
+        {
+          "resourceSlug": "aws-sdkref-reintentos",
+          "order": 1,
+          "note": "Qué errores reintenta el SDK, cómo espera y cuándo se detiene."
+        },
+        {
+          "resourceSlug": "aws-reintentos-con-espera",
+          "order": 2,
+          "note": "Patrón de reintentos con retroceso exponencial y jitter."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 3,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Reintentar es la forma más simple de superar un fallo transitorio, pero solo es segura si repetir la llamada no repite su efecto. Una operación idempotente puede reenviarse sin efectos adicionales; la forma preferida de lograrlo es un identificador único de solicitud que aporta el cliente, de modo que el servicio reconozca el duplicado y devuelva una respuesta equivalente. El SDK y la CLI generan ese identificador y lo reutilizan en los reintentos. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para aplicaciones alojadas en AWS, el enunciado describe una llamada que falla o agota el tiempo y tú decides cómo reintentarla sin duplicar el resultado. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-11-29; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Idempotente: una solicitud puede reenviarse o reintentarse sin efectos adicionales.",
+            "Dilema: si la llamada agota el tiempo sin respuesta, no se sabe si el recurso se creó.",
+            "Identificador del cliente: valor único que aporta quien llama; en EC2 se llama ClientToken.",
+            "Respuesta equivalente: ante un reintento, el servicio devuelve lo que significó la primera respuesta.",
+            "Desajuste: mismo identificador con parámetros distintos devuelve un error de validación.",
+            "Atomicidad: el servicio guarda el identificador y aplica los cambios como una operación ACID.",
+            "Retención: no es indefinida; en EC2 es la vida del recurso más un intervalo prudencial."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "El problema de reintentar",
+          "text": "Muchos fallos transitorios se superan simplemente repitiendo la llamada, y el SDK reintenta por defecto los errores de red, de servidor y de limitación. Pero esa estrategia supone que la operación puede repetirse sin efectos secundarios. Si un proceso de aprovisionamiento pide lanzar una carga que admite como máximo una instancia y la llamada agota el tiempo sin respuesta, no sabe si la instancia se lanzó; reintentar podría crear dos y reconciliar el estado a mano es mucho trabajo para un caso poco frecuente, con incertidumbre incluso sobre quién creó el recurso."
+        },
+        {
+          "type": "paragraph",
+          "title": "El identificador del cliente",
+          "text": "Para permitir el reintento se hace idempotente la operación. Se podría inferir un duplicado con un hash de los parámetros, y a veces basta (dos solicitudes iguales para crear una tabla de DynamoDB muy seguidas), pero no siempre: dos solicitudes idénticas para lanzar una instancia EC2 pueden ser deseadas. Por eso el enfoque preferido es un identificador único aportado por el cliente, que expresa la intención, aparece en registros como CloudTrail y permite reconocer qué recursos creó cada solicitud. El servicio comprueba si ya vio el identificador; si no, procesa la solicitud y crea una sesión idempotente asociada al cliente y a su identificador. Registrar el identificador y aplicar los cambios debe cumplir las propiedades ACID para evitar guardar el identificador sin crear el recurso, o crearlo sin guardarlo."
+        },
+        {
+          "type": "paragraph",
+          "title": "Respuesta equivalente, reintentos tardíos y cambio de intención",
+          "text": "Ante un reintento, devolver ResourceAlreadyExists no tiene efectos en el servicio, pero deja al cliente sin saber quién creó el recurso y cambia su flujo. La alternativa es devolver una respuesta semánticamente equivalente: parecida, no idéntica (en el ejemplo de EC2 el estado pasó de pending a running). El SDK y la CLI saben qué operaciones son idempotentes, generan el identificador si falta y lo reutilizan en los reintentos, de modo que el código llamante puede ignorar que hubo reintentos. En un reintento tardío tras borrar el recurso, EC2 RunInstances mantiene el contrato y devuelve una respuesta equivalente (con el estado terminated). Retener los identificadores indefinidamente es impracticable: en EC2 se limita a la vida del recurso más un intervalo. Si el mismo identificador llega con otros parámetros, lo más seguro es suponer otra intención y devolver un error de validación por desajuste, para lo cual el servicio guarda los parámetros originales."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: lanzar una instancia única sin duplicarla",
+          "text": "Un proceso debe lanzar una instancia de una carga que solo admite una. Paso 1: genera un identificador único y lo envía como ClientToken. Paso 2: la llamada agota el tiempo; no sabe si se creó. Paso 3: reintenta con el mismo ClientToken, nunca uno nuevo. Paso 4: el servicio reconoce el identificador y devuelve una respuesta equivalente en lugar de lanzar otra instancia. Paso 5: si por error enviara el mismo identificador con otro tipo de instancia, el servicio devolvería un error de desajuste. Resultado: la instancia se lanzó una sola vez y el código no necesitó reconciliar nada."
+        },
+        {
+          "type": "code",
+          "title": "Un reintento idempotente como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const reintento = {\n  operacion: \"RunInstances\",\n  clientToken: \"generado-una-sola-vez\",\n  siTiempoAgotado: \"reintentar-con-el-mismo-token\",\n  respuestaDelServicio: \"equivalente-a-la-primera\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Un reintento con identificador",
+          "code": "flowchart TB\n  A[\"El cliente genera un identificador\"] --> B[\"Envía la solicitud\"]\n  B --> C{\"El servicio ya vio el identificador\"}\n  C -->|\"No\"| D[\"Crea el recurso y guarda el identificador\"]\n  C -->|\"Sí, mismos parámetros\"| E[\"Devuelve respuesta equivalente\"]\n  C -->|\"Sí, otros parámetros\"| F[\"Error de desajuste\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: generar un identificador nuevo en cada intento",
+          "text": "El enunciado muestra un bucle de reintentos que parece correcto, pero crea el identificador dentro del bucle, así que cada intento es una solicitud distinta y puede duplicar el recurso. Comprueba primero dónde se genera el identificador y si se reutiliza en todos los intentos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: generar un identificador por intento",
+          "text": "Causa: crear el token dentro del bucle de reintentos. Consecuencia: cada reintento parece una solicitud nueva y se duplica el recurso. Solución: genera el identificador una sola vez y reutilízalo en todos los intentos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: inferir duplicados con un hash",
+          "text": "Causa: tratar como duplicadas todas las solicitudes con los mismos parámetros. Consecuencia: se pierden solicitudes legítimas, como dos instancias iguales deseadas. Solución: usa un identificador único aportado por el cliente que exprese la intención."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: rechazar el reintento con un error",
+          "text": "Causa: devolver ResourceAlreadyExists cuando el recurso ya existe. Consecuencia: el cliente no sabe si lo creó su solicitud y debe cambiar su flujo. Solución: devuelve una respuesta semánticamente equivalente a la primera."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Hacer seguros los reintentos de una llamada que crea recursos con un identificador único y respuestas equivalentes. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la decisión y el dato que la determina. Explica con tus palabras el diagrama «Un reintento con identificador». Después responde: ¿por qué un hash de los parámetros no basta para detectar duplicados?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El token que cambia en cada intento»: un bucle genera un identificador nuevo en cada intento. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El servicio que rechaza el reintento». Decide qué devuelve el servicio en cada caso: nuevo, repetido o con otros parámetros. Criterio de paso: las pruebas pasan y justificas cada rama con la biblioteca de los constructores."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de reintentos seguros. Audítala en «Auditar una guía de reintentos seguros generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué es una operación idempotente, qué identificador prefiere Amazon, qué debe devolver el servicio ante un duplicado y qué ocurre con el mismo identificador y otros parámetros. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un servicio de pagos recibe dos solicitudes idénticas con identificadores distintos. Decide si son duplicados y qué debe devolver. Pregunta de cierre: un compañero guarda el identificador pero no los parámetros; ¿qué caso no podrá detectar?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es aquella cuya solicitud puede reenviarse o reintentarse sin efectos adicionales. Permite reintentar sin duplicar el resultado, por ejemplo sin acabar con dos volúmenes de EBS cuando una llamada falla y se repite."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-3-tarjeta-01",
+      "title": "Tarjeta: operación idempotente",
+      "statement": "¿Qué es una operación idempotente y por qué importa al reintentar?",
+      "concepts": [
+        "idempotencia"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Si la llamada agota el tiempo y no hay respuesta, no se sabe si el recurso se creó. Reintentar podría crear dos (por ejemplo dos instancias de una carga que solo admite una) y reconciliar el estado a mano es mucho trabajo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-3-tarjeta-02",
+      "title": "Tarjeta: el dilema del tiempo agotado",
+      "statement": "¿Qué problema crea reintentar sin idempotencia?",
+      "concepts": [
+        "reintento",
+        "efectos secundarios"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El enfoque preferido de Amazon es un identificador único de solicitud que aporta el cliente (en EC2 se llama ClientToken). Mismo solicitante y mismo identificador significa duplicado. Además queda auditable en registros como CloudTrail."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-3-tarjeta-03",
+      "title": "Tarjeta: identificador del cliente",
+      "statement": "¿Cómo detecta un servicio que una solicitud es un duplicado?",
+      "concepts": [
+        "ClientToken"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Dos solicitudes idénticas pueden ser deseadas: quien lanza una instancia EC2 puede querer dos iguales. Un hash de parámetros funciona en algún caso (como crear una tabla de DynamoDB) pero no en todos; el identificador expresa la intención."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-3-tarjeta-04",
+      "title": "Tarjeta: por qué no un hash",
+      "statement": "¿Por qué no basta con comparar los parámetros de la solicitud?",
+      "concepts": [
+        "hash de parámetros"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una respuesta con el mismo significado que la primera, no un error como ResourceAlreadyExists. Así el cliente no necesita saber que hubo reintentos. La respuesta no es idéntica: el estado del recurso puede haber cambiado."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-3-tarjeta-05",
+      "title": "Tarjeta: respuesta semánticamente equivalente",
+      "statement": "¿Qué debe devolver el servicio ante un reintento con el mismo identificador?",
+      "concepts": [
+        "respuesta equivalente"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Lo más seguro es suponer que se quería otro resultado y devolver un error de validación por desajuste de parámetros entre solicitudes idempotentes. Para ello el servicio guarda los parámetros originales junto con el identificador."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-1-3-tarjeta-06",
+      "title": "Tarjeta: mismo identificador, otra intención",
+      "statement": "¿Qué pasa si llega un identificador ya visto con parámetros distintos?",
+      "concepts": [
+        "desajuste de parámetros"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Cliente = { crear: (nombre: string, token: string) => Promise<string> };\n\nexport async function crearConReintento(cliente: Cliente, nombre: string, generarToken: () => string, maxIntentos: number): Promise<string> {\n  let ultimo: unknown = new Error(\"sin intentos\");\n  for (let i = 0; i < maxIntentos; i++) {\n    const token = generarToken();\n    try {\n      return await cliente.crear(nombre, token);\n    } catch (error) {\n      ultimo = error;\n    }\n  }\n  throw ultimo;\n}\n",
+      "solution": {
+        "code": "type Cliente = { crear: (nombre: string, token: string) => Promise<string> };\n\nexport async function crearConReintento(cliente: Cliente, nombre: string, generarToken: () => string, maxIntentos: number): Promise<string> {\n  const token = generarToken();\n  let ultimo: unknown = new Error(\"sin intentos\");\n  for (let i = 0; i < maxIntentos; i++) {\n    try {\n      return await cliente.crear(nombre, token);\n    } catch (error) {\n      ultimo = error;\n    }\n  }\n  throw ultimo;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Mira dónde se crea el token respecto al bucle de intentos."
+        },
+        {
+          "level": 2,
+          "text": "Un token generado dentro del bucle es distinto en cada vuelta, así que el servicio ve solicitudes distintas."
+        },
+        {
+          "level": 3,
+          "text": "Genera el token una sola vez antes del bucle y reutilízalo en todos los intentos."
+        }
+      ],
+      "tests": [
+        {
+          "name": "envía el mismo token en todos los intentos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "let n = 0;\nconst tokens: string[] = [];\nconst falso = { crear: async (_: string, t: string) => { tokens.push(t); n++; if (n < 3) throw new Error(\"fallo\"); return \"ok\"; } };\nlet c = 0;\nawait crearConReintento(falso, \"a\", () => \"t\" + ++c, 3);\nassert.deepStrictEqual(tokens, [\"t1\", \"t1\", \"t1\"]);"
+          }
+        },
+        {
+          "name": "devuelve el resultado tras un fallo transitorio",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "let n = 0;\nconst falso = { crear: async () => { n++; if (n === 1) throw new Error(\"fallo\"); return \"creado\"; } };\nassert.strictEqual(await crearConReintento(falso, \"a\", () => \"t\", 3), \"creado\");"
+          }
+        },
+        {
+          "name": "genera el token una sola vez y lanza el último error al agotar los intentos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "let generados = 0;\nconst falso = { crear: async () => { throw new Error(\"siempre\"); } };\nawait assert.rejects(() => crearConReintento(falso, \"a\", () => { generados++; return \"t\"; }, 2), { message: \"siempre\" });\nassert.strictEqual(generados, 1);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-1-3-debug-01",
+      "title": "El token que cambia en cada intento",
+      "statement": "La función `crearConReintento` llama a `cliente.crear(nombre, token)` hasta `maxIntentos` veces y debe enviar el MISMO token en todos los intentos, para que el servicio reconozca el reintento como duplicado. Hoy genera un token nuevo en cada intento. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "ClientToken",
+        "reintento"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Registro = { parametros: string; respuesta: string };\n\nexport function procesar(almacen: Map<string, Registro>, token: string, parametros: string): string {\n  if (almacen.has(token)) {\n    throw new Error(\"ResourceAlreadyExists\");\n  }\n  const respuesta = \"recurso-\" + (almacen.size + 1);\n  almacen.set(token, { parametros, respuesta });\n  return respuesta;\n}\n",
+      "solution": {
+        "code": "type Registro = { parametros: string; respuesta: string };\n\nexport function procesar(almacen: Map<string, Registro>, token: string, parametros: string): string {\n  const previo = almacen.get(token);\n  if (previo) {\n    if (previo.parametros !== parametros) {\n      throw new Error(\"ParameterMismatch\");\n    }\n    return previo.respuesta;\n  }\n  const respuesta = \"recurso-\" + (almacen.size + 1);\n  almacen.set(token, { parametros, respuesta });\n  return respuesta;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "crea el recurso la primera vez",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const almacen = new Map();\nassert.strictEqual(procesar(almacen, \"t1\", \"tipo=a\"), \"recurso-1\");"
+          }
+        },
+        {
+          "name": "un reintento con el mismo token y parámetros devuelve la misma respuesta",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const almacen = new Map();\nconst primera = procesar(almacen, \"t1\", \"tipo=a\");\nassert.strictEqual(procesar(almacen, \"t1\", \"tipo=a\"), primera);\nassert.strictEqual(almacen.size, 1);"
+          }
+        },
+        {
+          "name": "el mismo token con otros parámetros falla por desajuste",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const almacen = new Map();\nprocesar(almacen, \"t1\", \"tipo=a\");\nassert.throws(() => procesar(almacen, \"t1\", \"tipo=b\"), { message: \"ParameterMismatch\" });"
+          }
+        },
+        {
+          "name": "dos tokens distintos crean dos recursos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const almacen = new Map();\nassert.strictEqual(procesar(almacen, \"t1\", \"tipo=a\"), \"recurso-1\");\nassert.strictEqual(procesar(almacen, \"t2\", \"tipo=a\"), \"recurso-2\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-1-3-debug-02",
+      "title": "El servicio que rechaza el reintento",
+      "statement": "La función `procesar` simula el lado servicio de una API idempotente. Dado un `almacen` de registros por token: si el token no existe, crea un recurso `recurso-N` (N = número de registros tras crearlo), lo guarda con sus parámetros y lo devuelve; si el token existe con los mismos parámetros, devuelve la misma respuesta; si existe con parámetros distintos, lanza un error `ParameterMismatch`. Hoy rechaza todo reintento con `ResourceAlreadyExists` y no compara parámetros. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "idempotencia",
+        "respuesta equivalente"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de reintentos seguros (borrador generado por un asistente)\nEscenario: un proceso de aprovisionamiento llama a RunInstances y la llamada agota el tiempo.\n1. Una operación idempotente puede reenviarse o reintentarse sin efectos adicionales.\n2. El enfoque preferido es derivar un hash de los parámetros y tratar como duplicadas las solicitudes iguales.\n3. El SDK y la CLI generan un identificador único si no se da uno y lo reutilizan en los reintentos.\n4. Si llega un identificador ya visto con parámetros distintos, el servicio ejecuta la nueva solicitud.\n5. Devolver ResourceAlreadyExists en un reintento es siempre la mejor respuesta, porque no tiene efectos.\n6. El servicio registra el identificador y las operaciones que modifican como una sola operación atómica.\n7. El servicio conserva cada identificador de forma indefinida para siempre."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Definición de idempotente",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: una operación idempotente puede reenviarse sin efectos adicionales, propiedad muy útil en sistemas distribuidos."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Hash como enfoque preferido",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: el enfoque preferido es un identificador único de solicitud aportado por el cliente; un hash de parámetros falla cuando se desean dos solicitudes idénticas, como dos instancias EC2 iguales."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Identificador generado por el SDK",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el SDK y la CLI saben qué operaciones son idempotentes, generan un identificador si falta y lo reutilizan en los reintentos."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Mismo identificador, otros parámetros",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: lo más seguro es suponer otra intención y devolver un error de validación por desajuste de parámetros entre solicitudes idempotentes."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "ResourceAlreadyExists siempre",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: aunque no tiene efectos en el servicio, deja al cliente con incertidumbre y cambia su flujo; se prefiere una respuesta semánticamente equivalente."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Registro atómico",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: registrar el identificador y las operaciones de modificación debe cumplir las propiedades ACID para evitar guardar el identificador sin crear el recurso o crearlo sin guardarlo."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Retención indefinida",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: retener el identificador sin límite es impracticable y puede provocar colisiones; en EC2 se limita a la vida del recurso más un intervalo prudencial."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-1-3-auditoria-01",
+      "title": "Auditar una guía de reintentos seguros generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre reintentos seguros e idempotencia. Audítala contra la biblioteca de los constructores de Amazon: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "idempotencia",
+        "ClientToken",
+        "reintentos"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Que el cliente espere el doble en cada reintento",
+            "explanation": "Descartada: es un retroceso exponencial, que no evita duplicados."
+          },
+          {
+            "id": "b",
+            "text": "Que la solicitud use siempre otra Región",
+            "explanation": "Descartada: no evita que se cree el recurso dos veces."
+          },
+          {
+            "id": "c",
+            "text": "Que sea idempotente: reenviarla no produce efectos adicionales",
+            "explanation": "Es la correcta: es la propiedad que hace seguro el reintento."
+          },
+          {
+            "id": "d",
+            "text": "Que la respuesta viaje cifrada",
+            "explanation": "Descartada: protege el contenido, no evita la duplicación."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-01",
+      "title": "La propiedad que permite reintentar sin duplicar",
+      "statement": "Un equipo quiere poder repetir la creación de un recurso sin crear duplicados. ¿Qué propiedad de la operación necesita con MAYOR urgencia?",
+      "concepts": [
+        "idempotencia"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un hash de los parámetros de la solicitud",
+            "explanation": "Descartada: falla cuando se desean dos solicitudes idénticas."
+          },
+          {
+            "id": "b",
+            "text": "Un identificador único de solicitud aportado por el cliente",
+            "explanation": "Es la correcta: expresa la intención y queda auditable en los registros."
+          },
+          {
+            "id": "c",
+            "text": "La dirección IP de origen de la solicitud",
+            "explanation": "Descartada: no distingue solicitudes distintas del mismo origen."
+          },
+          {
+            "id": "d",
+            "text": "La hora del servidor al recibir la solicitud",
+            "explanation": "Descartada: no relaciona un reintento con la solicitud original."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-02",
+      "title": "Cómo identificar un duplicado",
+      "statement": "Un servicio debe reconocer cuándo una solicitud repite otra anterior. ¿Qué enfoque prefiere Amazon como el MEJOR?",
+      "concepts": [
+        "ClientToken"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La CLI usa un identificador generado y lo reutiliza en el reintento",
+            "explanation": "Es la correcta: así se cumple que el resultado ocurre una sola vez."
+          },
+          {
+            "id": "b",
+            "text": "Se lanzan dos instancias porque el reintento es una solicitud nueva",
+            "explanation": "Descartada: el identificador reutilizado lo evita."
+          },
+          {
+            "id": "c",
+            "text": "El servicio rechaza la llamada por no traer identificador",
+            "explanation": "Descartada: la CLI genera uno si falta."
+          },
+          {
+            "id": "d",
+            "text": "La CLI no reintenta nunca las operaciones de creación",
+            "explanation": "Descartada: reintenta con su política predeterminada."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-03",
+      "title": "Una llamada de la CLI que se repite sola",
+      "statement": "Un desarrollador ejecuta RunInstances con la CLI sin indicar ClientToken y la primera llamada falla por un fallo transitorio. ¿Qué ocurre con MAYOR probabilidad?",
+      "concepts": [
+        "ClientToken",
+        "reintento"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Lanzar una instancia nueva del otro tipo en silencio",
+            "explanation": "Descartada: ignora que el identificador ya estaba usado."
+          },
+          {
+            "id": "b",
+            "text": "Devolver el resultado anterior ignorando el cambio de tipo",
+            "explanation": "Descartada: oculta que la solicitud pedía algo distinto."
+          },
+          {
+            "id": "c",
+            "text": "Devolver ResourceAlreadyExists",
+            "explanation": "Descartada: no avisa de que los parámetros difieren."
+          },
+          {
+            "id": "d",
+            "text": "Un error de validación por desajuste de parámetros",
+            "explanation": "Es la correcta: se asume otra intención y no se ejecuta ni se oculta."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-04",
+      "title": "Otro tipo de instancia con el mismo identificador",
+      "statement": "Se reenvía RunInstances con el mismo ClientToken, pero con otro tipo de instancia. ¿Qué respuesta es la MÁS segura en una API diseñada así?",
+      "concepts": [
+        "desajuste de parámetros"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Evita guardar el identificador en el servicio",
+            "explanation": "Descartada: el servicio sigue necesitando guardarlo."
+          },
+          {
+            "id": "b",
+            "text": "Elimina la necesidad de validar los parámetros",
+            "explanation": "Descartada: la validación de parámetros sigue haciendo falta."
+          },
+          {
+            "id": "c",
+            "text": "El cliente no nota el reintento y su flujo no cambia",
+            "explanation": "Es la correcta: puede tratar la respuesta como la de la primera solicitud."
+          },
+          {
+            "id": "d",
+            "text": "Hace que la respuesta sea idéntica byte a byte",
+            "explanation": "Descartada: solo es equivalente, pues el estado puede haber cambiado."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-05",
+      "title": "Por qué la respuesta equivalente",
+      "statement": "Un reintento llega con el mismo identificador y la creación ya ocurrió. ¿Por qué es MEJOR devolver una respuesta semánticamente equivalente que ResourceAlreadyExists?",
+      "concepts": [
+        "respuesta equivalente"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Que el identificador ocupe algo más de espacio",
+            "explanation": "Descartada: es un coste menor y no rompe la garantía."
+          },
+          {
+            "id": "b",
+            "text": "Guardar el identificador y no crear el recurso, o al revés",
+            "explanation": "Es la correcta: un reintento no recibiría el resultado esperado o duplicaría."
+          },
+          {
+            "id": "c",
+            "text": "Que el cliente tarde un poco más en conectar",
+            "explanation": "Descartada: no afecta a la corrección del resultado."
+          },
+          {
+            "id": "d",
+            "text": "Que las respuestas lleguen sin cifrar",
+            "explanation": "Descartada: no tiene relación con la atomicidad."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-06",
+      "title": "El riesgo de guardar el token sin atomicidad",
+      "statement": "Un servicio guarda el identificador y crea el recurso en pasos separados, sin atomicidad. ¿Qué riesgo es el MÁS grave?",
+      "concepts": [
+        "ACID",
+        "idempotencia"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un hash de los parámetros distingue siempre dos pedidos deliberados iguales",
+            "explanation": "No cumple: no puede distinguir dos pedidos idénticos pero deseados."
+          },
+          {
+            "id": "b",
+            "text": "Sin respuesta no se sabe si el recurso se creó, y reintentar podría crear dos",
+            "explanation": "Cumple: es el dilema que la idempotencia resuelve."
+          },
+          {
+            "id": "c",
+            "text": "Reintentar siempre es seguro porque ninguna operación tiene efectos",
+            "explanation": "No cumple: muchas operaciones crean recursos."
+          },
+          {
+            "id": "d",
+            "text": "El identificador debe conservarse indefinidamente",
+            "explanation": "No cumple: no es práctico retenerlo sin límite."
+          },
+          {
+            "id": "e",
+            "text": "Con un identificador único el reintento no repite el efecto",
+            "explanation": "Cumple: el servicio reconoce el duplicado."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-07",
+      "title": "Dos hechos sobre reintentar con seguridad",
+      "statement": "Un equipo analiza reintentar una llamada que agotó el tiempo. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "reintento",
+        "idempotencia"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Guarda los parámetros originales junto con el identificador",
+            "explanation": "Cumple: así detecta un uso del identificador con otra intención."
+          },
+          {
+            "id": "b",
+            "text": "Un reintento tardío siempre crea un recurso nuevo",
+            "explanation": "No cumple: se mantiene el contrato original."
+          },
+          {
+            "id": "c",
+            "text": "No necesita guardar nada de la primera solicitud",
+            "explanation": "No cumple: debe conservar el identificador y sus parámetros."
+          },
+          {
+            "id": "d",
+            "text": "Un identificador puede reutilizarse libremente para operaciones distintas",
+            "explanation": "No cumple: cada identificador expresa una intención concreta."
+          },
+          {
+            "id": "e",
+            "text": "Un reintento tardío puede recibir una respuesta equivalente aunque el recurso ya no exista",
+            "explanation": "Cumple: en EC2 RunInstances la respuesta mostró el estado terminated."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-1-3-quiz-08",
+      "title": "Dos hechos sobre el servicio idempotente",
+      "statement": "Un equipo diseña una API idempotente. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "respuesta equivalente",
+        "desajuste de parámetros"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Idempotente",
+            "definition": "Se puede reintentar sin efectos adicionales"
+          },
+          {
+            "id": "p2",
+            "term": "ClientToken",
+            "definition": "Identificador único de solicitud que aporta el cliente en EC2"
+          },
+          {
+            "id": "p3",
+            "term": "Hash de parámetros",
+            "definition": "Enfoque que falla si se desean dos solicitudes idénticas"
+          },
+          {
+            "id": "p4",
+            "term": "Respuesta equivalente",
+            "definition": "Mismo significado que la primera, aunque cambie el estado del recurso"
+          },
+          {
+            "id": "p5",
+            "term": "ResourceAlreadyExists",
+            "definition": "Error que deja al cliente con incertidumbre en un reintento"
+          },
+          {
+            "id": "p6",
+            "term": "Desajuste de parámetros",
+            "definition": "Error de validación con el mismo identificador y otros parámetros"
+          },
+          {
+            "id": "p7",
+            "term": "Registro atómico",
+            "definition": "Guarda identificador y cambios juntos, con propiedades ACID"
+          },
+          {
+            "id": "p8",
+            "term": "Reintento tardío",
+            "definition": "Solicitud retrasada; puede recibir una respuesta equivalente"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, recuerda: el mismo identificador, la misma intención, la misma respuesta equivalente.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "La idempotencia y su identificador",
+              "La respuesta ante un duplicado",
+              "El servicio que guarda el estado",
+              "El ciclo de vida del identificador"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-1-3-memoria-01",
+      "title": "Idempotencia: concepto y significado",
+      "statement": "Empareja cada concepto de reintentos seguros con lo que significa.",
+      "concepts": [
+        "idempotencia"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-1-3-reflexion-01",
+      "title": "Reflexión: cómo haría seguros los reintentos",
+      "statement": "Elige una operación de tu aplicación que cree algo (un pedido, un recurso, un cobro) y escribe un registro breve de decisión sobre cómo harías seguros sus reintentos, en 5 a 7 líneas:\n\n1) Decisión: qué identificador enviarías, quién lo genera y qué respuesta devolvería el servicio ante un duplicado, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, un hash de los parámetros o un error al repetir) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (almacén de identificadores, tiempo de retención, pruebas de reintento).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la operación, el identificador y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "idempotencia",
+        "decisión"
+      ],
+      "sources": [
+        "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html",
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/retry-backoff.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
