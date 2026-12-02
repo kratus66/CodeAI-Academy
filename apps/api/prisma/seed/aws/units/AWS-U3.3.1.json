@@ -1,0 +1,1364 @@
+{
+  "code": "AWS-U3.3.1",
+  "lessons": [
+    {
+      "slug": "aws-u3-3-1-dynamodb-para-desarrolladores-diseno-por-patrones-de-acceso-y-clave-de-particion",
+      "title": "DynamoDB para desarrolladores: diseño por patrones de acceso y clave de partición",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-dynamodb-diseno-nosql",
+          "order": 0,
+          "note": "Diseño NoSQL: primero las consultas, pocas tablas."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-diseno-claves-particion",
+          "order": 1,
+          "note": "Claves de partición eficaces y límites por partición."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-distribuir-carga",
+          "order": 2,
+          "note": "Claves que reparten la carga y particiones calientes."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-fragmentar-escrituras",
+          "order": 3,
+          "note": "Fragmentación de escrituras con sufijos aleatorios o calculados."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-capacidad-aprovisionada",
+          "order": 4,
+          "note": "Capacidad aprovisionada: unidades de lectura y escritura."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-claves",
+          "order": 5,
+          "note": "Claves primarias simples y compuestas."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-indices",
+          "order": 6,
+          "note": "Índices secundarios globales y locales."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 7,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "En DynamoDB el esquema se diseña a partir de las consultas, no de las entidades: primero se identifican los patrones de acceso y después se eligen las claves y los índices que los resuelven de forma rápida y barata. La clave de partición decide cómo se reparte la carga entre particiones, y una mala elección crea particiones calientes y limitación. En el examen DVA-C03, dominio 1, en la tarea de usar almacenes de datos en el desarrollo de aplicaciones, el enunciado describe cómo accede la aplicación a sus datos y tú eliges la clave, el índice o la capacidad adecuados. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Diseño: se parte de las consultas más comunes; se mantienen pocas tablas y los datos relacionados juntos.",
+            "Propiedades del acceso: tamaño, forma y velocidad de los datos.",
+            "Clave de partición buena: muchos valores distintos que se acceden de forma repartida, como un identificador de usuario.",
+            "Clave de partición mala: pocos valores (un código de estado), una fecha redondeada o un valor dominante.",
+            "Unidades: una de lectura cubre un elemento de 4 KB por segundo (o dos eventualmente consistentes); una de escritura, 1 KB.",
+            "Límite por partición: 3.000 unidades de lectura y 1.000 de escritura por segundo.",
+            "Fragmentación: un sufijo aleatorio reparte las escrituras; uno calculado permite leer un elemento concreto."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Diseñar desde las consultas",
+          "text": "En un RDBMS se puede crear un modelo normalizado sin pensar en las consultas y ampliarlo más tarde; en DynamoDB no se debe empezar el esquema hasta saber qué preguntas debe responder. El primer paso es identificar los patrones de acceso, entendiendo tres propiedades: el tamaño de los datos que se guardan y piden a la vez, su forma (los datos se organizan como se van a consultar, no se reorganizan al consultar) y su velocidad (la carga máxima de consultas, para repartirla entre particiones). Los principios generales son mantener juntos los datos relacionados, aprovechar el orden de la clave de ordenación para agrupar elementos que se consultan juntos, distribuir las consultas para evitar puntos calientes y usar índices secundarios globales para habilitar otras consultas. Como regla general se mantiene el menor número posible de tablas, con excepciones como los datos de series temporales de alto volumen."
+        },
+        {
+          "type": "paragraph",
+          "title": "Claves de partición y capacidad",
+          "text": "La clave de partición determina las particiones lógicas y, por tanto, las físicas. Una clave que no reparte las solicitudes crea particiones calientes que provocan limitación y desaprovechan la capacidad. Reparten bien un identificador de usuario con muchos usuarios o un identificador de dispositivo con accesos parecidos; reparten mal un código de estado, la fecha de creación redondeada o un dispositivo mucho más popular que el resto. Cada partición ofrece como máximo 3.000 unidades de lectura y 1.000 de escritura por segundo. Una unidad de lectura es una lectura fuertemente consistente por segundo o dos eventualmente consistentes de un elemento de hasta 4 KB; una de escritura es una escritura por segundo de un elemento de hasta 1 KB. El número de unidades por operación se calcula dividiendo el tamaño entre 4 KB o 1 KB y redondeando hacia arriba: 80 lecturas por segundo de 3 KB consistentes necesitan 80 unidades, y 100 escrituras por segundo de 512 bytes necesitan 100."
+        },
+        {
+          "type": "paragraph",
+          "title": "Fragmentar las escrituras",
+          "text": "Cuando un solo valor de la clave de partición concentra las escrituras (por ejemplo la fecha del día), se amplía el espacio de claves con un sufijo. Con un sufijo aleatorio, como un número del 1 al 200, las escrituras se reparten entre muchas particiones, pero para leer todos los elementos de un día hay que consultar cada sufijo y combinar los resultados. Con un sufijo calculado, por ejemplo un hash del identificador del pedido, se reparte igual y además se puede hacer un GetItem de un elemento concreto porque el sufijo se puede recalcular; para leer todo el día se siguen consultando todas las claves. Se evita así que un solo valor concentre toda la carga."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una tabla de lecturas de sensores",
+          "text": "Una aplicación guarda lecturas de sensores y debe pedir las de un sensor desde una marca de tiempo. Paso 1: identifica los patrones: lecturas de un sensor, una lectura concreta y todas las de un sensor. Paso 2: descarta la fecha como clave de partición, porque concentra las escrituras de un día y no sirve para preguntar por sensor. Paso 3: elige sensorId como clave de partición y la marca como clave de ordenación. Paso 4: calcula la capacidad: 200 lecturas por segundo de 2 KB necesitan 400 unidades de escritura, porque cada 2 KB cuenta como 2. Resultado: los tres patrones se resuelven con una consulta por clave y la carga se reparte entre sensores."
+        },
+        {
+          "type": "code",
+          "title": "Un diseño de tabla como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const diseno = {\n  patrones: [\"lecturas-de-un-sensor-desde-una-marca\", \"lectura-concreta\"],\n  clave: { particion: \"sensorId\", orden: \"marca\" },\n  capacidad: { escrituraPorSegundo: 200, tamanoKB: 2 },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "De los patrones a las claves",
+          "code": "flowchart TB\n  P[\"Patrones de acceso\"] --> K{\"Qué atributo se pregunta siempre con igualdad\"}\n  K --> PK[\"Clave de partición\"]\n  P --> O{\"Qué atributo se ordena o se filtra por rango\"}\n  O --> SK[\"Clave de ordenación\"]\n  P --> G[\"Patrones que no encajan: índices globales\"]\n  PK --> H{\"Reparte la carga\"}\n  H -->|\"No\"| S[\"Fragmentar con sufijos\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: elegir como clave de partición un valor con pocos valores",
+          "text": "El enunciado ofrece como clave un estado o una fecha porque parece natural para agrupar. Comprueba primero cuántos valores distintos hay y si la carga se reparte antes de elegir."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: diseñar como si fuera relacional",
+          "text": "Causa: normalizar sin conocer las consultas. Consecuencia: las consultas son caras o solo se resuelven con recorridos completos. Solución: identifica primero los patrones de acceso y diseña las claves para ellos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: una fecha como clave de partición",
+          "text": "Causa: usar una fecha redondeada como clave por comodidad. Consecuencia: todas las escrituras de un día caen en una partición caliente. Solución: usa una clave con muchos valores o fragmenta con un sufijo."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: olvidar el tamaño del elemento",
+          "text": "Causa: calcular la capacidad solo con el número de operaciones. Consecuencia: se subestiman las unidades porque cada 4 KB o 1 KB cuenta aparte. Solución: divide el tamaño entre 4 KB o 1 KB y redondea hacia arriba."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar claves e índices de DynamoDB a partir de patrones de acceso, calcular unidades de capacidad y repartir la carga entre particiones. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la decisión y el dato que la determina. Explica con tus palabras el diagrama «De los patrones a las claves». Después responde: ¿por qué una fecha redondeada es mala clave de partición?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El sensor que no se puede consultar por clave» y después el laboratorio guiado «Mensajes de un chat»: usa el arnés para leer los problemas antes de cambiar nada. Criterio de paso: las pruebas visibles pasan y conservas la clave primaria del laboratorio."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Una sola tabla de pedidos». Decide qué índices necesita cada patrón y qué proyecta cada uno. Criterio de paso: las pruebas pasan y justificas cada índice con la página de índices."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando el arnés indique que un patrón solo se resolvería con un recorrido completo, no lo ignores: busca qué atributo exige la condición de clave. Contrasta tu diagnóstico con las páginas oficiales y explica por qué falla el diseño original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué se hace antes de diseñar, qué claves de partición reparten bien, cuánto cubre una unidad de lectura y una de escritura, y cómo se fragmenta una escritura caliente. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una tabla de eventos usa un identificador de dispositivo, pero un dispositivo emite diez veces más que los demás. Decide cómo repartirías la carga y qué cambia para leer los eventos de ese dispositivo. Pregunta de cierre: un compañero propone un Scan para cada informe; ¿qué patrón de acceso le pedirías y qué índice usarías?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En un RDBMS se normaliza sin pensar en el rendimiento de cada consulta. En DynamoDB no debes empezar el esquema hasta saber qué preguntas debe responder: se diseña para que las consultas más comunes e importantes sean rápidas y baratas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-1-tarjeta-01",
+      "title": "Tarjeta: diseñar desde las consultas",
+      "statement": "¿Por qué se diseña un esquema de DynamoDB de forma distinta a uno relacional?",
+      "concepts": [
+        "patrones de acceso",
+        "NoSQL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El tamaño de los datos (cuánto se guarda y se pide a la vez), su forma (organizar los datos como se van a consultar) y su velocidad (la carga máxima de consultas, para repartir la capacidad entre particiones)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-1-tarjeta-02",
+      "title": "Tarjeta: tres propiedades del acceso",
+      "statement": "¿Qué tres propiedades del acceso conviene conocer antes de diseñar?",
+      "concepts": [
+        "tamaño",
+        "forma",
+        "velocidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Mantener juntos los datos relacionados, usar el orden de la clave de ordenación, distribuir las consultas para evitar puntos calientes y usar índices globales para habilitar otras consultas. Como regla, mantén el menor número posible de tablas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-1-tarjeta-03",
+      "title": "Tarjeta: principios de diseño",
+      "statement": "¿Qué principios generales de rendimiento recomienda la guía?",
+      "concepts": [
+        "pocas tablas",
+        "clave de ordenación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Buenas: un identificador de usuario con muchos usuarios, o un identificador de dispositivo con accesos parecidos. Malas: un código de estado con pocos valores, la fecha de creación redondeada al día o una clave donde un valor domina sobre los demás."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-1-tarjeta-04",
+      "title": "Tarjeta: claves que reparten bien",
+      "statement": "¿Qué claves de partición reparten bien la carga y cuáles mal?",
+      "concepts": [
+        "clave de partición",
+        "partición caliente"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una unidad de lectura es una lectura fuertemente consistente por segundo, o dos eventualmente consistentes, de un elemento de hasta 4 KB. Una unidad de escritura es una escritura por segundo de un elemento de hasta 1 KB. El tamaño se divide y se redondea hacia arriba."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-1-tarjeta-05",
+      "title": "Tarjeta: unidades de capacidad",
+      "statement": "¿Cuántos datos cubre una unidad de lectura y una de escritura?",
+      "concepts": [
+        "RCU",
+        "WCU"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cada partición está diseñada para ofrecer como máximo 3.000 unidades de lectura y 1.000 de escritura por segundo. Hay que tener en cuenta el tamaño del elemento: con elementos de 20 KB, cada lectura consistente consume 5 unidades y solo caben 600 por segundo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-1-tarjeta-06",
+      "title": "Tarjeta: límite por partición",
+      "statement": "¿Qué límite de rendimiento tiene cada partición?",
+      "concepts": [
+        "3.000",
+        "1.000"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Ampliando el espacio de claves con un sufijo. Un sufijo aleatorio reparte las escrituras, pero para leer todo hay que consultar todos los sufijos y combinar los resultados. Un sufijo calculado (por ejemplo un hash del identificador) permite además un GetItem de un elemento concreto."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-1-tarjeta-07",
+      "title": "Tarjeta: fragmentar escrituras",
+      "statement": "¿Cómo se reparten las escrituras cuando un valor de partición se calienta?",
+      "concepts": [
+        "fragmentación",
+        "sufijo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Lecturas de sensores: la fecha como clave de partición.\nexport const tabla = {\n  partitionKey: \"fecha\",\n  sortKey: \"sensorId\",\n};\n",
+      "solution": {
+        "code": "// Lecturas de sensores: el sensor como clave de partición y la marca de tiempo para ordenar.\nexport const tabla = {\n  partitionKey: \"sensorId\",\n  sortKey: \"marca\",\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.dynamodb.validateTable(tabla) y aws.dynamodb.planAccessPatterns(tabla, patrones) con los tres patrones y lee los problemas. ¿Qué atributo exige la condición de clave en igualdad?"
+        },
+        {
+          "level": 2,
+          "text": "Los tres patrones piden igualdad sobre sensorId, y dos de ellos usan además marca. La clave de partición debe ser el atributo por el que siempre se pregunta con igualdad."
+        },
+        {
+          "level": 3,
+          "text": "Pon sensorId como clave de partición y marca como clave de ordenación; no añadas índices."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la tabla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.dynamodb.validateTable(tabla), []);"
+          }
+        },
+        {
+          "name": "ningún patrón se queda sin resolver con una consulta por clave",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"lecturasDeUnSensor\", keyCondition: [{ attribute: \"sensorId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"lecturaConcreta\", keyCondition: [{ attribute: \"sensorId\", operator: \"=\" }, { attribute: \"marca\", operator: \"=\" }] },\n  { name: \"todasLasDeUnSensor\", keyCondition: [{ attribute: \"sensorId\", operator: \"=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.notStrictEqual(plan.operation, null, \"El patrón «\" + patrones[i].name + \"» solo se resolvería con un recorrido completo: \" + plan.problems.join(\" \"));\n  assert.deepStrictEqual(plan.problems, []);\n});"
+          }
+        },
+        {
+          "name": "la lectura concreta usa GetItem y las otras una consulta sobre la tabla",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"lecturasDeUnSensor\", keyCondition: [{ attribute: \"sensorId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"lecturaConcreta\", keyCondition: [{ attribute: \"sensorId\", operator: \"=\" }, { attribute: \"marca\", operator: \"=\" }] },\n  { name: \"todasLasDeUnSensor\", keyCondition: [{ attribute: \"sensorId\", operator: \"=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[1].operation, \"GetItem\");\nassert.strictEqual(planes[0].operation, \"Query\");\nassert.strictEqual(planes[2].operation, \"Query\");\nplanes.forEach((plan) => assert.strictEqual(plan.index, null));"
+          }
+        },
+        {
+          "name": "la clave de partición es el sensor y no se han añadido índices",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(tabla.partitionKey, \"sensorId\");\nassert.strictEqual(tabla.sortKey, \"marca\");\nassert.strictEqual((tabla.gsis ?? []).length + (tabla.lsis ?? []).length, 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-3-1-debug-01",
+      "title": "El sensor que no se puede consultar por clave",
+      "statement": "Una tabla de DynamoDB guarda lecturas de sensores (`export const tabla = {...}`, con el modelo del evaluador dynamodb del arnés) con `fecha` como clave de partición y `sensorId` como clave de ordenación. La aplicación necesita (1) las lecturas de un sensor desde una `marca` (`>=`), (2) una lectura concreta de un sensor en una `marca` y (3) todas las lecturas de un sensor. El arnés indica que ninguna se resuelve con una consulta por clave y que la fecha además concentra todas las escrituras de un día en una partición. Corrígelo con el cambio mínimo: cambia las claves de la tabla, sin añadir índices y sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste. Recuerda: la forma del modelo es una convención del evaluador dynamodb; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "clave de partición",
+        "patrón de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Tabla de mensajes de un chat: clave compuesta, un índice local y un índice global.\nexport const tabla = {\n  partitionKey: \"conversacionId\",\n  sortKey: \"mensajeId\",\n  lsis: [\n    { name: \"PrioridadIndex\", sortKey: \"mensajeId\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n  gsis: [\n    {\n      name: \"UsuarioEnviadoIndex\",\n      partitionKey: \"usuarioId\",\n      sortKey: \"enviado\",\n      projection: { type: \"KEYS_ONLY\" },\n    },\n  ],\n};\n",
+      "solution": {
+        "code": "// Tabla de mensajes de un chat: clave compuesta, un índice local y un índice global.\nexport const tabla = {\n  partitionKey: \"conversacionId\",\n  sortKey: \"mensajeId\",\n  lsis: [\n    { name: \"PrioridadIndex\", sortKey: \"prioridad\", projection: { type: \"INCLUDE\", attributes: [\"texto\"] } },\n  ],\n  gsis: [\n    {\n      name: \"UsuarioEnviadoIndex\",\n      partitionKey: \"usuarioId\",\n      sortKey: \"enviado\",\n      projection: { type: \"INCLUDE\", attributes: [\"texto\"] },\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.dynamodb.validateTable(tabla) y aws.dynamodb.planAccessPatterns(tabla, patrones) con los cuatro patrones del enunciado y lee los problemas. Empieza por lo que dice el validador."
+        },
+        {
+          "level": 2,
+          "text": "Hay tres defectos: la clave de ordenación del índice local repite una clave de la tabla (debe ser un atributo distinto, aquí prioridad) y ninguno de los dos índices proyecta el texto que piden los patrones (3) y (4)."
+        },
+        {
+          "level": 3,
+          "text": "Cambia la clave de ordenación de PrioridadIndex a prioridad y proyecta texto con INCLUDE en los dos índices; no cambies las claves de la tabla ni uses ALL."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la tabla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.dynamodb.validateTable(tabla), []);"
+          }
+        },
+        {
+          "name": "ningún patrón se queda sin resolver con una consulta por clave",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"mensajesDeUnaConversacion\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }] },\n  { name: \"mensajeConcreto\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"mensajeId\", operator: \"=\" }] },\n  { name: \"mensajesPorPrioridad\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"prioridad\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n  { name: \"mensajesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"enviado\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.notStrictEqual(plan.operation, null, \"El patrón «\" + patrones[i].name + \"» solo se resolvería con un recorrido completo: \" + plan.problems.join(\" \"));\n});"
+          }
+        },
+        {
+          "name": "todos los atributos que piden los patrones están en la clave o en la proyección",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"mensajesDeUnaConversacion\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }] },\n  { name: \"mensajeConcreto\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"mensajeId\", operator: \"=\" }] },\n  { name: \"mensajesPorPrioridad\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"prioridad\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n  { name: \"mensajesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"enviado\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.deepStrictEqual(plan.problems, [], \"Problemas en «\" + patrones[i].name + \"»\");\n});"
+          }
+        },
+        {
+          "name": "un mensaje concreto se lee con la clave completa y los de una conversación con una consulta sobre la tabla",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"mensajesDeUnaConversacion\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }] },\n  { name: \"mensajeConcreto\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"mensajeId\", operator: \"=\" }] },\n  { name: \"mensajesPorPrioridad\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"prioridad\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n  { name: \"mensajesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"enviado\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[1].operation, \"GetItem\");\nassert.strictEqual(planes[1].index, null);\nassert.strictEqual(planes[0].operation, \"Query\");\nassert.strictEqual(planes[0].index, null);"
+          }
+        },
+        {
+          "name": "los mensajes por prioridad usan un índice local con prioridad como ordenación",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"mensajesDeUnaConversacion\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }] },\n  { name: \"mensajeConcreto\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"mensajeId\", operator: \"=\" }] },\n  { name: \"mensajesPorPrioridad\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"prioridad\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n  { name: \"mensajesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"enviado\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[2].operation, \"Query\");\nconst local = (tabla.lsis ?? []).find((i) => i.name === planes[2].index);\nassert.ok(local, \"El patrón (3) debe resolverse con un índice local\");\nassert.strictEqual(local.sortKey, \"prioridad\");"
+          }
+        },
+        {
+          "name": "los mensajes de un usuario usan un índice global con usuarioId como partición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"mensajesDeUnaConversacion\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }] },\n  { name: \"mensajeConcreto\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"mensajeId\", operator: \"=\" }] },\n  { name: \"mensajesPorPrioridad\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"prioridad\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n  { name: \"mensajesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"enviado\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[3].operation, \"Query\");\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[3].index);\nassert.ok(global, \"El patrón (4) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"usuarioId\");"
+          }
+        },
+        {
+          "name": "ningún índice proyecta todos los atributos y todos los índices los usa algún patrón",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"mensajesDeUnaConversacion\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }] },\n  { name: \"mensajeConcreto\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"mensajeId\", operator: \"=\" }] },\n  { name: \"mensajesPorPrioridad\", keyCondition: [{ attribute: \"conversacionId\", operator: \"=\" }, { attribute: \"prioridad\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n  { name: \"mensajesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"enviado\", operator: \">=\" }], requiredAttributes: [\"texto\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst indices = [...(tabla.gsis ?? []), ...(tabla.lsis ?? [])];\nassert.ok(indices.every((i) => i.projection.type !== \"ALL\"));\nconst usados = new Set(planes.map((p) => p.index));\nassert.ok(indices.every((i) => usados.has(i.name)));"
+          }
+        },
+        {
+          "name": "la clave primaria de la tabla no ha cambiado",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(tabla.partitionKey, \"conversacionId\");\nassert.strictEqual(tabla.sortKey, \"mensajeId\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u3-3-1-lab-guiado-01",
+      "title": "Mensajes de un chat: índice local, índice global y proyecciones",
+      "statement": "Una aplicación de mensajería guarda mensajes en una tabla de DynamoDB con clave primaria `conversacionId` (partición) y `mensajeId` (ordenación; empieza por la hora de envío). Debe resolver cuatro patrones, todos con consultas por clave y ninguno con un recorrido completo: (1) los mensajes de una conversación, (2) un mensaje concreto de una conversación, (3) los mensajes de una conversación desde una `prioridad` (`>=`), que debe devolver el `texto`, y (4) los mensajes de un `usuarioId` desde una fecha `enviado` (`>=`), que debe devolver el `texto`. El patrón (3) debe resolverse con un índice local y el (4) con un índice global. El código inicial exporta la tabla con defectos: corrígela con ayuda del arnés (`aws.dynamodb.validateTable` y `aws.dynamodb.planAccessPatterns`) sin cambiar la clave primaria, sin proyectar todos los atributos y sin cambiar el nombre del valor exportado (`export const tabla = { … }`). Piensa qué exige la guía a la clave de ordenación de un índice local. Recuerda: la forma del modelo de tabla y de los patrones (partitionKey, sortKey, gsis, lsis, projection; keyCondition con attribute y operator) es una convención del evaluador dynamodb; los conceptos de DynamoDB salen de las páginas oficiales.",
+      "concepts": [
+        "LSI",
+        "GSI",
+        "proyección",
+        "patrón de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Una sola tabla con claves genéricas y dos índices globales por patrón.\nexport const tabla = {\n  partitionKey: \"PK\",\n  sortKey: \"SK\",\n  gsis: [\n    { name: \"Gsi1\", partitionKey: \"GSI1PK\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n};\n",
+      "solution": {
+        "code": "// Una sola tabla con claves genéricas y dos índices globales por patrón.\nexport const tabla = {\n  partitionKey: \"PK\",\n  sortKey: \"SK\",\n  gsis: [\n    { name: \"Gsi1\", partitionKey: \"GSI1PK\", sortKey: \"GSI1SK\", projection: { type: \"INCLUDE\", attributes: [\"total\"] } },\n    { name: \"Gsi2\", partitionKey: \"GSI2PK\", sortKey: \"GSI2SK\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la tabla es válida según el validador",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.dynamodb.validateTable(tabla), []);"
+          }
+        },
+        {
+          "name": "ningún patrón se queda sin resolver con una consulta por clave",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todoDeUnCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }] },\n  { name: \"perfilDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"=\" }] },\n  { name: \"pedidosDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"begins_with\" }] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"GSI1PK\", operator: \"=\" }, { attribute: \"GSI1SK\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorProducto\", keyCondition: [{ attribute: \"GSI2PK\", operator: \"=\" }, { attribute: \"GSI2SK\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.notStrictEqual(plan.operation, null, \"El patrón «\" + patrones[i].name + \"» solo se resolvería con un recorrido completo: \" + plan.problems.join(\" \"));\n});"
+          }
+        },
+        {
+          "name": "todos los atributos que piden los patrones están en la clave o en la proyección",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todoDeUnCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }] },\n  { name: \"perfilDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"=\" }] },\n  { name: \"pedidosDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"begins_with\" }] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"GSI1PK\", operator: \"=\" }, { attribute: \"GSI1SK\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorProducto\", keyCondition: [{ attribute: \"GSI2PK\", operator: \"=\" }, { attribute: \"GSI2SK\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.deepStrictEqual(plan.problems, [], \"Problemas en «\" + patrones[i].name + \"»\");\n});"
+          }
+        },
+        {
+          "name": "el perfil se lee con la clave completa y los pedidos del cliente con una consulta sobre la tabla",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todoDeUnCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }] },\n  { name: \"perfilDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"=\" }] },\n  { name: \"pedidosDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"begins_with\" }] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"GSI1PK\", operator: \"=\" }, { attribute: \"GSI1SK\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorProducto\", keyCondition: [{ attribute: \"GSI2PK\", operator: \"=\" }, { attribute: \"GSI2SK\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[1].operation, \"GetItem\");\nassert.strictEqual(planes[1].index, null);\nassert.strictEqual(planes[0].operation, \"Query\");\nassert.strictEqual(planes[2].operation, \"Query\");\nassert.strictEqual(planes[2].index, null);"
+          }
+        },
+        {
+          "name": "los pedidos por estado usan un índice global con GSI1PK como partición y proyectan el total",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todoDeUnCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }] },\n  { name: \"perfilDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"=\" }] },\n  { name: \"pedidosDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"begins_with\" }] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"GSI1PK\", operator: \"=\" }, { attribute: \"GSI1SK\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorProducto\", keyCondition: [{ attribute: \"GSI2PK\", operator: \"=\" }, { attribute: \"GSI2SK\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[3].index);\nassert.ok(global, \"El patrón (4) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"GSI1PK\");\nassert.strictEqual(global.sortKey, \"GSI1SK\");"
+          }
+        },
+        {
+          "name": "los pedidos por producto usan un índice global con GSI2PK como partición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todoDeUnCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }] },\n  { name: \"perfilDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"=\" }] },\n  { name: \"pedidosDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"begins_with\" }] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"GSI1PK\", operator: \"=\" }, { attribute: \"GSI1SK\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorProducto\", keyCondition: [{ attribute: \"GSI2PK\", operator: \"=\" }, { attribute: \"GSI2SK\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[4].index);\nassert.ok(global, \"El patrón (5) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"GSI2PK\");"
+          }
+        },
+        {
+          "name": "ningún índice proyecta todos los atributos y todos los índices los usa algún patrón",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todoDeUnCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }] },\n  { name: \"perfilDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"=\" }] },\n  { name: \"pedidosDelCliente\", keyCondition: [{ attribute: \"PK\", operator: \"=\" }, { attribute: \"SK\", operator: \"begins_with\" }] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"GSI1PK\", operator: \"=\" }, { attribute: \"GSI1SK\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorProducto\", keyCondition: [{ attribute: \"GSI2PK\", operator: \"=\" }, { attribute: \"GSI2SK\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst indices = [...(tabla.gsis ?? []), ...(tabla.lsis ?? [])];\nassert.ok(indices.every((i) => i.projection.type !== \"ALL\"));\nconst usados = new Set(planes.map((p) => p.index));\nassert.ok(indices.every((i) => usados.has(i.name)));"
+          }
+        },
+        {
+          "name": "la clave primaria de la tabla no ha cambiado",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(tabla.partitionKey, \"PK\");\nassert.strictEqual(tabla.sortKey, \"SK\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u3-3-1-lab-autonomo-01",
+      "title": "Una sola tabla de pedidos: prefijos de clave e índices por patrón",
+      "statement": "Un servicio guarda en una sola tabla de DynamoDB los perfiles de cliente y sus pedidos con claves genéricas: `PK` (partición, el identificador del cliente) y `SK` (ordenación; el perfil tiene un valor fijo y cada pedido empieza por un prefijo). Debe resolver cinco patrones con consultas por clave y ninguno con un recorrido completo: (1) todo lo de un cliente, (2) el perfil de un cliente, (3) los pedidos de un cliente (`SK` con `begins_with`), (4) los pedidos de todos los clientes en un estado desde una fecha, con el atributo `total`, mediante un índice global con `GSI1PK` (partición) y `GSI1SK` (ordenación, `>=`), y (5) los pedidos que contienen un producto desde una fecha, mediante un índice global con `GSI2PK` (partición) y `GSI2SK` (ordenación, `>=`). Ningún índice debe proyectar todos los atributos ni quedar sin usar, y la clave primaria no puede cambiar. El código inicial exporta la tabla con varios defectos: corrígelos sin cambiar el nombre del valor exportado (`export const tabla = { … }`). Recuerda: la forma del modelo de tabla y de los patrones es una convención del evaluador dynamodb; los conceptos de DynamoDB salen de las páginas oficiales.",
+      "concepts": [
+        "diseño de una sola tabla",
+        "begins_with",
+        "GSI",
+        "proyección"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Cómo normalizar los datos en tablas independientes",
+            "explanation": "Descartada: es el enfoque de un RDBMS, no el de DynamoDB."
+          },
+          {
+            "id": "b",
+            "text": "Las consultas que el sistema debe responder",
+            "explanation": "Es la correcta: el diseño se hace para que las consultas importantes sean rápidas y baratas."
+          },
+          {
+            "id": "c",
+            "text": "Cuántas tablas tendrá cada entidad",
+            "explanation": "Descartada: se recomienda mantener el menor número posible de tablas."
+          },
+          {
+            "id": "d",
+            "text": "Qué índices se añadirán más adelante",
+            "explanation": "Descartada: los índices se deducen de las consultas que ya se conocen."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-01",
+      "title": "Qué saber antes de diseñar una tabla",
+      "statement": "Un equipo empieza a diseñar el esquema de DynamoDB de una aplicación. ¿Qué debe conocer PRIMERO?",
+      "concepts": [
+        "patrones de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El identificador de usuario, con muchos usuarios",
+            "explanation": "Es la correcta: muchos valores distintos accedidos reparten las solicitudes."
+          },
+          {
+            "id": "b",
+            "text": "Un código de estado con pocos valores posibles",
+            "explanation": "Descartada: concentra el tráfico en pocos valores."
+          },
+          {
+            "id": "c",
+            "text": "La fecha de creación redondeada al día",
+            "explanation": "Descartada: todas las escrituras de un día caen en un valor."
+          },
+          {
+            "id": "d",
+            "text": "Un identificador de dispositivo, con uno mucho más popular",
+            "explanation": "Descartada: el dispositivo popular se convierte en una partición caliente."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-02",
+      "title": "La clave de partición que reparte mejor",
+      "statement": "Un equipo compara claves de partición para una tabla de alto tráfico. ¿Cuál reparte MEJOR la carga entre particiones?",
+      "concepts": [
+        "clave de partición",
+        "uniformidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "40, por usar lecturas eventualmente consistentes",
+            "explanation": "Descartada: con lecturas fuertemente consistentes cada lectura cuesta una unidad."
+          },
+          {
+            "id": "b",
+            "text": "20, por repartir los 3 KB entre cuatro lecturas",
+            "explanation": "Descartada: no se reparte el tamaño de ese modo."
+          },
+          {
+            "id": "c",
+            "text": "240, por contar 3 unidades por elemento",
+            "explanation": "Descartada: el tamaño se divide entre 4 KB y se redondea hacia arriba."
+          },
+          {
+            "id": "d",
+            "text": "80, porque cada elemento de hasta 4 KB cuesta una unidad",
+            "explanation": "Es la correcta: 3 KB entre 4 KB se redondea hacia arriba a 1 unidad por lectura."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-03",
+      "title": "Unidades de lectura consistentes",
+      "statement": "Una aplicación lee 80 elementos por segundo, de 3 KB cada uno, con lecturas fuertemente consistentes. ¿Cuántas unidades de capacidad de lectura necesita como MÍNIMO?",
+      "concepts": [
+        "RCU"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "50, por contar media unidad por escritura",
+            "explanation": "Descartada: el tamaño se redondea hacia arriba, no hay medias unidades."
+          },
+          {
+            "id": "b",
+            "text": "512, una unidad por cada byte",
+            "explanation": "Descartada: la unidad cubre hasta 1 KB por escritura."
+          },
+          {
+            "id": "c",
+            "text": "100, porque cada escritura de hasta 1 KB cuesta una unidad",
+            "explanation": "Es la correcta: 512 bytes entre 1 KB se redondea hacia arriba a una unidad."
+          },
+          {
+            "id": "d",
+            "text": "10, por repartir la carga entre particiones",
+            "explanation": "Descartada: la capacidad no se divide así."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-04",
+      "title": "Unidades de escritura con elementos pequeños",
+      "statement": "Una aplicación escribe 100 elementos por segundo y cada uno pesa 512 bytes. ¿Cuántas unidades de capacidad de escritura necesita como MÍNIMO?",
+      "concepts": [
+        "WCU"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Cambiar a lecturas eventualmente consistentes",
+            "explanation": "Descartada: no cambia cómo se reparten las escrituras."
+          },
+          {
+            "id": "b",
+            "text": "Añadir a la fecha un sufijo, aleatorio o calculado",
+            "explanation": "Es la correcta: reparte las escrituras entre más valores de la clave de partición."
+          },
+          {
+            "id": "c",
+            "text": "Usar Scan para leer los datos del día",
+            "explanation": "Descartada: no soluciona la concentración de escrituras."
+          },
+          {
+            "id": "d",
+            "text": "Crear un índice local con la misma clave",
+            "explanation": "Descartada: comparte la clave de partición y no reparte la carga."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-05",
+      "title": "Una fecha que concentra las escrituras",
+      "statement": "Una tabla usa la fecha como clave de partición y todas las escrituras de un día caen en un solo valor. ¿Qué cambio es el MÁS adecuado?",
+      "concepts": [
+        "fragmentación",
+        "partición caliente"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "5 unidades, por dividir 20 KB entre 4 KB",
+            "explanation": "Es la correcta: cada unidad cubre hasta 4 KB."
+          },
+          {
+            "id": "b",
+            "text": "1 unidad, igual que cualquier lectura",
+            "explanation": "Descartada: el tamaño del elemento sí cuenta."
+          },
+          {
+            "id": "c",
+            "text": "20 unidades, una por KB",
+            "explanation": "Descartada: la unidad cubre 4 KB, no 1 KB."
+          },
+          {
+            "id": "d",
+            "text": "10 unidades, por contar dos por lectura",
+            "explanation": "Descartada: las dos lecturas por unidad son de las eventualmente consistentes."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-06",
+      "title": "Una lectura consistente de un elemento grande",
+      "statement": "Una tabla guarda elementos de 20 KB. ¿Cuántas unidades de lectura consume, con MAYOR exactitud, una lectura fuertemente consistente de uno de ellos?",
+      "concepts": [
+        "RCU",
+        "tamaño del elemento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La clave de ordenación no influye en el rendimiento",
+            "explanation": "No cumple: el orden agrupa y consulta de forma eficiente los datos relacionados."
+          },
+          {
+            "id": "b",
+            "text": "Se normaliza como en un RDBMS y las consultas se añaden después",
+            "explanation": "No cumple: así se diseña un esquema relacional, no uno de DynamoDB."
+          },
+          {
+            "id": "c",
+            "text": "El diseño parte de las consultas más comunes e importantes",
+            "explanation": "Cumple: el esquema se adapta a los casos de uso."
+          },
+          {
+            "id": "d",
+            "text": "Se mantienen pocas tablas y los datos relacionados se guardan juntos",
+            "explanation": "Cumple: mejora la escalabilidad y el rendimiento."
+          },
+          {
+            "id": "e",
+            "text": "Cada entidad debe tener siempre su propia tabla",
+            "explanation": "No cumple: la guía recomienda el menor número posible de tablas."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-07",
+      "title": "Dos hechos sobre el diseño de una tabla",
+      "statement": "Un equipo revisa su diseño de DynamoDB. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "patrones de acceso",
+        "pocas tablas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La fragmentación reduce el número de valores de la clave de partición",
+            "explanation": "No cumple: aumenta el número de valores en lugar de reducirlo."
+          },
+          {
+            "id": "b",
+            "text": "Con un sufijo aleatorio, leer todo un día exige consultar todos los sufijos y combinar los resultados",
+            "explanation": "Cumple: no se sabe en qué sufijo está cada elemento."
+          },
+          {
+            "id": "c",
+            "text": "Con un sufijo aleatorio se puede leer un elemento concreto sin conocer el sufijo",
+            "explanation": "No cumple: no se conoce el sufijo usado al escribirlo."
+          },
+          {
+            "id": "d",
+            "text": "La fragmentación elimina la necesidad de elegir bien la clave",
+            "explanation": "No cumple: se sigue necesitando una clave que reparta la carga."
+          },
+          {
+            "id": "e",
+            "text": "Con un sufijo calculado se puede hacer un GetItem de un elemento concreto",
+            "explanation": "Cumple: el sufijo se recalcula a partir del identificador."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-1-quiz-08",
+      "title": "Dos hechos sobre fragmentar escrituras",
+      "statement": "Un equipo evalúa añadir un sufijo a la clave de partición. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "fragmentación",
+        "sufijo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-3-1-reflexion-01",
+      "title": "Reflexión: cómo diseñaría mi tabla de DynamoDB",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una que guarda pedidos o mensajes) y escribe un registro breve de decisión sobre el diseño de su tabla de DynamoDB, en 5 a 7 líneas:\n\n1) Decisión: qué patrones de acceso tendría, qué clave de partición y de ordenación elegiría y qué índices añadiría, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, usar la fecha como clave de partición o un recorrido completo) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (índices, capacidad, vigilancia de particiones calientes).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Eficiencia del rendimiento) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, la clave y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "patrones de acceso",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ProvisionedThroughput.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
