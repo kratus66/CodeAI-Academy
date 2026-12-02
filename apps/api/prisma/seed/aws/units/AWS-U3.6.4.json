@@ -1,0 +1,1341 @@
+{
+  "code": "AWS-U3.6.4",
+  "lessons": [
+    {
+      "slug": "aws-u3-6-4-estrategias-de-despliegue-todo-a-la-vez-canary-lineal-azul-verde-y-alias-con-trafico-ponderado",
+      "title": "Estrategias de despliegue: todo a la vez, canary, lineal, azul/verde y alias con tráfico ponderado",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-codedeploy-configuraciones",
+          "order": 0,
+          "note": "Configuraciones de despliegue de CodeDeploy para EC2, ECS y Lambda."
+        },
+        {
+          "resourceSlug": "aws-lambda-alias-ponderado",
+          "order": 1,
+          "note": "Despliegues canary de Lambda con un alias ponderado."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-reversion",
+          "order": 2,
+          "note": "Reversión de despliegues con CodeDeploy."
+        },
+        {
+          "resourceSlug": "aws-apigw-version-canary",
+          "order": 3,
+          "note": "Despliegue canary en una etapa de API Gateway."
+        },
+        {
+          "resourceSlug": "aws-lambda-alias",
+          "order": 4,
+          "note": "Alias de Lambda: puntero actualizable a una versión."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 5,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Desplegar una versión nueva es repartir el tráfico entre la versión antigua y la nueva, y la estrategia decide cuánto y cuándo. Todo a la vez cambia todo de golpe; canary expone la versión nueva solo a una parte del tráfico y completa después; lineal sube el tráfico en incrementos iguales; azul/verde prepara un entorno de reemplazo y redirige el tráfico. Lambda lo hace con alias ponderados y CodeDeploy con configuraciones predefinidas. En el examen DVA-C03, dominio 3, en la tarea de desplegar código con servicios de CI/CD, el enunciado describe un riesgo y un requisito de reversión y tú eliges la estrategia y la configuración. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Todo a la vez: el 100 % del tráfico o de las instancias al mismo tiempo; rápido, sin margen para detectar fallos.",
+            "Canary: una parte primero (por ejemplo 10 %) y el resto después, tras un tiempo de observación.",
+            "Lineal: incrementos iguales cada cierto tiempo hasta completar.",
+            "Azul/verde: entorno de reemplazo y redirección del tráfico; se diferencia del canary en que cambia todo de una vez.",
+            "Alias ponderado: hasta dos versiones publicadas, mismo rol y misma cola de fallidos; no apunta a $LATEST.",
+            "CodeDeploy en Lambda: LambdaCanary…, LambdaLinear… y LambdaAllAtOnce; en EC2: AllAtOnce, HalfAtATime y OneAtATime (por defecto).",
+            "Reversión: redespliega la última revisión buena como un despliegue nuevo; puede ser automática ante fallo o alarma."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Estrategias y alias ponderados",
+          "text": "Un despliegue canary expone la versión nueva solo a una parte de las solicitudes, mientras que uno azul/verde cambia todo el tráfico de una vez; el lineal sube el porcentaje en pasos iguales y el de todo a la vez lo envía todo ya. En Lambda, un alias ponderado divide el tráfico entre dos versiones de la misma función para probar la nueva con un porcentaje pequeño y volver atrás rápido. El alias puede apuntar a como máximo dos versiones, que deben estar publicadas (no puede apuntar a $LATEST), tener el mismo rol de ejecución y la misma configuración de cola de mensajes fallidos. La versión adicional recibe un peso, por ejemplo AdditionalVersionWeights {\"2\"=0.03} para el 3 %, y la primera versión recibe el resto. Lambda usa un modelo probabilístico simple, por lo que con poco tráfico el reparto real puede alejarse del configurado; con concurrencia aprovisionada conviene configurar más instancias mientras el enrutamiento esté activo."
+        },
+        {
+          "type": "paragraph",
+          "title": "Configuraciones de despliegue de CodeDeploy",
+          "text": "Una configuración de despliegue es un conjunto de reglas y de condiciones de éxito y fallo que usa CodeDeploy, distinto según la plataforma. En Lambda decide cómo se desplaza el tráfico a las versiones nuevas con canary, lineal o todo a la vez. Las predefinidas son LambdaCanary10Percent5Minutes (también 10, 15 y 30 minutos: un 10 % primero y el resto después), LambdaLinear10PercentEvery1Minute (también cada 2, 3 y 10 minutos) y LambdaAllAtOnce. En EC2 y local la configuración indica el número o porcentaje de instancias que deben seguir sanas: AllAtOnce despliega en tantas como pueda y tiene éxito si llega a una o más; HalfAtATime, en hasta la mitad a la vez; y OneAtATime, en una a la vez, que es la que se usa si no se indica ninguna. En un despliegue azul/verde la misma configuración rige cómo se redirige el tráfico al entorno de reemplazo. En ECS el despliegue azul/verde cuenta con hooks que pueden provocar una reversión."
+        },
+        {
+          "type": "paragraph",
+          "title": "Reversión de un despliegue",
+          "text": "CodeDeploy revierte un despliegue redesplegando una revisión anterior como un despliegue nuevo, con su propio identificador, no restaurando el anterior. Se puede configurar la reversión automática en el grupo de despliegue o en un despliegue concreto, para que se active si el despliegue falla o si se supera un umbral de supervisión que se haya indicado, y se despliega la última versión buena conocida; si no hay reversión automática, se hace de forma manual creando un despliegue con una revisión anterior. Se puede recibir un aviso con Amazon SNS cuando ocurra. En una canalización de API Gateway, el canary de una etapa mantiene la versión base en producción y, si las métricas son buenas, se promueve el canary."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una función con riesgo moderado",
+          "text": "Un equipo despliega la versión 7 de una función de pedidos. Paso 1: publica la versión y la trata con un alias de producción ponderado: la versión 7 recibe un 10 %. Paso 2: usa CodeDeploy con LambdaCanary10Percent5Minutes y un hook BeforeAllowTraffic de validación. Paso 3: configura una alarma de errores para que la reversión sea automática. Paso 4: si las métricas son buenas, el resto del tráfico pasa a la versión nueva a los cinco minutos. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Un despliegue como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const despliegue = {\n  plataforma: \"lambda\",\n  configuracion: \"CodeDeployDefault.LambdaCanary10Percent5Minutes\",\n  alarmaDeReversion: \"errores-5xx\",\n  hook: \"BeforeAllowTraffic\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Elegir la estrategia",
+          "code": "flowchart TB\n  R{\"Cuánto riesgo y qué se puede observar\"} -->|\"Poco riesgo, rapidez\"| A[\"Todo a la vez\"]\n  R -->|\"Probar con poco tráfico\"| C[\"Canary: una parte primero\"]\n  R -->|\"Subir poco a poco\"| L[\"Lineal: incrementos iguales\"]\n  R -->|\"Entorno completo de reemplazo\"| B[\"Azul/verde: redirigir el tráfico\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar todo a la vez cuando se pide poco riesgo",
+          "text": "El enunciado pide limitar el impacto de un fallo y ofrece la configuración más rápida. Comprueba primero el requisito: para poco riesgo se usa canary o lineal con una alarma de reversión."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: apuntar un alias ponderado a $LATEST",
+          "text": "Causa: usar $LATEST como una de las dos versiones. Consecuencia: el alias no puede apuntar a $LATEST y la configuración falla. Solución: publica las versiones y apunta el alias a versiones publicadas."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: poner el peso como porcentaje",
+          "text": "Causa: escribir 3 en lugar de 0,03 en AdditionalVersionWeights. Consecuencia: el peso es una fracción de 0 a 1 y el valor no es válido. Solución: expresa el peso como fracción: 3 % es 0,03."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: no configurar la reversión",
+          "text": "Causa: desplegar sin una alarma ni reversión automática. Consecuencia: un fallo sigue recibiendo tráfico hasta que alguien actúa. Solución: configura la reversión automática con una alarma de errores."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir la estrategia y la configuración de despliegue según el riesgo y el requisito de reversión, y configurar un alias ponderado de Lambda. Esta unidad prepara el examen DVA-C03, dominio 3. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la estrategia y el dato que la determina. Explica con tus palabras el diagrama «Elegir la estrategia». Después responde: ¿en qué se diferencia un canary de un despliegue azul/verde?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El peso del alias en porcentaje en lugar de fracción»: la función usa el porcentaje como peso. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El reparto de tráfico que lo envía todo de golpe». Decide cuánto tráfico recibe la versión nueva en cada minuto. Criterio de paso: las pruebas pasan y justificas cada configuración con la página de configuraciones."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de estrategias de despliegue. Audítala en «Auditar una guía de estrategias de despliegue generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué diferencia hay entre las cuatro estrategias, qué condiciones tiene un alias ponderado, qué configuraciones predefinidas hay para Lambda y para EC2 y cómo revierte CodeDeploy. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una aplicación en EC2 con diez instancias debe desplegarse sin perder más de la mitad de su capacidad. Decide la configuración. Pregunta de cierre: un compañero despliega todo a la vez en hora punta porque es más rápido; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Todo a la vez (AllAtOnce): todo el tráfico o todas las instancias a la vez. Canary: una pequeña parte primero y el resto después. Lineal: incrementos iguales cada cierto tiempo. Azul/verde: se prepara un entorno de reemplazo y se redirige el tráfico. Canary expone la versión nueva solo a una parte de las solicitudes; azul/verde cambia el tráfico de una vez."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-4-tarjeta-01",
+      "title": "Tarjeta: las cuatro estrategias",
+      "statement": "¿Qué estrategias de despliegue hay y en qué se diferencian?",
+      "concepts": [
+        "canary",
+        "azul/verde"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un alias puede apuntar a como máximo dos versiones publicadas, con el mismo rol de ejecución y la misma configuración de cola de mensajes fallidos; no puede apuntar a $LATEST. La versión adicional recibe un peso (por ejemplo 3 % con AdditionalVersionWeights {\"2\"=0.03}) y la primera recibe el resto. Con poco tráfico el reparto real puede variar mucho."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-4-tarjeta-02",
+      "title": "Tarjeta: alias ponderado",
+      "statement": "¿Cómo se hace un canary con un alias de Lambda?",
+      "concepts": [
+        "alias ponderado",
+        "AdditionalVersionWeights"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Canary: LambdaCanary10Percent5Minutes, 10Minutes, 15Minutes y 30Minutes (10 % primero y el resto después). Lineal: LambdaLinear10PercentEvery1Minute, 2Minutes, 3Minutes y 10Minutes. Y LambdaAllAtOnce, que lo envía todo a la vez. También se pueden crear configuraciones canary o lineales propias."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-4-tarjeta-03",
+      "title": "Tarjeta: configuraciones para Lambda",
+      "statement": "¿Qué configuraciones predefinidas tiene CodeDeploy para Lambda?",
+      "concepts": [
+        "LambdaCanary10Percent5Minutes",
+        "LambdaLinear10PercentEvery1Minute"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se basan en instancias que deben seguir sanas: CodeDeployDefault.AllAtOnce (a todas a la vez; éxito si llega a una), HalfAtATime (hasta la mitad a la vez) y OneAtATime (una a la vez). Si no se indica ninguna, usa CodeDeployDefault.OneAtATime. En azul/verde se aplican también a redirigir el tráfico al entorno de reemplazo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-4-tarjeta-04",
+      "title": "Tarjeta: configuraciones para EC2",
+      "statement": "¿Qué configuraciones predefinidas tiene CodeDeploy para EC2?",
+      "concepts": [
+        "OneAtATime",
+        "HalfAtATime"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se añade a la etapa una configuración canary: la versión base sigue como versión de producción y el tráfico se separa al azar con una proporción configurada hacia la versión nueva. Si las métricas son buenas, se promueve el canary y se desactiva."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-4-tarjeta-05",
+      "title": "Tarjeta: canary en API Gateway",
+      "statement": "¿Cómo se hace un canary en una API REST?",
+      "concepts": [
+        "canary",
+        "etapa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Redesplegando la última revisión buena como un despliegue nuevo, con un identificador nuevo, no restaurando el anterior. Puede ser automática, si el despliegue falla o se supera un umbral de supervisión (por ejemplo una alarma), o manual, creando un despliegue con una revisión anterior."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-6-4-tarjeta-06",
+      "title": "Tarjeta: reversión",
+      "statement": "¿Cómo revierte CodeDeploy un despliegue?",
+      "concepts": [
+        "reversión automática",
+        "revisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function enrutamiento(version: string, porcentaje: number): { AdditionalVersionWeights: Record<string, number>; porcentajeResidual: number } {\n  return { AdditionalVersionWeights: { [version]: porcentaje }, porcentajeResidual: 100 - porcentaje };\n}\n",
+      "solution": {
+        "code": "export function enrutamiento(version: string, porcentaje: number): { AdditionalVersionWeights: Record<string, number>; porcentajeResidual: number } {\n  if (porcentaje < 0 || porcentaje > 100) {\n    throw new Error(\"Porcentaje inválido\");\n  }\n  return { AdditionalVersionWeights: { [version]: porcentaje / 100 }, porcentajeResidual: 100 - porcentaje };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "El peso del alias es una fracción entre 0 y 1, no un porcentaje. ¿Qué número lleva el 3 %?"
+        },
+        {
+          "level": 2,
+          "text": "AdditionalVersionWeights espera 0,03 para el 3 %; hay que dividir el porcentaje entre 100 y rechazar valores fuera de rango."
+        },
+        {
+          "level": 3,
+          "text": "Valida el rango 0–100, usa porcentaje / 100 como peso y deja el resto en porcentajeResidual."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el 3 % se expresa como 0,03 y el resto queda en la primera versión",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(enrutamiento(\"2\", 3), { AdditionalVersionWeights: { \"2\": 0.03 }, porcentajeResidual: 97 });"
+          }
+        },
+        {
+          "name": "el 50 % se expresa como 0,5",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(enrutamiento(\"7\", 50), { AdditionalVersionWeights: { \"7\": 0.5 }, porcentajeResidual: 50 });"
+          }
+        },
+        {
+          "name": "un porcentaje fuera de rango se rechaza",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.throws(() => enrutamiento(\"2\", 101), { message: \"Porcentaje inválido\" });\nassert.throws(() => enrutamiento(\"2\", -1), { message: \"Porcentaje inválido\" });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-6-4-debug-01",
+      "title": "El peso del alias en porcentaje en lugar de fracción",
+      "statement": "La función `enrutamiento` construye la configuración de un alias ponderado de Lambda. Recibe el número de la `version` nueva y el `porcentaje` de tráfico (de 0 a 100) que debe recibir, y devuelve `{ AdditionalVersionWeights, porcentajeResidual }`: `AdditionalVersionWeights` asocia la versión con su peso como fracción de 0 a 1 (3 % es 0,03) y `porcentajeResidual` es el porcentaje que queda en la primera versión. Si el porcentaje no está entre 0 y 100 lanza un error con el mensaje `Porcentaje inválido`. Hoy usa el porcentaje como peso. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "alias ponderado",
+        "AdditionalVersionWeights"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function porcentajeNuevaVersion(configuracion: \"canary10-5\" | \"linear10-1\" | \"todo-a-la-vez\", minuto: number): number {\n  return 100;\n}\n",
+      "solution": {
+        "code": "export function porcentajeNuevaVersion(configuracion: \"canary10-5\" | \"linear10-1\" | \"todo-a-la-vez\", minuto: number): number {\n  if (configuracion === \"canary10-5\") return minuto >= 5 ? 100 : 10;\n  if (configuracion === \"linear10-1\") return Math.min(100, 10 * (minuto + 1));\n  return 100;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "el canary empieza con un 10 % y pasa al 100 % a los cinco minutos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(porcentajeNuevaVersion(\"canary10-5\", 0), 10);\nassert.strictEqual(porcentajeNuevaVersion(\"canary10-5\", 4), 10);\nassert.strictEqual(porcentajeNuevaVersion(\"canary10-5\", 5), 100);"
+          }
+        },
+        {
+          "name": "el reparto lineal sube un 10 % cada minuto con tope en el 100 %",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(porcentajeNuevaVersion(\"linear10-1\", 0), 10);\nassert.strictEqual(porcentajeNuevaVersion(\"linear10-1\", 3), 40);\nassert.strictEqual(porcentajeNuevaVersion(\"linear10-1\", 20), 100);"
+          }
+        },
+        {
+          "name": "todo a la vez envía el 100 % desde el principio",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(porcentajeNuevaVersion(\"todo-a-la-vez\", 0), 100);\nassert.strictEqual(porcentajeNuevaVersion(\"linear10-1\", 9), 100);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-6-4-debug-02",
+      "title": "El reparto de tráfico que lo envía todo de golpe",
+      "statement": "La función `porcentajeNuevaVersion` simula cuánto tráfico recibe la versión nueva en cada minuto de un despliegue de Lambda con CodeDeploy. Recibe la configuración (`canary10-5`, `linear10-1` o `todo-a-la-vez`) y el `minuto` desde el inicio (un entero mayor o igual que 0). `canary10-5`: 10 % desde el minuto 0 y 100 % a partir del minuto 5. `linear10-1`: en el minuto n recibe 10·(n+1) %, con tope de 100 %. `todo-a-la-vez`: 100 % desde el minuto 0. Hoy devuelve siempre 100. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "canary",
+        "lineal",
+        "configuración de despliegue"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de estrategias de despliegue (borrador generado por un asistente)\nEscenario: una función de Lambda y una aplicación en EC2 que se despliegan con CodeDeploy.\n1. Un alias ponderado reparte el tráfico entre como máximo dos versiones publicadas de la misma función.\n2. Un alias ponderado puede apuntar a la versión $LATEST de la función.\n3. Las dos versiones de un alias ponderado deben tener el mismo rol de ejecución.\n4. Un despliegue canary envía todo el tráfico a la versión nueva de golpe, igual que un despliegue azul/verde.\n5. CodeDeployDefault.LambdaLinear10PercentEvery1Minute desplaza el 10 % del tráfico cada minuto hasta completarlo.\n6. Si no se indica configuración en un despliegue en EC2, CodeDeploy usa CodeDeployDefault.AllAtOnce.\n7. CodeDeploy revierte un despliegue redesplegando una revisión anterior como un despliegue nuevo."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Dos versiones como máximo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un alias ponderado apunta a como máximo dos versiones publicadas de la misma función."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Alias sobre $LATEST",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: las versiones de un alias ponderado deben estar publicadas y el alias no puede apuntar a $LATEST."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Mismo rol de ejecución",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: ambas versiones deben tener el mismo rol de ejecución y la misma configuración de cola de mensajes fallidos."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Canary igual que azul/verde",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: un canary expone la versión nueva solo a una parte de las solicitudes; un despliegue azul/verde cambia el tráfico de una vez."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Configuración lineal",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: LambdaLinear10PercentEvery1Minute desplaza el 10 % del tráfico cada minuto hasta completarlo."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Configuración por defecto en EC2",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: si no se especifica configuración en EC2, CodeDeploy usa CodeDeployDefault.OneAtATime."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Reversión como despliegue nuevo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la reversión redespliega una revisión anterior como un despliegue nuevo, con identificador nuevo."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-6-4-auditoria-01",
+      "title": "Auditar una guía de estrategias de despliegue generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre estrategias de despliegue. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "canary",
+        "alias ponderado",
+        "CodeDeploy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Cambiar el código de $LATEST directamente",
+            "explanation": "Descartada: afecta a todo el tráfico y no permite repartir."
+          },
+          {
+            "id": "b",
+            "text": "Borrar la versión anterior y publicar la nueva",
+            "explanation": "Descartada: elimina la posibilidad de volver atrás."
+          },
+          {
+            "id": "c",
+            "text": "Un alias ponderado con dos versiones publicadas",
+            "explanation": "Es la correcta: reparte el tráfico entre la versión base y la nueva."
+          },
+          {
+            "id": "d",
+            "text": "Aumentar la memoria de la función",
+            "explanation": "Descartada: no reparte el tráfico entre versiones."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-01",
+      "title": "Probar la versión nueva con poco tráfico",
+      "statement": "Un equipo quiere que una versión nueva de una función reciba el 10 % del tráfico y poder volver atrás rápido. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "canary",
+        "alias ponderado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "CodeDeployDefault.LambdaCanary10Percent5Minutes",
+            "explanation": "Descartada: envía un 10 % y el resto cinco minutos después."
+          },
+          {
+            "id": "b",
+            "text": "CodeDeployDefault.LambdaLinear10PercentEvery1Minute",
+            "explanation": "Es la correcta: desplaza el 10 % cada minuto hasta completar."
+          },
+          {
+            "id": "c",
+            "text": "CodeDeployDefault.LambdaAllAtOnce",
+            "explanation": "Descartada: envía todo el tráfico a la vez."
+          },
+          {
+            "id": "d",
+            "text": "CodeDeployDefault.OneAtATime",
+            "explanation": "Descartada: es una configuración de instancias de EC2."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-02",
+      "title": "Un 10 % cada minuto hasta completar",
+      "statement": "Un despliegue de Lambda con CodeDeploy debe desplazar el 10 % del tráfico cada minuto hasta completarlo. ¿Qué configuración es la MÁS adecuada?",
+      "concepts": [
+        "lineal",
+        "CodeDeploy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Se envía un 10 % del tráfico y el 90 % restante cinco minutos después",
+            "explanation": "Es la correcta: es el reparto de la configuración canary indicada."
+          },
+          {
+            "id": "b",
+            "text": "Se envía un 10 % cada cinco minutos hasta completar",
+            "explanation": "Descartada: eso describe una configuración lineal."
+          },
+          {
+            "id": "c",
+            "text": "Se envía todo el tráfico a la vez a los cinco minutos",
+            "explanation": "Descartada: no es un reparto en dos incrementos."
+          },
+          {
+            "id": "d",
+            "text": "Se envía el 10 % durante cinco horas",
+            "explanation": "Descartada: el segundo incremento llega a los cinco minutos."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-03",
+      "title": "Qué hace el canary de 10 % y 5 minutos",
+      "statement": "Un equipo elige CodeDeployDefault.LambdaCanary10Percent5Minutes. ¿Qué ocurre con MAYOR exactitud?",
+      "concepts": [
+        "LambdaCanary10Percent5Minutes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una puede ser $LATEST y la otra una versión publicada",
+            "explanation": "Descartada: el alias no puede apuntar a $LATEST."
+          },
+          {
+            "id": "b",
+            "text": "Tener roles de ejecución distintos",
+            "explanation": "Descartada: deben tener el mismo rol de ejecución."
+          },
+          {
+            "id": "c",
+            "text": "Pertenecer a funciones diferentes",
+            "explanation": "Descartada: deben ser versiones de la misma función."
+          },
+          {
+            "id": "d",
+            "text": "Estar publicadas y tener el mismo rol de ejecución",
+            "explanation": "Es la correcta: el alias no puede apuntar a $LATEST y exige el mismo rol."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-04",
+      "title": "Condiciones de un alias ponderado",
+      "statement": "Un equipo configura un alias ponderado de Lambda. ¿Qué condición deben cumplir las dos versiones con MAYOR exactitud?",
+      "concepts": [
+        "alias ponderado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "CodeDeployDefault.AllAtOnce",
+            "explanation": "Descartada: no es la predeterminada."
+          },
+          {
+            "id": "b",
+            "text": "CodeDeployDefault.HalfAtATime",
+            "explanation": "Descartada: no es la predeterminada."
+          },
+          {
+            "id": "c",
+            "text": "CodeDeployDefault.OneAtATime",
+            "explanation": "Es la correcta: es la que usa si no se indica ninguna."
+          },
+          {
+            "id": "d",
+            "text": "Ninguna, el despliegue falla",
+            "explanation": "Descartada: usa una configuración por defecto."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-05",
+      "title": "La configuración de EC2 sin indicar nada",
+      "statement": "Un despliegue en EC2 no especifica configuración de despliegue. ¿Cuál usa CodeDeploy con MAYOR probabilidad?",
+      "concepts": [
+        "OneAtATime"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Borrar el grupo de despliegue a mano",
+            "explanation": "Descartada: pierde el historial y no vuelve a la revisión buena."
+          },
+          {
+            "id": "b",
+            "text": "Configurar una reversión automática en el grupo de despliegue",
+            "explanation": "Es la correcta: redespliega la última revisión buena."
+          },
+          {
+            "id": "c",
+            "text": "Reiniciar las instancias en producción",
+            "explanation": "Descartada: no despliega la revisión anterior."
+          },
+          {
+            "id": "d",
+            "text": "Esperar a que el fallo se repare solo",
+            "explanation": "Descartada: no hay una reversión automática configurada."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-06",
+      "title": "Volver atrás tras un fallo",
+      "statement": "Un despliegue de CodeDeploy falla o supera un umbral de supervisión y se quiere volver atrás solo. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "reversión automática"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un canary no permite volver atrás",
+            "explanation": "No cumple: permite volver atrás rápido."
+          },
+          {
+            "id": "b",
+            "text": "Un canary expone la versión nueva solo a una parte de las solicitudes",
+            "explanation": "Cumple: así se prueba con poco tráfico."
+          },
+          {
+            "id": "c",
+            "text": "Un canary y un azul/verde son siempre idénticos",
+            "explanation": "No cumple: se diferencian en cómo se expone el tráfico."
+          },
+          {
+            "id": "d",
+            "text": "Un azul/verde nunca necesita un entorno de reemplazo",
+            "explanation": "No cumple: se prepara un entorno de reemplazo."
+          },
+          {
+            "id": "e",
+            "text": "Un despliegue azul/verde cambia el tráfico al entorno de reemplazo de una vez",
+            "explanation": "Cumple: no divide el tráfico en porciones."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-07",
+      "title": "Dos hechos sobre canary y azul/verde",
+      "statement": "Un equipo compara canary y azul/verde. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "canary",
+        "azul/verde"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "OneAtATime despliega en una instancia a la vez",
+            "explanation": "Cumple: es la configuración predeterminada."
+          },
+          {
+            "id": "b",
+            "text": "Hay configuraciones predefinidas con zonas de disponibilidad",
+            "explanation": "No cumple: ninguna predefinida admite la configuración por zona."
+          },
+          {
+            "id": "c",
+            "text": "No se pueden crear configuraciones propias",
+            "explanation": "No cumple: se pueden crear configuraciones personalizadas."
+          },
+          {
+            "id": "d",
+            "text": "AllAtOnce exige que el despliegue tenga éxito en todas las instancias",
+            "explanation": "No cumple: tiene éxito si llega a una o más instancias."
+          },
+          {
+            "id": "e",
+            "text": "HalfAtATime despliega en hasta la mitad de las instancias a la vez",
+            "explanation": "Cumple: redondea las fracciones hacia abajo."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-6-4-quiz-08",
+      "title": "Dos hechos sobre las configuraciones de EC2",
+      "statement": "Un equipo elige una configuración de despliegue en EC2. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "OneAtATime",
+        "HalfAtATime"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Todo a la vez",
+            "definition": "Toda la carga pasa a la versión nueva al mismo tiempo"
+          },
+          {
+            "id": "p2",
+            "term": "Canary",
+            "definition": "Una parte del tráfico va primero a la versión nueva y el resto después"
+          },
+          {
+            "id": "p3",
+            "term": "Lineal",
+            "definition": "El tráfico aumenta en incrementos iguales cada cierto tiempo"
+          },
+          {
+            "id": "p4",
+            "term": "Azul/verde",
+            "definition": "Se prepara un entorno de reemplazo y se redirige el tráfico"
+          },
+          {
+            "id": "p5",
+            "term": "Alias ponderado",
+            "definition": "Alias de Lambda que reparte el tráfico entre dos versiones publicadas"
+          },
+          {
+            "id": "p6",
+            "term": "AdditionalVersionWeights",
+            "definition": "Peso (fracción de 0 a 1) de la segunda versión del alias"
+          },
+          {
+            "id": "p7",
+            "term": "CodeDeployDefault.OneAtATime",
+            "definition": "Configuración predeterminada de EC2: una instancia a la vez"
+          },
+          {
+            "id": "p8",
+            "term": "Reversión automática",
+            "definition": "Redespliega la última revisión buena como un despliegue nuevo"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, piensa cuánto tráfico recibe la versión nueva y cuándo.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Las cuatro estrategias",
+              "El alias ponderado",
+              "Las configuraciones de CodeDeploy",
+              "La reversión"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-6-4-memoria-01",
+      "title": "Estrategias de despliegue: concepto y significado",
+      "statement": "Empareja cada estrategia o concepto de despliegue con lo que significa.",
+      "concepts": [
+        "despliegue",
+        "canary"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-6-4-reflexion-01",
+      "title": "Reflexión: cómo desplegaría una versión con poco riesgo",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una API con una función de Lambda) y escribe un registro breve de decisión sobre cómo desplegarías una versión nueva con poco riesgo, en 5 a 7 líneas:\n\n1) Decisión: qué estrategia usarías (todo a la vez, canary, lineal o azul/verde), con qué configuración y qué alarma activaría la reversión, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, todo a la vez en horas punta) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (alarmas, hooks de validación, versiones publicadas).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, la estrategia y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "despliegue",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-rolling-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/apigateway/latest/developerguide/canary-release.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-aliases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
