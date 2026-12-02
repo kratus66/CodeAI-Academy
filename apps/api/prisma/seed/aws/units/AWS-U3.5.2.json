@@ -1,0 +1,1312 @@
+{
+  "code": "AWS-U3.5.2",
+  "lessons": [
+    {
+      "slug": "aws-u3-5-2-roles-de-ejecucion-y-minimo-privilegio-para-funciones-y-contenedores",
+      "title": "Roles de ejecución y mínimo privilegio para funciones y contenedores",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-lambda-rol-de-ejecucion",
+          "order": 0,
+          "note": "Rol de ejecución de una función de Lambda."
+        },
+        {
+          "resourceSlug": "aws-lambda-politicas-de-recurso",
+          "order": 1,
+          "note": "Políticas basadas en recursos de una función de Lambda."
+        },
+        {
+          "resourceSlug": "aws-ecs-rol-de-tarea",
+          "order": 2,
+          "note": "Rol de IAM de una tarea de Amazon ECS: permisos del código."
+        },
+        {
+          "resourceSlug": "aws-ecs-rol-de-ejecucion-de-tarea",
+          "order": 3,
+          "note": "Rol de ejecución de tareas de ECS: permisos de los agentes."
+        },
+        {
+          "resourceSlug": "aws-iam-buenas-practicas",
+          "order": 4,
+          "note": "Buenas prácticas de seguridad en IAM: mínimo privilegio."
+        },
+        {
+          "resourceSlug": "aws-iam-roles",
+          "order": 5,
+          "note": "Roles de IAM y credenciales temporales."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 6,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una función de Lambda y una tarea de contenedor llaman a otros servicios con las credenciales temporales de un rol. En Lambda ese rol es el rol de ejecución, que el servicio asume solo; en ECS hay dos: el rol de tarea, para el código del contenedor, y el rol de ejecución de tareas, para los agentes de ECS y Fargate. El principio que guía su diseño es el mínimo privilegio: solo las acciones necesarias, solo sobre los recursos necesarios. En el examen DVA-C03, dominio 2, en la tarea de implementar mecanismos de autenticación y autorización para aplicaciones y servicios, el enunciado describe lo que debe hacer el código y tú eliges el rol y los permisos exactos. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Rol de ejecución de Lambda: da permisos a la función; Lambda lo asume solo; la confianza nombra lambda.amazonaws.com.",
+            "AWSLambdaBasicExecutionRole: política administrada con permisos para escribir registros en CloudWatch Logs.",
+            "Política de recurso de Lambda: da acceso a la función a otras cuentas, organizaciones o servicios; AddPermission o PutResourcePolicy.",
+            "Rol de tarea de ECS: permisos para el código de los contenedores de la tarea.",
+            "Rol de ejecución de tareas de ECS: permisos para los agentes (extraer imágenes, registros, secretos); no lo ven los contenedores.",
+            "Mínimo privilegio: acciones concretas y ARN concretos, en lugar de comodines y *.",
+            "Condiciones: restringen cuándo se aplica un permiso, por ejemplo por prefijo o por punto de conexión de VPC."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "El rol de ejecución de Lambda",
+          "text": "El rol de ejecución de una función es un rol de IAM que le da permiso para acceder a servicios y recursos, por ejemplo para enviar registros a CloudWatch o trazas a X-Ray. Lambda lo asume automáticamente al invocar la función, por lo que no hay que llamar a sts:AssumeRole desde el código; para que pueda asumirlo, su política de confianza debe nombrar como servicio de confianza a lambda.amazonaws.com. Al crear una función en la consola, Lambda genera un rol con permisos mínimos que incluye la política administrada AWSLambdaBasicExecutionRole, para registrar eventos en CloudWatch Logs; si la función necesita más (por ejemplo actualizar DynamoDB al recibir eventos) se crea un rol personalizado o se añaden políticas como AWSLambdaDynamoDBExecutionRole. Conviene concederle el mínimo privilegio y revisar de vez en cuando sus permisos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Políticas basadas en recursos de Lambda",
+          "text": "Una política basada en recursos da a otras cuentas, usuarios, organizaciones o servicios de AWS acceso a una función. Cada sentencia lleva Principal (a quién), Action (qué acciones), Effect (permitir o denegar) y Resource (la función, versión o alias), y opcionalmente Sid y Condition. Se pueden añadir con AddPermission (sentencias Allow sueltas con pocas claves de condición: aws:SourceArn, aws:SourceAccount y aws:PrincipalOrgID) o con PutResourcePolicy (una política JSON completa de hasta 20 KB, con todas las claves globales y Deny explícitos), que reemplaza cualquier política existente, así que conviene leerla antes con GetResourcePolicy. La política de recurso decide quién puede invocar o gestionar la función; el rol de ejecución decide qué puede hacer la función."
+        },
+        {
+          "type": "paragraph",
+          "title": "Roles de ECS y mínimo privilegio",
+          "text": "Una tarea de Amazon ECS puede tener un rol de tarea cuyas credenciales llegan a los contenedores para que el código use otros servicios como S3. Aporta separación de responsabilidades, auditoría (CloudTrail registra la tarea) y credenciales uniformes; en Fargate no hay perfiles de instancia de EC2. Los contenedores no son un límite de seguridad. El rol de ejecución de tareas es otro: da permiso a los agentes de ECS y Fargate para extraer imágenes de un repositorio privado de ECR, enviar registros a CloudWatch o leer secretos de Secrets Manager y Parameter Store, y no es accesible desde los contenedores; su política administrada es AmazonECSTaskExecutionRolePolicy. En ambos casos se aplica el mínimo privilegio: listar las acciones exactas, usar el ARN del recurso en lugar de * y, cuando haga falta, condiciones como s3:prefix o aws:SourceVpce; una sentencia Deny con una condición negada deniega de forma explícita las peticiones que no cumplen."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una función que procesa una cola",
+          "text": "Una función consume una cola de SQS, guarda en DynamoDB y publica un aviso. Paso 1: parte del rol con AWSLambdaBasicExecutionRole y lo limita a los registros de su propio grupo. Paso 2: añade sqs:ReceiveMessage, sqs:DeleteMessage y sqs:GetQueueAttributes sobre el ARN de su cola, dynamodb:PutItem y dynamodb:UpdateItem sobre su tabla y sns:Publish sobre su tema. Paso 3: comprueba con el arnés que DeleteItem y otras colas quedan en denegación implícita. Paso 4: si otra cuenta debe invocar la función, usa una política de recurso con su principal, no el rol de ejecución. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una sentencia de mínimo privilegio como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const sentencia = {\n  Effect: \"Allow\",\n  Action: [\"dynamodb:GetItem\", \"dynamodb:Query\"],\n  Resource: \"arn-de-la-tabla\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué rol necesita cada pieza",
+          "code": "flowchart TB\n  F[\"Función de Lambda\"] -->|\"Llama a otros servicios\"| R[\"Rol de ejecución\"]\n  I[\"Quien invoca la función\"] -->|\"Permiso para invocar\"| P[\"Política de recurso de la función\"]\n  C[\"Código del contenedor\"] -->|\"Llama a S3 o DynamoDB\"| T[\"Rol de tarea de ECS\"]\n  A[\"Agentes de ECS y Fargate\"] -->|\"Imagen, registros, secretos\"| E[\"Rol de ejecución de tareas\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: confundir el rol de tarea con el rol de ejecución de tareas",
+          "text": "El enunciado dice que la aplicación no puede leer de S3 y ofrece añadir el permiso al rol de ejecución de tareas, que parece el rol de ejecución. Comprueba primero quién hace la llamada: el código usa el rol de tarea; los agentes usan el de ejecución de tareas."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: usar dynamodb:* sobre *",
+          "text": "Causa: conceder comodines de acciones y de recursos por comodidad. Consecuencia: una vulnerabilidad en la función permite borrar o leer cualquier tabla. Solución: lista las acciones exactas y el ARN de la tabla y sus índices."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: llamar a sts:AssumeRole sobre el rol de ejecución",
+          "text": "Causa: intentar asumir manualmente el rol propio en el código. Consecuencia: Lambda ya lo asume y el rol necesitaría confiar en sí mismo. Solución: usa las credenciales que Lambda ya entrega y evita asumir el rol a mano."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: dar permisos de aplicación al rol de ejecución de tareas",
+          "text": "Causa: añadir acceso a S3 al rol que usan los agentes de ECS. Consecuencia: el código del contenedor no usa ese rol y sigue sin permisos. Solución: da el permiso al rol de tarea de la aplicación."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar el rol de ejecución de una función y los roles de una tarea de ECS con el mínimo privilegio, y comprobar sus permisos con el evaluador de IAM. Esta unidad prepara el examen DVA-C03, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el rol y el dato que lo determina. Explica con tus palabras el diagrama «Qué rol necesita cada pieza». Después responde: ¿qué diferencia hay entre la política de recurso de una función y su rol de ejecución?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El rol de ejecución que puede hacer de todo en DynamoDB» y después el laboratorio guiado «Rol de ejecución de un procesador de pedidos»: usa el arnés para evaluar acciones permitidas y prohibidas antes de cambiar nada. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Rol de tarea de ECS con prefijos y punto de conexión de VPC». Decide qué condiciones usas y cuándo hace falta una denegación explícita. Criterio de paso: las pruebas pasan y justificas cada sentencia con la página de condiciones de IAM."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una función tenga más permisos de los necesarios, evalúa con el arnés acciones que no debería poder hacer y lee la decisión de cada una. Contrasta tu diagnóstico con las páginas oficiales y explica por qué fallaba la política original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué asume Lambda y cómo, qué nombra la confianza del rol de ejecución, para qué sirve la política de recurso, qué diferencia hay entre el rol de tarea y el de ejecución de tareas de ECS y qué es el mínimo privilegio. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una función de una cuenta debe leer un bucket de otra cuenta. Decide en qué lado va cada permiso y qué políticas hacen falta. Pregunta de cierre: un compañero da AdministratorAccess al rol de ejecución para que todo funcione; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un rol de IAM que da a la función permiso para acceder a servicios y recursos, por ejemplo enviar registros a CloudWatch o trazas a X-Ray. Lambda lo asume automáticamente al invocar la función: no hay que llamar a sts:AssumeRole desde el código."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-2-tarjeta-01",
+      "title": "Tarjeta: rol de ejecución de Lambda",
+      "statement": "¿Qué es el rol de ejecución de una función de Lambda?",
+      "concepts": [
+        "rol de ejecución",
+        "sts:AssumeRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una política de confianza que nombre como servicio de confianza a lambda.amazonaws.com. Los permisos se dan con políticas de identidad. La consola crea por defecto un rol con la política administrada AWSLambdaBasicExecutionRole, que permite escribir registros en CloudWatch Logs."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-2-tarjeta-02",
+      "title": "Tarjeta: confianza y permisos",
+      "statement": "¿Qué debe tener un rol de ejecución para que Lambda lo asuma?",
+      "concepts": [
+        "lambda.amazonaws.com",
+        "AWSLambdaBasicExecutionRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Conceder solo las acciones que la función usa y solo sobre los recursos que necesita: la tabla concreta en lugar de *, GetItem y Query en lugar de dynamodb:*. Las políticas administradas amplias facilitan el trabajo, pero dan más permisos de los necesarios."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-2-tarjeta-03",
+      "title": "Tarjeta: mínimo privilegio",
+      "statement": "¿Qué significa conceder el mínimo privilegio a un rol de ejecución?",
+      "concepts": [
+        "mínimo privilegio",
+        "Resource"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Para dar acceso a otras cuentas, usuarios, organizaciones o servicios de AWS a la función. Cada sentencia lleva Principal, Action, Effect y Resource. Con AddPermission se añaden permisos sueltos con pocas claves de condición (aws:SourceArn, aws:SourceAccount, aws:PrincipalOrgID); PutResourcePolicy aplica una política JSON completa de hasta 20 KB y reemplaza la existente."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-2-tarjeta-04",
+      "title": "Tarjeta: política de recurso de Lambda",
+      "statement": "¿Para qué sirve una política basada en recursos de una función?",
+      "concepts": [
+        "Principal",
+        "PutResourcePolicy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un rol cuyos permisos se entregan a los contenedores de la tarea para que el código use otros servicios de AWS, como S3. Da auditabilidad (CloudTrail muestra la tarea) y credenciales uniformes; en Fargate no hay perfiles de instancia de EC2. Los contenedores no son un límite de seguridad."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-2-tarjeta-05",
+      "title": "Tarjeta: rol de tarea de ECS",
+      "statement": "¿Qué es el rol de IAM de una tarea de Amazon ECS?",
+      "concepts": [
+        "rol de tarea",
+        "Fargate"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Da permiso a los agentes de contenedor de ECS y de Fargate para hacer llamadas a la API en tu nombre: extraer imágenes de un repositorio privado de ECR, enviar registros a CloudWatch o leer secretos de Secrets Manager o Parameter Store. No es accesible para los contenedores. La política administrada es AmazonECSTaskExecutionRolePolicy."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-2-tarjeta-06",
+      "title": "Tarjeta: rol de ejecución de tarea de ECS",
+      "statement": "¿Para qué sirve el rol de ejecución de tareas de ECS?",
+      "concepts": [
+        "rol de ejecución de tareas",
+        "AmazonECSTaskExecutionRolePolicy"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El rol de tarea es para el código de la aplicación dentro del contenedor (por ejemplo, leer un bucket). El rol de ejecución de tareas es para los agentes de ECS y Fargate (por ejemplo, extraer la imagen y enviar registros). Mezclarlos da permisos de más a quien no los necesita."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-2-tarjeta-07",
+      "title": "Tarjeta: dos roles de ECS",
+      "statement": "¿Cómo se distinguen el rol de tarea y el de ejecución de tareas?",
+      "concepts": [
+        "rol de tarea",
+        "rol de ejecución"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de identidad del rol de ejecución: leer pedidos.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    { Sid: \"LeerPedidos\", Effect: \"Allow\", Action: \"dynamodb:*\", Resource: \"*\" },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de identidad del rol de ejecución: leer pedidos.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"LeerPedidos\",\n      Effect: \"Allow\",\n      Action: [\"dynamodb:GetItem\", \"dynamodb:Query\"],\n      Resource: [\n        \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\",\n        \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos/index/*\",\n      ],\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Evalúa con aws.iam.evaluate una escritura (dynamodb:PutItem) y una lectura de otra tabla. ¿Qué decisión devuelve el arnés?"
+        },
+        {
+          "level": 2,
+          "text": "Action con comodín y Resource * conceden cualquier acción sobre cualquier tabla. Hay que limitar las acciones a las que usa la función y el recurso a la tabla y sus índices."
+        },
+        {
+          "level": 3,
+          "text": "Cambia Action a [\"dynamodb:GetItem\", \"dynamodb:Query\"] y Resource a la tabla pedidos y a sus índices con el sufijo /index/*."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(politica), []);"
+          }
+        },
+        {
+          "name": "puede leer y consultar la tabla pedidos y sus índices",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"dynamodb:GetItem\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"Allow\");\nassert.strictEqual(decide(politica, \"dynamodb:Query\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos/index/estado\"), \"Allow\");"
+          }
+        },
+        {
+          "name": "no puede escribir en la tabla pedidos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"dynamodb:PutItem\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"ImplicitDeny\");\nassert.strictEqual(decide(politica, \"dynamodb:DeleteItem\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"ImplicitDeny\");"
+          }
+        },
+        {
+          "name": "no puede leer otra tabla ni administrar tablas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"dynamodb:GetItem\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/clientes\"), \"ImplicitDeny\");\nassert.strictEqual(decide(politica, \"dynamodb:DeleteTable\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"ImplicitDeny\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-5-2-debug-01",
+      "title": "El rol de ejecución que puede hacer de todo en DynamoDB",
+      "statement": "Una función de Lambda solo debe leer elementos (`dynamodb:GetItem` y `dynamodb:Query`) de la tabla `pedidos` de la cuenta 111122223333 en eu-west-1 (ARN `arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos`) y de sus índices (`…/table/pedidos/index/*`), y nada más. El código inicial exporta la política de identidad de su rol de ejecución (`export const politica = { Version, Statement }`), pero concede `dynamodb:*` sobre `*`. Localiza el defecto comprobando peticiones con `aws.iam.evaluate` y corrígelo con el cambio mínimo, sin cambiar la forma ni el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste. Recuerda: la forma de la política es la de IAM; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "mínimo privilegio",
+        "rol de ejecución"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de identidad del rol de ejecución del procesador de pedidos.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    { Sid: \"Cola\", Effect: \"Allow\", Action: \"sqs:*\", Resource: \"*\" },\n    { Sid: \"Tabla\", Effect: \"Allow\", Action: \"dynamodb:*\", Resource: \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\" },\n    { Sid: \"Aviso\", Effect: \"Allow\", Action: \"sns:*\", Resource: \"*\" },\n    { Sid: \"Registros\", Effect: \"Allow\", Action: \"logs:*\", Resource: \"*\" },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de identidad del rol de ejecución del procesador de pedidos.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    { Sid: \"Cola\", Effect: \"Allow\", Action: [\"sqs:ReceiveMessage\", \"sqs:DeleteMessage\", \"sqs:GetQueueAttributes\"], Resource: \"arn:aws:sqs:eu-west-1:111122223333:cola-pedidos\" },\n    { Sid: \"Tabla\", Effect: \"Allow\", Action: [\"dynamodb:PutItem\", \"dynamodb:UpdateItem\"], Resource: \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\" },\n    { Sid: \"Aviso\", Effect: \"Allow\", Action: \"sns:Publish\", Resource: \"arn:aws:sns:eu-west-1:111122223333:avisos\" },\n    { Sid: \"Registros\", Effect: \"Allow\", Action: [\"logs:CreateLogStream\", \"logs:PutLogEvents\"], Resource: \"arn:aws:logs:eu-west-1:111122223333:log-group:/aws/lambda/procesador:*\" },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Evalúa con aws.iam.evaluate cada acción que necesita la función y varias que no debería poder hacer (borrar un elemento, leer otra cola, publicar en otro tema). Mira qué decisión devuelve el arnés."
+        },
+        {
+          "level": 2,
+          "text": "Hay cuatro sentencias demasiado amplias: tres usan comodines de acciones y tres usan Resource *. Cada una debe nombrar solo las acciones que necesita y el ARN exacto del recurso."
+        },
+        {
+          "level": 3,
+          "text": "Sustituye cada comodín por la lista de acciones del enunciado y cada Resource * por el ARN de la cola, del tema y del grupo de registros (este último con el sufijo :*)."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(politica), []);"
+          }
+        },
+        {
+          "name": "la función puede consumir de su cola",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nfor (const accion of [\"sqs:ReceiveMessage\", \"sqs:DeleteMessage\", \"sqs:GetQueueAttributes\"]) {\n  assert.strictEqual(decide(politica, accion, \"arn:aws:sqs:eu-west-1:111122223333:cola-pedidos\"), \"Allow\", accion);\n}"
+          }
+        },
+        {
+          "name": "la función puede escribir en la tabla, publicar el aviso y escribir registros",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"dynamodb:PutItem\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"Allow\");\nassert.strictEqual(decide(politica, \"dynamodb:UpdateItem\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"Allow\");\nassert.strictEqual(decide(politica, \"sns:Publish\", \"arn:aws:sns:eu-west-1:111122223333:avisos\"), \"Allow\");\nassert.strictEqual(decide(politica, \"logs:PutLogEvents\", \"arn:aws:logs:eu-west-1:111122223333:log-group:/aws/lambda/procesador:log-stream:2026/12/02\"), \"Allow\");"
+          }
+        },
+        {
+          "name": "no puede borrar elementos ni administrar la tabla",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"dynamodb:DeleteItem\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"ImplicitDeny\");\nassert.strictEqual(decide(politica, \"dynamodb:DeleteTable\", \"arn:aws:dynamodb:eu-west-1:111122223333:table/pedidos\"), \"ImplicitDeny\");"
+          }
+        },
+        {
+          "name": "no puede usar otras colas ni otros temas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"sqs:ReceiveMessage\", \"arn:aws:sqs:eu-west-1:111122223333:otra-cola\"), \"ImplicitDeny\");\nassert.strictEqual(decide(politica, \"sns:Publish\", \"arn:aws:sns:eu-west-1:111122223333:otro-tema\"), \"ImplicitDeny\");\nassert.strictEqual(decide(politica, \"sqs:SendMessage\", \"arn:aws:sqs:eu-west-1:111122223333:cola-pedidos\"), \"ImplicitDeny\");"
+          }
+        },
+        {
+          "name": "no puede escribir registros en otro grupo",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"logs:PutLogEvents\", \"arn:aws:logs:eu-west-1:111122223333:log-group:/aws/lambda/otra:log-stream:x\"), \"ImplicitDeny\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u3-5-2-lab-guiado-01",
+      "title": "Rol de ejecución de un procesador de pedidos con el mínimo privilegio",
+      "statement": "Una función de Lambda llamada `procesador` (cuenta 111122223333, Región eu-west-1) consume mensajes de la cola SQS `cola-pedidos`, escribe los pedidos en la tabla `pedidos` de DynamoDB, publica un aviso en el tema SNS `avisos` y escribe sus registros en el grupo de registros `/aws/lambda/procesador`. Necesita exactamente: `sqs:ReceiveMessage`, `sqs:DeleteMessage` y `sqs:GetQueueAttributes` sobre la cola; `dynamodb:PutItem` y `dynamodb:UpdateItem` sobre la tabla; `sns:Publish` sobre el tema; y `logs:CreateLogStream` y `logs:PutLogEvents` sobre los flujos de ese grupo. No debe poder hacer nada más: ni borrar elementos, ni leer otras colas, ni publicar en otros temas. El código inicial exporta la política de identidad de su rol de ejecución con permisos de más: corrígela comprobando peticiones con `aws.iam.evaluate`, sin cambiar la forma ni el nombre del valor exportado (`export const politica = { Version, Statement }`). Recuerda: la forma de la política es la de IAM; los conceptos de mínimo privilegio salen de las páginas oficiales.",
+      "concepts": [
+        "mínimo privilegio",
+        "rol de ejecución",
+        "Resource"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de identidad del rol de tarea del procesador.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    { Sid: \"Datos\", Effect: \"Allow\", Action: \"s3:*\", Resource: [\"arn:aws:s3:::amzn-s3-demo-datos\", \"arn:aws:s3:::amzn-s3-demo-datos/*\"] },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de identidad del rol de tarea del procesador.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    { Sid: \"Leer\", Effect: \"Allow\", Action: \"s3:GetObject\", Resource: \"arn:aws:s3:::amzn-s3-demo-datos/entrada/*\" },\n    { Sid: \"Escribir\", Effect: \"Allow\", Action: \"s3:PutObject\", Resource: \"arn:aws:s3:::amzn-s3-demo-datos/salida/*\" },\n    { Sid: \"Listar\", Effect: \"Allow\", Action: \"s3:ListBucket\", Resource: \"arn:aws:s3:::amzn-s3-demo-datos\", Condition: { StringLike: { \"s3:prefix\": [\"entrada/*\", \"salida/*\"] } } },\n    { Sid: \"SoloPorElPuntoDeConexion\", Effect: \"Deny\", Action: \"s3:*\", Resource: [\"arn:aws:s3:::amzn-s3-demo-datos\", \"arn:aws:s3:::amzn-s3-demo-datos/*\"], Condition: { StringNotEquals: { \"aws:SourceVpce\": \"vpce-0abc1234\" } } },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(politica), []);"
+          }
+        },
+        {
+          "name": "lee de entrada, escribe en salida y lista con prefijo permitido por el punto de conexión",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nconst ctx = { \"aws:SourceVpce\": \"vpce-0abc1234\" };\nassert.strictEqual(decide(politica, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-datos/entrada/a.csv\", ctx), \"Allow\");\nassert.strictEqual(decide(politica, \"s3:PutObject\", \"arn:aws:s3:::amzn-s3-demo-datos/salida/r.csv\", ctx), \"Allow\");\nassert.strictEqual(decide(politica, \"s3:ListBucket\", \"arn:aws:s3:::amzn-s3-demo-datos\", { ...ctx, \"s3:prefix\": \"entrada/2026/\" }), \"Allow\");"
+          }
+        },
+        {
+          "name": "no lee de salida ni escribe en entrada",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nconst ctx = { \"aws:SourceVpce\": \"vpce-0abc1234\" };\nassert.strictEqual(decide(politica, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-datos/salida/a.csv\", ctx), \"ImplicitDeny\");\nassert.strictEqual(decide(politica, \"s3:PutObject\", \"arn:aws:s3:::amzn-s3-demo-datos/entrada/r.csv\", ctx), \"ImplicitDeny\");"
+          }
+        },
+        {
+          "name": "no lista prefijos no permitidos ni sin prefijo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nconst ctx = { \"aws:SourceVpce\": \"vpce-0abc1234\" };\nassert.strictEqual(decide(politica, \"s3:ListBucket\", \"arn:aws:s3:::amzn-s3-demo-datos\", { ...ctx, \"s3:prefix\": \"secreto/\" }), \"ImplicitDeny\");\nassert.strictEqual(decide(politica, \"s3:ListBucket\", \"arn:aws:s3:::amzn-s3-demo-datos\", ctx), \"ImplicitDeny\");"
+          }
+        },
+        {
+          "name": "una petición sin el punto de conexión o por otro recibe una denegación explícita",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-datos/entrada/a.csv\"), \"ExplicitDeny\");\nassert.strictEqual(decide(politica, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-datos/entrada/a.csv\", { \"aws:SourceVpce\": \"vpce-otro\" }), \"ExplicitDeny\");"
+          }
+        },
+        {
+          "name": "no puede borrar objetos aunque llegue por el punto de conexión",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const decide = (politica: unknown, action: string, arn: string, context?: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/procesador\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: [politica],\n  }).decision;\nassert.strictEqual(decide(politica, \"s3:DeleteObject\", \"arn:aws:s3:::amzn-s3-demo-datos/salida/r.csv\", { \"aws:SourceVpce\": \"vpce-0abc1234\" }), \"ImplicitDeny\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u3-5-2-lab-autonomo-01",
+      "title": "Rol de tarea de ECS con prefijos y punto de conexión de VPC",
+      "statement": "Un contenedor de ECS en Fargate (rol de tarea `procesador`, cuenta 111122223333) trabaja con el bucket `amzn-s3-demo-datos`. Debe poder leer objetos (`s3:GetObject`) solo del prefijo `entrada/`, escribir objetos (`s3:PutObject`) solo en el prefijo `salida/` y listar el bucket (`s3:ListBucket`) solo cuando el prefijo consultado (clave de condición `s3:prefix`) empiece por `entrada/` o `salida/`. Además, toda petición sobre el bucket y sus objetos debe llegar por el punto de conexión de VPC `vpce-0abc1234` (clave `aws:SourceVpce`): cualquier otra, o sin esa clave, recibe una denegación explícita. Cualquier otra acción queda en denegación implícita. El código inicial exporta la política de identidad del rol de tarea con defectos: corrígelos comprobando peticiones con `aws.iam.evaluate` (con `context` para las claves de condición), sin cambiar la forma ni el nombre del valor exportado (`export const politica = { Version, Statement }`). Recuerda: la forma de la política es la de IAM; los conceptos de mínimo privilegio y de condiciones salen de las páginas oficiales.",
+      "concepts": [
+        "mínimo privilegio",
+        "rol de tarea",
+        "Condition",
+        "denegación explícita"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La política administrada AdministratorAccess",
+            "explanation": "Descartada: concede muchos más permisos de los necesarios."
+          },
+          {
+            "id": "b",
+            "text": "Una clave de acceso incrustada en el código",
+            "explanation": "Descartada: es una credencial permanente expuesta."
+          },
+          {
+            "id": "c",
+            "text": "Una política basada en recursos de la función",
+            "explanation": "Descartada: concede acceso a la función, no a otros servicios."
+          },
+          {
+            "id": "d",
+            "text": "La política administrada AWSLambdaBasicExecutionRole",
+            "explanation": "Es la correcta: da permisos básicos para registrar eventos en CloudWatch Logs."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-01",
+      "title": "Permiso para escribir registros",
+      "statement": "Una función de Lambda solo necesita escribir registros en CloudWatch Logs. ¿Qué política es la MÁS adecuada como base de su rol de ejecución?",
+      "concepts": [
+        "AWSLambdaBasicExecutionRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "apigateway.amazonaws.com",
+            "explanation": "Descartada: es el principal de API Gateway, no el de Lambda."
+          },
+          {
+            "id": "b",
+            "text": "ecs-tasks.amazonaws.com",
+            "explanation": "Descartada: es el principal de las tareas de ECS."
+          },
+          {
+            "id": "c",
+            "text": "lambda.amazonaws.com, el servicio de Lambda",
+            "explanation": "Es la correcta: es quien asume el rol al invocar la función."
+          },
+          {
+            "id": "d",
+            "text": "El usuario de IAM del desarrollador",
+            "explanation": "Descartada: no es quien asume el rol al invocar la función."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-02",
+      "title": "La confianza del rol de ejecución",
+      "statement": "Un equipo crea un rol de ejecución para una función. ¿Qué servicio debe nombrar su política de confianza como entidad de confianza con MAYOR exactitud?",
+      "concepts": [
+        "lambda.amazonaws.com"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Con claves de acceso guardadas en las variables de entorno",
+            "explanation": "Descartada: son credenciales permanentes expuestas."
+          },
+          {
+            "id": "b",
+            "text": "Con su rol de ejecución, que Lambda asume automáticamente",
+            "explanation": "Es la correcta: no hace falta llamar a sts:AssumeRole ni guardar claves."
+          },
+          {
+            "id": "c",
+            "text": "Llamando a sts:AssumeRole sobre su propio rol en cada ejecución",
+            "explanation": "Descartada: se recomienda evitar asumir manualmente el rol de ejecución."
+          },
+          {
+            "id": "d",
+            "text": "Con una política de recurso de la función",
+            "explanation": "Descartada: esa política controla quién invoca la función."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-03",
+      "title": "Obtener permisos dentro de una función",
+      "statement": "Una función debe llamar a DynamoDB. ¿Cómo obtiene los permisos con MAYOR seguridad?",
+      "concepts": [
+        "rol de ejecución",
+        "sts:AssumeRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una política de recurso de la función con el principal",
+            "explanation": "Es la correcta: concede acceso a la función a otros servicios o cuentas."
+          },
+          {
+            "id": "b",
+            "text": "Ampliar los permisos del rol de ejecución de la función",
+            "explanation": "Descartada: ese rol da permisos a la función, no a quien la invoca."
+          },
+          {
+            "id": "c",
+            "text": "Un rol de tarea de ECS asociado a la función",
+            "explanation": "Descartada: es un rol de contenedores, no una política de la función."
+          },
+          {
+            "id": "d",
+            "text": "Una variable de entorno con una clave de acceso",
+            "explanation": "Descartada: no autoriza invocaciones."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-04",
+      "title": "Que un servicio invoque la función",
+      "statement": "Un servicio de AWS o una cuenta externa debe poder invocar una función de Lambda. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "política de recurso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El rol de ejecución de tareas de ECS",
+            "explanation": "Descartada: es para los agentes de ECS y Fargate, no para el código."
+          },
+          {
+            "id": "b",
+            "text": "Un perfil de instancia de EC2",
+            "explanation": "Descartada: no está disponible para contenedores en Fargate."
+          },
+          {
+            "id": "c",
+            "text": "Una política de recurso de Lambda",
+            "explanation": "Descartada: no aplica a tareas de ECS."
+          },
+          {
+            "id": "d",
+            "text": "El rol de IAM de la tarea (rol de tarea)",
+            "explanation": "Es la correcta: sus permisos se entregan a los contenedores de la tarea."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-05",
+      "title": "Permisos del código de un contenedor",
+      "statement": "El código de un contenedor en Fargate debe leer de S3. ¿Qué rol es el MÁS adecuado para concederle el permiso?",
+      "concepts": [
+        "rol de tarea"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El rol de tarea que usa el código de la aplicación",
+            "explanation": "Descartada: es para el código del contenedor."
+          },
+          {
+            "id": "b",
+            "text": "El usuario raíz de la cuenta de AWS de producción",
+            "explanation": "Descartada: no se debe usar para tareas rutinarias."
+          },
+          {
+            "id": "c",
+            "text": "El rol de ejecución de tareas de ECS",
+            "explanation": "Es la correcta: da permisos a los agentes de ECS y Fargate para esas llamadas."
+          },
+          {
+            "id": "d",
+            "text": "Una clave de API de API Gateway para las tareas",
+            "explanation": "Descartada: no concede permisos de AWS a las tareas."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-06",
+      "title": "Extraer la imagen y enviar registros",
+      "statement": "Una tarea en Fargate debe extraer una imagen de un repositorio privado de ECR y enviar sus registros a CloudWatch. ¿Qué rol es el MÁS adecuado?",
+      "concepts": [
+        "rol de ejecución de tareas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Lambda asume automáticamente el rol al invocar la función",
+            "explanation": "Cumple: no hay que llamar a sts:AssumeRole desde el código."
+          },
+          {
+            "id": "b",
+            "text": "Basta con dar el permiso a la política de recurso de la función",
+            "explanation": "No cumple: esa política no da permisos a la función sobre otros servicios."
+          },
+          {
+            "id": "c",
+            "text": "El rol de ejecución se aplica a quien invoca la función",
+            "explanation": "No cumple: se aplica a la propia función."
+          },
+          {
+            "id": "d",
+            "text": "El código debe llamar a sts:AssumeRole para usar el rol",
+            "explanation": "No cumple: se recomienda evitarlo."
+          },
+          {
+            "id": "e",
+            "text": "Por defecto la consola crea un rol con AWSLambdaBasicExecutionRole",
+            "explanation": "Cumple: da permisos mínimos para registrar en CloudWatch Logs."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-07",
+      "title": "Dos hechos sobre el rol de ejecución de Lambda",
+      "statement": "Un equipo revisa el rol de ejecución de una función. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "rol de ejecución"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El rol de ejecución concede acceso a S3 a la aplicación",
+            "explanation": "No cumple: el acceso del código se da con el rol de tarea."
+          },
+          {
+            "id": "b",
+            "text": "Los permisos del rol de tarea se entregan a los contenedores de la tarea",
+            "explanation": "Cumple: permiten al código usar otros servicios de AWS."
+          },
+          {
+            "id": "c",
+            "text": "En Fargate los contenedores usan el perfil de instancia de EC2",
+            "explanation": "No cumple: en Fargate no hay perfiles de instancia disponibles para los contenedores."
+          },
+          {
+            "id": "d",
+            "text": "Los permisos del rol de ejecución son para los agentes de ECS y Fargate, no para el código",
+            "explanation": "Cumple: los contenedores no los alcanzan directamente."
+          },
+          {
+            "id": "e",
+            "text": "Usar roles de tarea convierte al contenedor en un límite de seguridad",
+            "explanation": "No cumple: los contenedores no son un límite de seguridad."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-2-quiz-08",
+      "title": "Dos hechos sobre los roles de ECS",
+      "statement": "Un equipo configura los roles de una tarea de ECS. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "rol de tarea",
+        "rol de ejecución de tareas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-5-2-reflexion-01",
+      "title": "Reflexión: cómo daría permisos a mi función o contenedor",
+      "statement": "Elige una función de Lambda o una tarea de contenedor de una aplicación que conozcas y escribe un registro breve de decisión sobre sus permisos, en 5 a 7 líneas:\n\n1) Decisión: qué rol y qué acciones y recursos exactos concederías, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, una política administrada amplia o comodines en las acciones) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (revisión de permisos, políticas de recurso, rol de tarea frente a rol de ejecución).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Seguridad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la función, las acciones y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "mínimo privilegio",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
