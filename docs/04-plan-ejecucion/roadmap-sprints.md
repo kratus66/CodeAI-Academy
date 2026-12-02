@@ -40,7 +40,7 @@
 | **S16** | Laboratorios AWS: arnés en el sandbox y laboratorio en tu cuenta | A0–A11 | `sandbox`, `exercises` | ✅ 28/28 tareas (2026-11-11); revisión humana de los evaluadores (T8) diferida; pilotos sin publicar |
 | **S17** | Contenido A0–A1 (CLF-C02) | A0–A1 | — | 🔄 construido 2026-11-14 (35 unidades + banco + formas + proyectos, sin publicar); pendiente la revisión humana y la publicación |
 | **S18** | Contenido A2 (SAA-C03) | A2 | — | 🔄 construido 2026-11-24 (45 unidades + banco de 195 + tres formas + proyecto, sin publicar); pendientes la defensa, la revisión humana y la publicación |
-| **S19** | Contenido A3 (DVA-C03) | A3 | — | ⬜ |
+| **S19** | Contenido A3 (DVA-C03) | A3 | — | 🔄 construido 2026-12-02 (32 unidades + banco de 198 + tres formas + proyecto + escenario SIM, sin publicar); pendientes la revisión humana, la verificación de fuentes y la publicación |
 | **S20** | Contenido A4 (SOA-C03) | A4 | — | ⬜ |
 | **S21** | Contenido A5 (DOP-C02) | A5 | — | ⬜ |
 | **S22** | Contenido A6 (SAP-C03) | A6 | — | ⬜ |
