@@ -1,0 +1,1365 @@
+{
+  "code": "AWS-U3.5.4",
+  "lessons": [
+    {
+      "slug": "aws-u3-5-4-secretos-y-configuracion-secrets-manager-parameter-store-y-appconfig",
+      "title": "Secretos y configuración: Secrets Manager, Parameter Store y AppConfig",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-secrets-manager-que-es",
+          "order": 0,
+          "note": "Qué es Secrets Manager: credenciales, claves y secretos con rotación."
+        },
+        {
+          "resourceSlug": "aws-secrets-manager-rotacion",
+          "order": 1,
+          "note": "Rotación automática de secretos."
+        },
+        {
+          "resourceSlug": "aws-parameter-store-que-es",
+          "order": 2,
+          "note": "Qué es Parameter Store y cuándo usarlo."
+        },
+        {
+          "resourceSlug": "aws-parameter-store-niveles",
+          "order": 3,
+          "note": "Niveles estándar y avanzado de parámetros."
+        },
+        {
+          "resourceSlug": "aws-appconfig-que-es",
+          "order": 4,
+          "note": "Qué es AppConfig: cambiar el comportamiento sin redesplegar."
+        },
+        {
+          "resourceSlug": "aws-appconfig-estrategias-de-despliegue",
+          "order": 5,
+          "note": "Estrategias de despliegue, tiempo de bake y reversión."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 6,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una aplicación necesita tres tipos de datos que no deben ir en el código: secretos (credenciales, claves de API), configuración estable (endpoints, identificadores) y configuración que cambia a menudo y debe desplegarse con cuidado (indicadores de funciones, listas de permitidos). AWS tiene un servicio pensado para cada uno: Secrets Manager, Parameter Store y AppConfig. En el examen DVA-C03, dominio 2, en la tarea de implementar cifrado y gestionar datos sensibles, el enunciado describe un dato y sus necesidades de rotación, coste o despliegue y tú eliges el servicio. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Secrets Manager: credenciales, claves de API, tokens OAuth; rotación automática; registro en CloudTrail; se factura por secreto y llamada.",
+            "Parameter Store: configuración con nombre; String, StringList y SecureString; el cambio surte efecto en la siguiente lectura.",
+            "Niveles: estándar (4 KB, 10.000 parámetros, sin coste) y avanzado (8 KB, 100.000, políticas, compartición, con coste).",
+            "AppConfig: indicadores de funciones y configuración libre; despliegue gradual, validación y reversión por alarmas.",
+            "Estrategia de despliegue: tipo lineal o exponencial, porcentaje por paso, tiempo de despliegue y tiempo de bake.",
+            "Regla práctica: un secreto va a Secrets Manager; una configuración que se despliega con cuidado, a AppConfig; el resto, a Parameter Store.",
+            "Evitar: credenciales en el código o en variables de entorno."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Secrets Manager",
+          "text": "AWS Secrets Manager gestiona, obtiene y rota credenciales de bases de datos y de aplicaciones, tokens OAuth, claves de API y otros secretos durante todo su ciclo de vida. En lugar de credenciales incrustadas en el código, la aplicación hace una llamada en tiempo de ejecución para obtenerlas, lo que evita que quien pueda inspeccionar la aplicación las comprometa. Se puede configurar una rotación automática, que sustituye secretos de larga duración por otros de corta duración y no exige actualizar ni redesplegar las aplicaciones; salvo con la rotación administrada, se usa una función de Lambda para rotar. Cada obtención de un secreto genera una entrada de CloudTrail. Se paga por uso (por secreto y por llamada); la clave administrada aws/secretsmanager es gratuita y las claves propias de KMS se cobran. Para otros datos hay servicios específicos: IAM para credenciales de AWS, KMS para claves de cifrado y Certificate Manager para certificados."
+        },
+        {
+          "type": "paragraph",
+          "title": "Parameter Store",
+          "text": "Parameter Store es un almacén central de datos de configuración con nombre: texto, listas de nombres, identificadores de AMI, endpoints. Admite tres tipos: String (texto plano), StringList (valores separados por comas) y SecureString (valores cifrados con KMS). Un cambio surte efecto en la siguiente lectura: no se despliega de forma gradual ni se revierte automáticamente. Para secretos como credenciales de bases de datos, claves de API o tokens se recomienda Secrets Manager, que añade rotación automática. El nivel estándar, predeterminado y sin coste, admite hasta 10.000 parámetros por cuenta y Región, valores de 4 KB y no admite políticas de parámetros ni compartir entre cuentas; el nivel avanzado admite hasta 100.000 parámetros, valores de 8 KB, políticas y compartición, con cargos. Se puede subir de estándar a avanzado, pero no bajar."
+        },
+        {
+          "type": "paragraph",
+          "title": "AppConfig",
+          "text": "AWS AppConfig cambia el comportamiento de una aplicación en producción sin redesplegar el código: indicadores de funciones (despliegue de capacidades a usuarios concretos), configuraciones libres (listas de permitidos y bloqueados, límites, niveles de registro) y configuraciones de IA. Valida antes de desplegar, despliega de forma gradual y revierte automáticamente si salta una alarma de CloudWatch. Una estrategia de despliegue define el tipo (lineal, en incrementos iguales, o exponencial, con la fórmula G×2^N), el porcentaje por paso (factor de crecimiento), el tiempo de despliegue (una ventana, no un tiempo límite) y el tiempo de bake, durante el cual AppConfig vigila las alarmas tras llegar al 100 % de los destinos antes de dar el despliegue por completado; para revertir necesita permisos. Se factura por solicitud de configuración."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una API con tres tipos de datos",
+          "text": "Una API usa una base de datos, dos endpoints externos y un indicador de funciones. Paso 1: la contraseña de la base de datos va a Secrets Manager con rotación automática, y la función la obtiene en tiempo de ejecución con su rol. Paso 2: los endpoints, que casi no cambian, van a Parameter Store en el nivel estándar, sin coste. Paso 3: el indicador de función va a AppConfig con una estrategia lineal y un tiempo de bake con una alarma de errores. Paso 4: ningún dato va en variables de entorno ni en el código. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Dónde va cada dato como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const configuracion = {\n  contrasenaBD: { servicio: \"Secrets Manager\", rotacion: true },\n  endpoints: { servicio: \"Parameter Store\", nivel: \"estandar\" },\n  indicadorNuevoPanel: { servicio: \"AppConfig\", estrategia: \"lineal-con-bake\" },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué servicio guarda cada dato",
+          "code": "flowchart TB\n  D{\"Qué es el dato\"} -->|\"Credencial, clave de API o token\"| S[\"Secrets Manager: rotación y CloudTrail\"]\n  D -->|\"Configuración estable\"| P[\"Parameter Store: estándar o avanzado\"]\n  D -->|\"Configuración con despliegue gradual\"| A[\"AppConfig: validación y reversión\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar un parámetro SecureString para una credencial con rotación",
+          "text": "El enunciado pide credenciales que se roten solas y ofrece SecureString porque está cifrado. Comprueba primero si hace falta rotación: Parameter Store no rota credenciales; Secrets Manager sí."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: credenciales en variables de entorno",
+          "text": "Causa: guardar contraseñas como variables de la función. Consecuencia: quedan en la configuración de la versión y no se rotan. Solución: obtén la credencial de Secrets Manager en tiempo de ejecución."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: suponer despliegue gradual en Parameter Store",
+          "text": "Causa: cambiar un parámetro esperando un despliegue por etapas. Consecuencia: el cambio es inmediato en la siguiente lectura y no se revierte solo. Solución: usa AppConfig si necesitas despliegue gradual y reversión."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: valores de más de 4 KB en el nivel estándar",
+          "text": "Causa: guardar un valor grande sin cambiar de nivel. Consecuencia: la operación falla porque supera el límite del nivel estándar. Solución: usa el nivel avanzado (hasta 8 KB) o divide el diseño."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre Secrets Manager, Parameter Store y AppConfig según el tipo de dato, su rotación, su tamaño y la forma de desplegar sus cambios. Esta unidad prepara el examen DVA-C03, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada dato el servicio y el criterio que lo decide. Explica con tus palabras el diagrama «Qué servicio guarda cada dato». Después responde: ¿por qué Parameter Store no sustituye a Secrets Manager para credenciales?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El secreto que se guarda donde no toca»: la función devuelve siempre Parameter Store. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El nivel de parámetro que no cabe». Decide cuándo hace falta el nivel avanzado. Criterio de paso: las pruebas pasan y justificas los límites con la página de niveles."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de secretos y configuración. Audítala en «Auditar una guía de secretos y configuración generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: para qué sirve cada servicio, qué tipos de parámetros hay, qué límites tiene cada nivel y qué define una estrategia de AppConfig. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una aplicación debe cambiar un límite de solicitudes por usuario sin redesplegar y volver atrás si suben los errores. Decide el servicio y la estrategia. Pregunta de cierre: un compañero guarda la clave de una API de pago en un parámetro String; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Para gestionar, obtener y rotar credenciales de bases de datos, credenciales de aplicaciones, tokens OAuth, claves de API y otros secretos durante su ciclo de vida. Sustituye las credenciales incrustadas por una llamada en tiempo de ejecución; cada obtención genera un registro de CloudTrail."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-4-tarjeta-01",
+      "title": "Tarjeta: Secrets Manager",
+      "statement": "¿Para qué sirve Secrets Manager?",
+      "concepts": [
+        "Secrets Manager",
+        "secreto"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Permite sustituir secretos de larga duración por otros de corta duración, reduciendo el riesgo de compromiso. Como las credenciales no se guardan con la aplicación, rotarlas no exige actualizar ni redesplegar las aplicaciones. Salvo la rotación administrada, se usa una función de Lambda para rotar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-4-tarjeta-02",
+      "title": "Tarjeta: rotación de secretos",
+      "statement": "¿Qué aporta la rotación automática?",
+      "concepts": [
+        "rotación",
+        "Lambda"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un almacén central de datos de configuración con nombre. Tipos: String (texto plano), StringList (lista separada por comas) y SecureString (valores cifrados con KMS). Un cambio surte efecto en la siguiente lectura, sin despliegue gradual ni reversión automática."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-4-tarjeta-03",
+      "title": "Tarjeta: Parameter Store",
+      "statement": "¿Qué es Parameter Store y qué tipos de parámetros tiene?",
+      "concepts": [
+        "Parameter Store",
+        "SecureString"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Estándar (predeterminado, sin coste): hasta 10.000 parámetros, valores de 4 KB, sin políticas ni compartir entre cuentas. Avanzado: hasta 100.000 parámetros, valores de 8 KB, con políticas de parámetros y compartición entre cuentas, con cargos. Se puede subir a avanzado, pero no volver a estándar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-4-tarjeta-04",
+      "title": "Tarjeta: niveles de parámetros",
+      "statement": "¿En qué se diferencian los niveles estándar y avanzado?",
+      "concepts": [
+        "estándar",
+        "avanzado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cambiar el comportamiento de una aplicación en producción sin redesplegar el código: indicadores de funciones, configuraciones libres y listas de permitidos o bloqueados, con despliegue gradual, validación previa y reversión automática ante alarmas de CloudWatch. Se factura por solicitud de configuración."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-4-tarjeta-05",
+      "title": "Tarjeta: AppConfig",
+      "statement": "¿Qué resuelve AWS AppConfig?",
+      "concepts": [
+        "AppConfig",
+        "indicador de función"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El tipo (lineal o exponencial), el porcentaje por paso (factor de crecimiento), el tiempo de despliegue (una ventana, no un tiempo límite) y el tiempo de bake: lo que AppConfig vigila las alarmas de CloudWatch tras llegar al 100 % antes de dar el despliegue por completado; si salta una alarma, revierte."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-4-tarjeta-06",
+      "title": "Tarjeta: estrategia de despliegue",
+      "statement": "¿Qué define una estrategia de despliegue de AppConfig?",
+      "concepts": [
+        "tiempo de bake",
+        "reversión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Dato = { secreto: boolean; despliegueGradual: boolean };\n\nexport function elegirServicio(dato: Dato): \"Secrets Manager\" | \"AppConfig\" | \"Parameter Store\" {\n  return \"Parameter Store\";\n}\n",
+      "solution": {
+        "code": "type Dato = { secreto: boolean; despliegueGradual: boolean };\n\nexport function elegirServicio(dato: Dato): \"Secrets Manager\" | \"AppConfig\" | \"Parameter Store\" {\n  if (dato.secreto) return \"Secrets Manager\";\n  if (dato.despliegueGradual) return \"AppConfig\";\n  return \"Parameter Store\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Piensa para qué está pensado cada servicio: secretos con rotación, configuración estática y configuración con despliegue controlado."
+        },
+        {
+          "level": 2,
+          "text": "Un secreto va a Secrets Manager; si no lo es y necesita despliegue gradual con reversión, a AppConfig; el resto, a Parameter Store."
+        },
+        {
+          "level": 3,
+          "text": "Comprueba primero dato.secreto, luego dato.despliegueGradual y deja Parameter Store como valor por defecto."
+        }
+      ],
+      "tests": [
+        {
+          "name": "una credencial va a Secrets Manager",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(elegirServicio({ secreto: true, despliegueGradual: false }), \"Secrets Manager\");"
+          }
+        },
+        {
+          "name": "una configuración estática va a Parameter Store",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(elegirServicio({ secreto: false, despliegueGradual: false }), \"Parameter Store\");"
+          }
+        },
+        {
+          "name": "un indicador de función con despliegue gradual va a AppConfig",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(elegirServicio({ secreto: false, despliegueGradual: true }), \"AppConfig\");\nassert.strictEqual(elegirServicio({ secreto: true, despliegueGradual: true }), \"Secrets Manager\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-5-4-debug-01",
+      "title": "El secreto que se guarda donde no toca",
+      "statement": "La función `elegirServicio` recibe un dato con `secreto` (credencial, clave de API o token) y `despliegueGradual` (necesita desplegarse poco a poco con reversión automática) y devuelve el servicio recomendado: `Secrets Manager` si es un secreto (aunque también cambie a menudo), `AppConfig` si no es un secreto y necesita despliegue gradual, y `Parameter Store` en los demás casos. Hoy devuelve siempre `Parameter Store`. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "Secrets Manager",
+        "Parameter Store",
+        "AppConfig"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function nivelNecesario(bytes: number, necesitaPoliticas: boolean, compartido: boolean): \"standard\" | \"advanced\" {\n  return \"standard\";\n}\n",
+      "solution": {
+        "code": "export function nivelNecesario(bytes: number, necesitaPoliticas: boolean, compartido: boolean): \"standard\" | \"advanced\" {\n  if (bytes > 8192) {\n    throw new Error(\"Valor demasiado grande\");\n  }\n  if (bytes > 4096 || necesitaPoliticas || compartido) {\n    return \"advanced\";\n  }\n  return \"standard\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "un valor de 5.000 bytes necesita el nivel avanzado",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(nivelNecesario(5000, false, false), \"advanced\");"
+          }
+        },
+        {
+          "name": "un valor de 4.096 bytes cabe en el nivel estándar",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(nivelNecesario(4096, false, false), \"standard\");"
+          }
+        },
+        {
+          "name": "las políticas y la compartición exigen el nivel avanzado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(nivelNecesario(100, true, false), \"advanced\");\nassert.strictEqual(nivelNecesario(100, false, true), \"advanced\");"
+          }
+        },
+        {
+          "name": "un valor de más de 8 KB se rechaza",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(nivelNecesario(8192, false, false), \"advanced\");\nassert.throws(() => nivelNecesario(8193, false, false), { message: \"Valor demasiado grande\" });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-5-4-debug-02",
+      "title": "El nivel de parámetro que no cabe",
+      "statement": "La función `nivelNecesario` recibe el tamaño del valor en bytes, si necesita políticas de parámetros y si debe compartirse entre cuentas, y devuelve el nivel de Parameter Store necesario: `standard` (valores de hasta 4 KB, es decir 4.096 bytes, sin políticas ni compartición) o `advanced` (hasta 8 KB, es decir 8.192 bytes, con políticas y compartición). Si el valor supera 8.192 bytes lanza un error con el mensaje `Valor demasiado grande`. Hoy devuelve siempre `standard`. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "niveles de Parameter Store",
+        "límites"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de secretos y configuración (borrador generado por un asistente)\nEscenario: una aplicación con credenciales de base de datos, parámetros de entorno e indicadores de funciones.\n1. Secrets Manager sustituye las credenciales incrustadas por una llamada en tiempo de ejecución y admite rotación automática.\n2. Parameter Store es la opción recomendada para credenciales de bases de datos con rotación automática.\n3. Un parámetro de tipo SecureString se cifra con AWS KMS.\n4. Un parámetro del nivel estándar admite valores de hasta 8 KB.\n5. AppConfig permite desplegar la configuración de forma gradual y revertirla ante una alarma de CloudWatch.\n6. Un cambio en Parameter Store se despliega de forma gradual y se revierte solo si falla.\n7. Cada obtención de un secreto de Secrets Manager genera una entrada en CloudTrail."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Credenciales en tiempo de ejecución",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: Secrets Manager sustituye las credenciales incrustadas por una llamada en tiempo de ejecución y permite programar la rotación automática."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Rotación en Parameter Store",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: para credenciales con rotación automática se recomienda Secrets Manager; Parameter Store no rota credenciales."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "SecureString",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: SecureString guarda valores cifrados con AWS KMS."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Valores estándar de 8 KB",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: el nivel estándar admite valores de hasta 4 KB; el avanzado, de hasta 8 KB."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Despliegue gradual en AppConfig",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: AppConfig ofrece despliegue gradual, validación previa y reversión automática ante alarmas de CloudWatch."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Despliegue gradual en Parameter Store",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: un cambio en Parameter Store surte efecto en la siguiente lectura, sin despliegue gradual ni reversión automática."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Registro de obtenciones",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: Secrets Manager genera una entrada de CloudTrail cuando se obtiene un secreto."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-5-4-auditoria-01",
+      "title": "Auditar una guía de secretos y configuración generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre secretos y configuración de aplicaciones. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "Secrets Manager",
+        "Parameter Store",
+        "AppConfig"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una variable de entorno de la función",
+            "explanation": "Descartada: no rota las credenciales y quedan en la configuración."
+          },
+          {
+            "id": "b",
+            "text": "AWS Secrets Manager con rotación automática",
+            "explanation": "Es la correcta: rota los secretos sin actualizar las aplicaciones."
+          },
+          {
+            "id": "c",
+            "text": "Un parámetro de tipo String de Parameter Store",
+            "explanation": "Descartada: no rota ni cifra el valor."
+          },
+          {
+            "id": "d",
+            "text": "Un indicador de función de AppConfig",
+            "explanation": "Descartada: no es un almacén de credenciales con rotación."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-01",
+      "title": "Credenciales de base de datos con rotación",
+      "statement": "Una aplicación necesita credenciales de base de datos que se roten automáticamente sin redesplegar. ¿Qué servicio es el MÁS adecuado?",
+      "concepts": [
+        "Secrets Manager",
+        "rotación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Parameter Store en el nivel estándar",
+            "explanation": "Es la correcta: es un almacén de configuración y el nivel estándar no tiene coste."
+          },
+          {
+            "id": "b",
+            "text": "Secrets Manager por cada valor",
+            "explanation": "Descartada: se factura por secreto y llamada, y no son secretos."
+          },
+          {
+            "id": "c",
+            "text": "AppConfig con despliegue lineal",
+            "explanation": "Descartada: añade despliegue gradual que no se necesita."
+          },
+          {
+            "id": "d",
+            "text": "Un bucket de S3 público",
+            "explanation": "Descartada: expone la configuración."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-02",
+      "title": "Configuración estática sin coste",
+      "statement": "Un equipo guarda URL de endpoints y nombres de recursos que casi no cambian y quiere el menor coste. ¿Qué servicio es el MÁS adecuado?",
+      "concepts": [
+        "Parameter Store"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Parameter Store con un parámetro String",
+            "explanation": "Descartada: los cambios surten efecto en la siguiente lectura."
+          },
+          {
+            "id": "b",
+            "text": "Secrets Manager con rotación",
+            "explanation": "Descartada: es para secretos, no para indicadores de funciones."
+          },
+          {
+            "id": "c",
+            "text": "Una variable de entorno de la función",
+            "explanation": "Descartada: exige actualizar y redesplegar la función."
+          },
+          {
+            "id": "d",
+            "text": "AWS AppConfig con una estrategia de despliegue",
+            "explanation": "Es la correcta: ofrece despliegue gradual y reversión automática."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-03",
+      "title": "Un indicador de función con reversión",
+      "statement": "Un indicador de función debe activarse poco a poco y revertirse solo si salta una alarma de CloudWatch. ¿Qué servicio es el MÁS adecuado?",
+      "concepts": [
+        "AppConfig"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El nivel estándar, con valores de hasta 4 KB",
+            "explanation": "Descartada: 6 KB supera el límite del nivel estándar."
+          },
+          {
+            "id": "b",
+            "text": "El nivel estándar, dividiendo el valor en 100 parámetros",
+            "explanation": "Descartada: es una solución artificial cuando existe un nivel mayor."
+          },
+          {
+            "id": "c",
+            "text": "El nivel avanzado, con valores de hasta 8 KB",
+            "explanation": "Es la correcta: el estándar solo admite 4 KB."
+          },
+          {
+            "id": "d",
+            "text": "Ninguno: Parameter Store no admite valores de ese tamaño",
+            "explanation": "Descartada: el nivel avanzado admite hasta 8 KB."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-04",
+      "title": "Un valor de 6 KB",
+      "statement": "Un equipo debe guardar en Parameter Store un valor de configuración de 6 KB. ¿Qué nivel es el MÁS adecuado?",
+      "concepts": [
+        "niveles de Parameter Store"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El tiempo máximo antes de que el despliegue falle por límite",
+            "explanation": "Descartada: el tiempo de despliegue no es un tiempo límite."
+          },
+          {
+            "id": "b",
+            "text": "El tiempo que AppConfig vigila las alarmas tras llegar al 100 % de los destinos",
+            "explanation": "Es la correcta: si salta una alarma en ese tiempo, revierte el despliegue."
+          },
+          {
+            "id": "c",
+            "text": "El tiempo entre dos lecturas de un parámetro",
+            "explanation": "Descartada: no es un concepto de AppConfig."
+          },
+          {
+            "id": "d",
+            "text": "El tiempo que dura la rotación de un secreto",
+            "explanation": "Descartada: es un concepto de Secrets Manager, no de AppConfig."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-05",
+      "title": "Qué es el tiempo de bake",
+      "statement": "Un equipo configura una estrategia de despliegue de AppConfig. ¿Qué describe MEJOR el tiempo de bake?",
+      "concepts": [
+        "tiempo de bake"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Obtener la contraseña de Secrets Manager en tiempo de ejecución",
+            "explanation": "Es la correcta: evita credenciales incrustadas y permite rotarla."
+          },
+          {
+            "id": "b",
+            "text": "Guardarla en el código de la función",
+            "explanation": "Descartada: es peor: queda incrustada en el código."
+          },
+          {
+            "id": "c",
+            "text": "Subirla a un parámetro String sin cifrar",
+            "explanation": "Descartada: queda en texto plano."
+          },
+          {
+            "id": "d",
+            "text": "Ponerla en el nombre del alias de la función",
+            "explanation": "Descartada: un alias no es un lugar para secretos."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-06",
+      "title": "La contraseña en una variable de entorno",
+      "statement": "Una función guarda la contraseña de su base de datos en una variable de entorno. ¿Qué alternativa es la MÁS recomendable?",
+      "concepts": [
+        "Secrets Manager",
+        "variables de entorno"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un parámetro avanzado se puede volver a convertir en estándar",
+            "explanation": "No cumple: no se puede bajar de nivel."
+          },
+          {
+            "id": "b",
+            "text": "Admite rotación automática de credenciales",
+            "explanation": "No cumple: para eso se recomienda Secrets Manager."
+          },
+          {
+            "id": "c",
+            "text": "Un cambio surte efecto en la siguiente lectura, sin despliegue gradual ni reversión",
+            "explanation": "Cumple: no despliega poco a poco."
+          },
+          {
+            "id": "d",
+            "text": "Sus tipos son String, StringList y SecureString",
+            "explanation": "Cumple: SecureString cifra el valor con KMS."
+          },
+          {
+            "id": "e",
+            "text": "El nivel estándar permite compartir parámetros entre cuentas",
+            "explanation": "No cumple: solo el nivel avanzado lo permite."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-07",
+      "title": "Dos hechos sobre Parameter Store",
+      "statement": "Un equipo evalúa Parameter Store. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Parameter Store"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Exige redesplegar siempre el código de la aplicación",
+            "explanation": "No cumple: cambia el comportamiento sin redesplegar."
+          },
+          {
+            "id": "b",
+            "text": "Define el tipo, el porcentaje por paso, el tiempo de despliegue y el de bake",
+            "explanation": "Cumple: son sus ajustes principales."
+          },
+          {
+            "id": "c",
+            "text": "El tiempo de despliegue es un tiempo límite tras el que falla",
+            "explanation": "No cumple: es una ventana en la que se procesa el despliegue."
+          },
+          {
+            "id": "d",
+            "text": "Almacena credenciales con rotación automática de claves",
+            "explanation": "No cumple: no es su función; para eso está Secrets Manager."
+          },
+          {
+            "id": "e",
+            "text": "Si salta una alarma durante el bake, AppConfig revierte",
+            "explanation": "Cumple: para ello necesita permisos de reversión."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-4-quiz-08",
+      "title": "Dos hechos sobre las estrategias de AppConfig",
+      "statement": "Un equipo diseña una estrategia de despliegue de AppConfig. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "estrategia de despliegue"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Secrets Manager",
+            "definition": "Gestiona y rota credenciales, claves de API y tokens"
+          },
+          {
+            "id": "p2",
+            "term": "Rotación automática",
+            "definition": "Sustituye secretos de larga duración sin redesplegar aplicaciones"
+          },
+          {
+            "id": "p3",
+            "term": "Parameter Store",
+            "definition": "Almacén central de configuración; cambios efectivos en la siguiente lectura"
+          },
+          {
+            "id": "p4",
+            "term": "SecureString",
+            "definition": "Parámetro cuyo valor se cifra con KMS"
+          },
+          {
+            "id": "p5",
+            "term": "Nivel estándar",
+            "definition": "Hasta 10.000 parámetros de 4 KB, sin coste"
+          },
+          {
+            "id": "p6",
+            "term": "Nivel avanzado",
+            "definition": "Hasta 100.000 parámetros de 8 KB, con políticas y compartición"
+          },
+          {
+            "id": "p7",
+            "term": "AppConfig",
+            "definition": "Despliega configuración poco a poco y revierte ante alarmas"
+          },
+          {
+            "id": "p8",
+            "term": "Tiempo de bake",
+            "definition": "Vigilancia de alarmas tras llegar al 100 % de los destinos"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, recuerda: secretos con rotación en Secrets Manager, configuración estática en Parameter Store y cambios graduales con reversión en AppConfig.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Los tres servicios",
+              "Tipos y niveles de parámetros",
+              "Despliegue de configuración",
+              "Rotación y registro"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-5-4-memoria-01",
+      "title": "Secretos y configuración: concepto y significado",
+      "statement": "Empareja cada concepto de secretos y configuración con lo que significa.",
+      "concepts": [
+        "Secrets Manager",
+        "Parameter Store",
+        "AppConfig"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-5-4-reflexion-01",
+      "title": "Reflexión: dónde guardaría cada dato de configuración",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una API con base de datos, endpoints e indicadores de funciones) y escribe un registro breve de decisión sobre dónde guardarías cada dato de configuración, en 5 a 7 líneas:\n\n1) Decisión: qué datos irían a Secrets Manager, a Parameter Store y a AppConfig, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, variables de entorno para credenciales o un parámetro String) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (rotación, permisos de lectura, estrategias de despliegue, coste).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Seguridad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el servicio y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "secretos",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html",
+        "https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-creating-deployment-strategy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
