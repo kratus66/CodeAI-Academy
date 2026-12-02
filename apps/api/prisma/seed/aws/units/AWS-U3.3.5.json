@@ -1,0 +1,1228 @@
+{
+  "code": "AWS-U3.3.5",
+  "lessons": [
+    {
+      "slug": "aws-u3-3-5-cache-en-la-aplicacion-elasticache-y-dax-carga-diferida-frente-a-escritura-directa",
+      "title": "Caché en la aplicación: ElastiCache y DAX, carga diferida frente a escritura directa",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-elasticache-estrategias-de-cache",
+          "order": 0,
+          "note": "Estrategias de caché: carga diferida, escritura directa y TTL."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-dax",
+          "order": 1,
+          "note": "DAX: caché en memoria para DynamoDB."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-dax-como-funciona",
+          "order": 2,
+          "note": "Cómo procesa DAX las solicitudes: caché de elementos y de consultas."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-dax-consistencia",
+          "order": 3,
+          "note": "Consistencia de DAX y DynamoDB."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 4,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una caché en memoria entre la aplicación y su base de datos acelera las lecturas, pero obliga a decidir cómo se llena y cómo se mantiene al día. Con carga diferida se guarda el dato al leerlo; con escritura directa se actualiza en cada escritura; un TTL combina las ventajas de ambas. Para DynamoDB, DAX es una caché de escritura directa que se usa sin escribir lógica propia, con su propia consistencia. En el examen DVA-C03, dominio 1, en la tarea de usar almacenes de datos en el desarrollo de aplicaciones, el enunciado describe un patrón de lectura y escritura y un requisito de frescura, y tú eliges la estrategia o el servicio. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "ElastiCache: almacén clave-valor en memoria entre la aplicación y la base de datos.",
+            "Carga diferida: lee primero de la caché; en un fallo lee la base y guarda; solo cachea lo pedido; puede quedar obsoleta.",
+            "Escritura directa: cada escritura actualiza base y caché; nunca obsoleta; más latencia al escribir y datos innecesarios.",
+            "TTL: caduca las entradas; combina las ventajas y limita los datos superfluos, sin garantizar frescura total.",
+            "DAX: caché de escritura directa para DynamoDB; caché de elementos y de consultas; TTL de 5 minutos por defecto.",
+            "Consistencia de DAX: las lecturas fuertemente consistentes pasan a DynamoDB y no se cachean.",
+            "Riesgo: modificar la tabla sin pasar por DAX deja valores distintos hasta que caduca el TTL."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Carga diferida y escritura directa",
+          "text": "ElastiCache es un almacén clave-valor en memoria entre la aplicación y la base de datos. Con carga diferida, ante cada petición la aplicación consulta primero la caché; si el dato existe y está vigente, lo devuelve (acierto), y si no existe o caducó (fallo) lo pide a la base, lo devuelve y lo escribe en la caché. Solo se cachea lo solicitado y un nodo sustituido por uno vacío no es fatal: la aplicación sigue funcionando con más latencia. En contra, cada fallo cuesta tres viajes (caché, base y escritura en la caché) y los datos pueden quedar obsoletos porque no se actualizan cuando cambia la base. Con escritura directa, cada escritura actualiza también la caché, que nunca queda obsoleta; a cambio hay dos viajes al escribir, un nodo nuevo está vacío hasta que se escribe o actualiza cada dato y se guardan datos que quizá nunca se lean."
+        },
+        {
+          "type": "paragraph",
+          "title": "TTL para combinar ambas",
+          "text": "Añadir un TTL (en segundos) a cada entrada permite combinar las ventajas de las dos estrategias y evitar llenar la caché de datos innecesarios. Cuando la aplicación intenta leer una clave caducada se trata como no encontrada: se consulta la base y se actualiza la caché. No garantiza que un valor no esté obsoleto, pero evita que lo esté demasiado y exige refrescar de vez en cuando los valores desde la base. La estrategia concreta depende de los datos y de su patrón de acceso: no se usa la misma para una clasificación de un juego que para noticias en tendencia."
+        },
+        {
+          "type": "paragraph",
+          "title": "DAX para DynamoDB",
+          "text": "DAX es una caché en memoria de escritura directa para DynamoDB. Un clúster tiene uno o más nodos (uno primario y réplicas de lectura) en la VPC, y la aplicación usa el cliente de DAX con el punto de conexión del clúster: DAX responde las solicitudes que puede y pasa el resto a DynamoDB. La caché de elementos guarda los resultados de GetItem y BatchGetItem y la caché de consultas los de Query y Scan, con un TTL de 5 minutos por defecto y expulsión de los menos usados. Las lecturas eventualmente consistentes se sirven de la caché; las fuertemente consistentes se pasan a DynamoDB y no se cachean. Las escrituras (PutItem, UpdateItem, DeleteItem, BatchWriteItem) van primero a la tabla y después a DAX. DAX no reconoce las operaciones de administración de tablas, y si otra aplicación modifica la tabla sin pasar por DAX, ambos pueden diferir hasta que caduque el TTL. Se recomienda un clúster de al menos tres nodos en varias zonas de disponibilidad."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un catálogo muy leído",
+          "text": "Una aplicación lee un catálogo de DynamoDB muchas veces por segundo y casi nunca lo modifica. Paso 1: como las lecturas son eventualmente consistentes y se repiten, un clúster de DAX evita escribir lógica de caché. Paso 2: el equipo acepta unos minutos de datos antiguos, así que mantiene el TTL de 5 minutos por defecto. Paso 3: las actualizaciones del catálogo pasan siempre por el cliente de DAX para que la caché se actualice. Paso 4: para los perfiles de usuario en una base relacional, usa ElastiCache con carga diferida y un TTL, de modo que un nodo vacío no rompa la aplicación. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una política de caché como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const cache = {\n  catalogo: { servicio: \"DAX\", ttlSegundos: 300, escrituras: \"por-el-cliente-de-DAX\" },\n  perfiles: { servicio: \"ElastiCache\", estrategia: \"carga-diferida\", ttlSegundos: 600 },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Carga diferida",
+          "code": "flowchart TB\n  A[\"La aplicación pide un dato\"] --> C{\"Está en la caché y vigente\"}\n  C -->|\"Sí: acierto\"| R[\"Devuelve el dato\"]\n  C -->|\"No: fallo\"| B[\"Lee la base de datos\"]\n  B --> W[\"Guarda el dato en la caché con TTL\"]\n  W --> R"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: suponer que la caché siempre tiene el dato más reciente",
+          "text": "El enunciado describe una escritura hecha por otra vía y ofrece opciones que dan por hecho que la caché ya está al día. Comprueba primero por dónde se escribe: si no es por la caché, queda obsoleta hasta que caduque."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: no poner TTL en la carga diferida",
+          "text": "Causa: guardar datos en la caché sin caducidad. Consecuencia: los datos quedan obsoletos de forma indefinida. Solución: añade un TTL para que se vuelvan a leer de la base."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: escribir en la caché antes que en la base",
+          "text": "Causa: guardar en la caché y después en la base. Consecuencia: si la base falla, la caché guarda un dato que nunca se persistió. Solución: escribe primero en la base y, si tiene éxito, actualiza la caché."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: modificar la tabla sin pasar por DAX",
+          "text": "Causa: actualizar DynamoDB con otro cliente teniendo DAX delante. Consecuencia: DAX devuelve valores antiguos hasta que caduque el TTL. Solución: haz las escrituras a través del cliente de DAX o tolera la inconsistencia."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre carga diferida, escritura directa, TTL, ElastiCache y DAX según el patrón de acceso y el requisito de frescura. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la estrategia y el dato que la determina. Explica con tus palabras el diagrama «Carga diferida». Después responde: ¿por qué un nodo vacío no rompe la carga diferida pero sí deja huecos en la escritura directa?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La caché que nunca caduca»: la función devuelve cualquier entrada aunque haya caducado. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La escritura que llena la caché antes de guardar». Decide el orden de escritura y qué ocurre si la base falla. Criterio de paso: las pruebas pasan y justificas el orden con la página de estrategias."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de estrategias de caché. Audítala en «Auditar una guía de estrategias de caché generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: cómo funciona la carga diferida y cuál es su inconveniente, qué ventaja e inconveniente tiene la escritura directa, qué aporta el TTL y qué lecturas no cachea DAX. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una aplicación necesita ver siempre el saldo exacto tras una escritura. Decide si DAX sirve y qué tipo de lectura usarías. Pregunta de cierre: un compañero actualiza la tabla directamente sin DAX y se queja de datos viejos; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un almacén clave-valor en memoria entre la aplicación y su base de datos. La estrategia para llenarlo y mantenerlo depende de qué datos se guardan y de cómo se accede a ellos: no sirve la misma para una clasificación de un juego que para noticias populares."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-5-tarjeta-01",
+      "title": "Tarjeta: caché delante de la base",
+      "statement": "¿Qué papel cumple ElastiCache y qué decide la estrategia?",
+      "concepts": [
+        "ElastiCache",
+        "estrategia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La aplicación consulta primero la caché; si no está (o caducó), lee la base y escribe el dato en la caché. Solo se guarda lo pedido y un nodo caído no es fatal. Pero cada fallo de caché cuesta tres viajes y los datos pueden quedar obsoletos, porque no se actualizan cuando cambia la base."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-5-tarjeta-02",
+      "title": "Tarjeta: carga diferida",
+      "statement": "¿Cómo funciona la carga diferida y qué inconvenientes tiene?",
+      "concepts": [
+        "carga diferida",
+        "fallo de caché"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cada escritura actualiza la base de datos y la caché, así que la caché no queda obsoleta. Añade latencia a la escritura (dos viajes), puede dejar datos que nunca se leerán y un nodo nuevo está vacío hasta que se escriba o actualice cada dato."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-5-tarjeta-03",
+      "title": "Tarjeta: escritura directa",
+      "statement": "¿Cómo funciona la escritura directa (write-through)?",
+      "concepts": [
+        "write-through",
+        "datos obsoletos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Combina las ventajas de ambas estrategias: una clave caducada se trata como no encontrada, se consulta la base y se actualiza la caché. No garantiza que no haya datos obsoletos, pero evita que lo estén demasiado y limita los datos superfluos en la caché."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-5-tarjeta-04",
+      "title": "Tarjeta: añadir TTL",
+      "statement": "¿Para qué sirve poner un TTL a las entradas de la caché?",
+      "concepts": [
+        "TTL",
+        "caducidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es una caché en memoria para DynamoDB, de tipo write-through. La aplicación usa el cliente de DAX con el punto de conexión del clúster y sus solicitudes de DynamoDB se dirigen a DAX, que responde si puede o las pasa a la tabla. Tiene una caché de elementos (GetItem, BatchGetItem) y otra de consultas (Query, Scan)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-5-tarjeta-05",
+      "title": "Tarjeta: DAX",
+      "statement": "¿Qué es DAX y cómo lo usa la aplicación?",
+      "concepts": [
+        "DAX",
+        "caché de elementos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Las lecturas eventualmente consistentes se sirven de la caché (TTL de 5 minutos por defecto); las fuertemente consistentes se pasan a DynamoDB y no se cachean. Las escrituras van primero a la tabla y luego a DAX. Si se modifica la tabla sin pasar por DAX, ambos pueden diferir hasta que caduque el TTL."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-5-tarjeta-06",
+      "title": "Tarjeta: consistencia de DAX",
+      "statement": "¿Qué consistencia ofrece DAX?",
+      "concepts": [
+        "consistencia",
+        "TTL de 5 minutos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Entrada = { valor: string; expira: number };\n\nexport async function obtenerCliente(id: string, cache: Map<string, Entrada>, leerBase: (id: string) => Promise<string>, ahora: number, ttl: number): Promise<string> {\n  const entrada = cache.get(id);\n  if (entrada) return entrada.valor;\n  const valor = await leerBase(id);\n  cache.set(id, { valor, expira: ahora + ttl });\n  return valor;\n}\n",
+      "solution": {
+        "code": "type Entrada = { valor: string; expira: number };\n\nexport async function obtenerCliente(id: string, cache: Map<string, Entrada>, leerBase: (id: string) => Promise<string>, ahora: number, ttl: number): Promise<string> {\n  const entrada = cache.get(id);\n  if (entrada && entrada.expira > ahora) return entrada.valor;\n  const valor = await leerBase(id);\n  cache.set(id, { valor, expira: ahora + ttl });\n  return valor;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "¿Qué ocurre con una entrada de la caché cuando su TTL ya pasó?"
+        },
+        {
+          "level": 2,
+          "text": "Una entrada caducada se trata como si no existiera: hay que leer la base y actualizar la caché."
+        },
+        {
+          "level": 3,
+          "text": "Comprueba también que entrada.expira sea mayor que ahora antes de devolver el valor de la caché."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la primera lectura va a la base y la segunda se sirve de la caché",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "let lecturas = 0;\nconst base = async () => { lecturas++; return \"datos\"; };\nconst cache = new Map();\nassert.strictEqual(await obtenerCliente(\"a\", cache, base, 100, 60), \"datos\");\nassert.strictEqual(await obtenerCliente(\"a\", cache, base, 130, 60), \"datos\");\nassert.strictEqual(lecturas, 1);"
+          }
+        },
+        {
+          "name": "una entrada caducada se vuelve a leer de la base",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "let version = 0;\nconst base = async () => \"v\" + (++version);\nconst cache = new Map();\nassert.strictEqual(await obtenerCliente(\"a\", cache, base, 100, 60), \"v1\");\nassert.strictEqual(await obtenerCliente(\"a\", cache, base, 161, 60), \"v2\");"
+          }
+        },
+        {
+          "name": "guarda la entrada con la caducidad y no cachea un fallo de la base",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const cache = new Map();\nawait obtenerCliente(\"a\", cache, async () => \"x\", 100, 60);\nassert.strictEqual(cache.get(\"a\")?.expira, 160);\nconst fallida = new Map();\nawait assert.rejects(() => obtenerCliente(\"b\", fallida, async () => { throw new Error(\"base caída\"); }, 100, 60), { message: \"base caída\" });\nassert.strictEqual(fallida.size, 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-3-5-debug-01",
+      "title": "La caché que nunca caduca",
+      "statement": "La función `obtenerCliente` implementa carga diferida con TTL. Recibe el `id`, la `cache` (un `Map` con `valor` y `expira`), la función `leerBase`, la hora `ahora` y el `ttl` en segundos. Si hay una entrada vigente (su `expira` es mayor que `ahora`) la devuelve; si no existe o caducó, lee la base, la guarda con `expira = ahora + ttl` y la devuelve. Hoy devuelve cualquier entrada aunque haya caducado. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "carga diferida",
+        "TTL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Entrada = { valor: string; expira: number };\n\nexport async function guardarCliente(id: string, valor: string, cache: Map<string, Entrada>, escribirBase: (id: string, valor: string) => Promise<void>, ahora: number, ttl: number): Promise<void> {\n  cache.set(id, { valor, expira: Number.MAX_SAFE_INTEGER });\n  await escribirBase(id, valor);\n}\n",
+      "solution": {
+        "code": "type Entrada = { valor: string; expira: number };\n\nexport async function guardarCliente(id: string, valor: string, cache: Map<string, Entrada>, escribirBase: (id: string, valor: string) => Promise<void>, ahora: number, ttl: number): Promise<void> {\n  await escribirBase(id, valor);\n  cache.set(id, { valor, expira: ahora + ttl });\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la base y la caché quedan con el mismo valor",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const base = new Map<string, string>();\nconst cache = new Map();\nawait guardarCliente(\"a\", \"hola\", cache, async (id, v) => { base.set(id, v); }, 100, 60);\nassert.strictEqual(base.get(\"a\"), \"hola\");\nassert.strictEqual(cache.get(\"a\")?.valor, \"hola\");"
+          }
+        },
+        {
+          "name": "la entrada de la caché caduca tras el TTL",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const cache = new Map();\nawait guardarCliente(\"a\", \"hola\", cache, async () => {}, 100, 60);\nassert.strictEqual(cache.get(\"a\")?.expira, 160);"
+          }
+        },
+        {
+          "name": "si la base falla, el error se propaga y la caché no cambia",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const cache = new Map();\nawait assert.rejects(() => guardarCliente(\"a\", \"hola\", cache, async () => { throw new Error(\"base caída\"); }, 100, 60), { message: \"base caída\" });\nassert.strictEqual(cache.size, 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-3-5-debug-02",
+      "title": "La escritura que llena la caché antes de guardar",
+      "statement": "La función `guardarCliente` implementa escritura directa con TTL. Recibe el `id`, el `valor`, la `cache` (un `Map` con `valor` y `expira`), la función `escribirBase`, la hora `ahora` y el `ttl`. Debe escribir primero en la base y, solo si tiene éxito, guardar en la caché `{ valor, expira: ahora + ttl }`. Si la base falla, el error se propaga y la caché no cambia. Hoy escribe primero en la caché y con una caducidad infinita. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "escritura directa",
+        "write-through"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de estrategias de caché (borrador generado por un asistente)\nEscenario: una aplicación lee con mucha frecuencia un catálogo guardado en DynamoDB.\n1. Con carga diferida, la aplicación consulta primero la caché y solo lee la base si el dato no está o caducó.\n2. Con carga diferida los datos de la caché nunca pueden quedar obsoletos.\n3. Con escritura directa cada escritura actualiza la base y la caché, así que la caché no queda obsoleta.\n4. Añadir un TTL a las entradas evita que los datos estén demasiado obsoletos y reduce los datos superfluos.\n5. DAX sirve desde su caché las lecturas fuertemente consistentes.\n6. Si se modifica la tabla sin pasar por DAX, DAX y DynamoDB pueden devolver valores distintos hasta que caduque el TTL.\n7. DAX gestiona también las operaciones de administración de tablas, como CreateTable."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Carga diferida",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la aplicación consulta primero la caché y, si el dato falta o caducó, lo lee de la base y lo guarda en la caché."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Datos siempre actualizados con carga diferida",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: con carga diferida la caché puede quedar obsoleta, porque no se actualiza cuando cambia la base."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Escritura directa",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: cada escritura actualiza la base y la caché, por lo que los datos de la caché no quedan obsoletos."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "TTL en las entradas",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto aunque no garantiza frescura total: el TTL evita que los datos estén demasiado obsoletos y limita los datos superfluos."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Lecturas fuertemente consistentes en DAX",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: DAX pasa las lecturas fuertemente consistentes a DynamoDB y no las guarda en su caché."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Modificar la tabla sin DAX",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: si se modifica la tabla sin pasar por DAX, ambos pueden diferir hasta que caduque el TTL del elemento."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "DAX y la administración de tablas",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: DAX no reconoce las operaciones de administración de tablas, como CreateTable; la aplicación debe usar DynamoDB directamente."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-3-5-auditoria-01",
+      "title": "Auditar una guía de estrategias de caché generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre estrategias de caché con ElastiCache y DAX. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "carga diferida",
+        "escritura directa",
+        "DAX"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Escritura directa, que guarda cada dato al escribirlo",
+            "explanation": "Descartada: puede llenar la caché con datos que nunca se leen."
+          },
+          {
+            "id": "b",
+            "text": "Carga diferida, que guarda el dato al leerlo de la base",
+            "explanation": "Es la correcta: solo se cachea lo que se pide."
+          },
+          {
+            "id": "c",
+            "text": "Copiar todo el catálogo a la caché al arrancar",
+            "explanation": "Descartada: llena la caché con datos que no se piden."
+          },
+          {
+            "id": "d",
+            "text": "Desactivar la caché y leer siempre de la base",
+            "explanation": "Descartada: no usa ninguna caché."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-01",
+      "title": "Cachear solo lo que se pide",
+      "statement": "Un catálogo es grande y solo una parte de sus elementos se consulta. ¿Qué estrategia llena la caché únicamente con lo solicitado, como la MEJOR opción?",
+      "concepts": [
+        "carga diferida"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Escritura directa, que actualiza la caché en cada escritura",
+            "explanation": "Es la correcta: la caché se actualiza cada vez que se escribe en la base."
+          },
+          {
+            "id": "b",
+            "text": "Carga diferida sin TTL",
+            "explanation": "Descartada: no se actualiza cuando cambia la base."
+          },
+          {
+            "id": "c",
+            "text": "Borrar toda la caché cada semana",
+            "explanation": "Descartada: mantiene datos obsoletos entre borrados."
+          },
+          {
+            "id": "d",
+            "text": "Leer siempre de la caché y nunca de la base",
+            "explanation": "Descartada: no resuelve cómo se actualiza."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-02",
+      "title": "Una caché que no quede obsoleta",
+      "statement": "Una aplicación necesita que la caché nunca esté obsoleta respecto a la base y tolera algo más de latencia al escribir. ¿Qué estrategia es la MÁS adecuada?",
+      "concepts": [
+        "escritura directa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Escritura directa sin carga diferida",
+            "explanation": "Descartada: faltan datos hasta que se escriban o actualicen."
+          },
+          {
+            "id": "b",
+            "text": "Una caché sin base de datos detrás",
+            "explanation": "Descartada: perdería los datos del nodo caído."
+          },
+          {
+            "id": "c",
+            "text": "Ninguna, porque el fallo de un nodo es siempre fatal",
+            "explanation": "Descartada: con carga diferida no lo es."
+          },
+          {
+            "id": "d",
+            "text": "Carga diferida, que rellena la caché con cada fallo",
+            "explanation": "Es la correcta: la aplicación sigue funcionando y los datos se vuelven a cachear."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-03",
+      "title": "Un nodo de caché sustituido por uno vacío",
+      "statement": "Un nodo de caché falla y se sustituye por otro vacío. ¿Qué estrategia sigue funcionando sin errores en la aplicación, con más latencia temporal, como la MEJOR respuesta?",
+      "concepts": [
+        "carga diferida",
+        "nodo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Subir la memoria de los nodos",
+            "explanation": "Descartada: no limita la antigüedad de los datos."
+          },
+          {
+            "id": "b",
+            "text": "Cifrar los valores de la caché",
+            "explanation": "Descartada: protege los datos, pero no cambia su antigüedad."
+          },
+          {
+            "id": "c",
+            "text": "Añadir un TTL a cada entrada",
+            "explanation": "Es la correcta: una entrada caducada se vuelve a leer de la base."
+          },
+          {
+            "id": "d",
+            "text": "Añadir más réplicas de lectura",
+            "explanation": "Descartada: no limita la antigüedad de los datos."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-04",
+      "title": "Limitar los datos demasiado viejos",
+      "statement": "Un equipo quiere limitar cuán viejos pueden quedar los datos de la caché y no llenarla de datos innecesarios. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "TTL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Subir la capacidad de lectura aprovisionada",
+            "explanation": "Descartada: no reduce la latencia por ser más capacidad."
+          },
+          {
+            "id": "b",
+            "text": "Un clúster de DAX con su cliente en la aplicación",
+            "explanation": "Es la correcta: las solicitudes de DynamoDB se dirigen a DAX, que responde desde su caché."
+          },
+          {
+            "id": "c",
+            "text": "Usar Scan en lugar de Query",
+            "explanation": "Descartada: recorrería más datos y sería más lento."
+          },
+          {
+            "id": "d",
+            "text": "Crear una tabla global",
+            "explanation": "Descartada: replica entre Regiones, no acelera las lecturas locales."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-05",
+      "title": "Menor latencia para DynamoDB sin cambiar la lógica",
+      "statement": "Una aplicación lee muchas veces los mismos elementos de DynamoDB y busca la MENOR latencia sin escribir lógica propia de caché. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "DAX"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "DAX devuelve valores anteriores hasta que caduca el TTL del elemento",
+            "explanation": "Es la correcta: DAX no relee el elemento mientras sea válido."
+          },
+          {
+            "id": "b",
+            "text": "DAX se actualiza al instante con el cambio",
+            "explanation": "Descartada: DAX no se entera de lo que ocurre fuera de él."
+          },
+          {
+            "id": "c",
+            "text": "DynamoDB rechaza el cambio por usar otro cliente",
+            "explanation": "Descartada: puede escribirse directamente en la tabla."
+          },
+          {
+            "id": "d",
+            "text": "DAX borra la tabla para resincronizar",
+            "explanation": "Descartada: no existe ese comportamiento."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-06",
+      "title": "Cambios a la tabla que se saltan DAX",
+      "statement": "Un equipo usa DAX y otra aplicación actualiza la misma tabla con el cliente de DynamoDB, sin pasar por DAX. ¿Qué puede ocurrir con MAYOR probabilidad?",
+      "concepts": [
+        "DAX",
+        "consistencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El TTL por defecto de la caché de elementos es de 24 horas",
+            "explanation": "No cumple: por defecto es de 5 minutos."
+          },
+          {
+            "id": "b",
+            "text": "Sirve las lecturas fuertemente consistentes desde su caché",
+            "explanation": "No cumple: esas lecturas se pasan a DynamoDB."
+          },
+          {
+            "id": "c",
+            "text": "Pasa a DynamoDB las lecturas fuertemente consistentes sin cachearlas",
+            "explanation": "Cumple: solo cachea lecturas eventualmente consistentes."
+          },
+          {
+            "id": "d",
+            "text": "Escribe primero en la tabla y después en su caché",
+            "explanation": "Cumple: es una caché de escritura directa."
+          },
+          {
+            "id": "e",
+            "text": "Gestiona la creación y actualización de tablas",
+            "explanation": "No cumple: no reconoce las operaciones de administración de tablas."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-07",
+      "title": "Dos hechos sobre DAX",
+      "statement": "Un equipo evalúa DAX para DynamoDB. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "DAX"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La escritura directa guarda únicamente los datos que la aplicación pide",
+            "explanation": "No cumple: guarda todo lo que se escribe, se lea o no."
+          },
+          {
+            "id": "b",
+            "text": "Un fallo en carga diferida cuesta tres viajes: caché, base y caché",
+            "explanation": "Cumple: es la penalización de un fallo de caché."
+          },
+          {
+            "id": "c",
+            "text": "La carga diferida siempre devuelve datos actualizados",
+            "explanation": "No cumple: puede devolver datos obsoletos."
+          },
+          {
+            "id": "d",
+            "text": "Un nodo vacío rompe por completo la carga diferida de la aplicación",
+            "explanation": "No cumple: la aplicación sigue funcionando con más latencia."
+          },
+          {
+            "id": "e",
+            "text": "La escritura directa añade un viaje por escritura y puede guardar datos sin leer",
+            "explanation": "Cumple: es su inconveniente principal."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-5-quiz-08",
+      "title": "Dos hechos sobre las estrategias de caché",
+      "statement": "Un equipo compara carga diferida y escritura directa. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "carga diferida",
+        "escritura directa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-3-5-reflexion-01",
+      "title": "Reflexión: cómo cachearía los datos de mi aplicación",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una que muestra un catálogo o perfiles de usuario) y escribe un registro breve de decisión sobre cómo usaría una caché, en 5 a 7 líneas:\n\n1) Decisión: qué estrategia (carga diferida, escritura directa o ambas con TTL) o servicio (ElastiCache o DAX) usarías, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, escritura directa para todo o no usar caché) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (TTL, tolerancia a datos obsoletos, vigilancia de la tasa de aciertos).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Eficiencia del rendimiento) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, la estrategia y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "caché",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.concepts.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.consistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
