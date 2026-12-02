@@ -1,0 +1,1482 @@
+{
+  "code": "AWS-U3.3.2",
+  "lessons": [
+    {
+      "slug": "aws-u3-3-2-dynamodb-query-frente-a-scan-indices-expresiones-condicionales-transacciones-y-ttl",
+      "title": "DynamoDB: Query frente a Scan, índices, expresiones condicionales, transacciones y TTL",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-dynamodb-query",
+          "order": 0,
+          "note": "Qué es una consulta Query."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-condicion-de-clave",
+          "order": 1,
+          "note": "Condición de clave: igualdad en la partición y una condición opcional en la ordenación."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-filtros-de-query",
+          "order": 2,
+          "note": "Filtros de Query: se aplican después de leer."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-scan",
+          "order": 3,
+          "note": "Scan: lee todos los elementos de una tabla o un índice."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-buenas-practicas-query-scan",
+          "order": 4,
+          "note": "Buenas prácticas: evitar Scan y reducir su impacto."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-expresiones-condicionales",
+          "order": 5,
+          "note": "Escrituras condicionales con expresiones de condición."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-transacciones",
+          "order": 6,
+          "note": "Transacciones: todo o nada, hasta 100 acciones."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-ttl",
+          "order": 7,
+          "note": "TTL: caducidad por elemento sin consumir escritura."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-indices",
+          "order": 8,
+          "note": "Índices secundarios globales y locales."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 9,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Leer con Query o GetItem usa la clave y cuesta lo que se lee; un Scan recorre todo y filtra después, sin ahorrar capacidad. Escribir de forma segura exige condiciones (para no pisar datos) y transacciones (para que varias escrituras ocurran juntas), y el tiempo de vida (TTL) permite caducar elementos sin gastar escritura. En el examen DVA-C03, dominio 1, en la tarea de usar almacenes de datos en el desarrollo de aplicaciones, el enunciado describe una lectura lenta o cara, una escritura que pisa datos o una necesidad de caducidad, y tú eliges la operación correcta. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Query: igualdad en la clave de partición y condición opcional en la de ordenación; hasta 1 MB por solicitud.",
+            "Scan: lee todos los elementos de la tabla o el índice; el filtro se aplica después y no ahorra capacidad.",
+            "Paginación: si hay LastEvaluatedKey, se repite con ExclusiveStartKey igual a él.",
+            "Escritura condicional: attribute_not_exists evita sobrescribir; si la condición falla, la escritura se rechaza.",
+            "Transacción: TransactWriteItems agrupa hasta 100 acciones, hasta 4 MB, todas o ninguna; no usa índices.",
+            "Idempotencia: el token de cliente de una transacción es válido 10 minutos.",
+            "TTL: atributo Número en segundos de época; borrado típicamente en unos días, sin consumir escritura."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Query frente a Scan",
+          "text": "Una consulta Query encuentra elementos por clave: se indica el nombre de la clave de partición y un único valor, y devuelve todos los elementos con ese valor, ordenados por la clave de ordenación; opcionalmente se acota con una condición sobre esa clave (=, <, <=, >, >=, BETWEEN o begins_with). Una solicitud lee como máximo 1 MB y, si hay más, devuelve LastEvaluatedKey, que se pasa como ExclusiveStartKey en la siguiente. Un Scan lee todos los elementos de la tabla o del índice y después filtra, así que es menos eficiente y empeora al crecer la tabla; una página de 1 MB puede consumir 128 lecturas eventualmente consistentes o 256 fuertemente consistentes y puede dejar sin capacidad a otras solicitudes. Para reducir su impacto se baja el tamaño de página con Limit, se aíslan los escaneos en una tabla sin tráfico crítico o se diseñan tablas e índices para usar Query, GetItem o BatchGetItem."
+        },
+        {
+          "type": "paragraph",
+          "title": "Filtros y expresiones condicionales",
+          "text": "Una expresión de filtro se aplica después de que Query o Scan terminen de leer y antes de devolver los resultados, por lo que se consume la misma capacidad con o sin filtro y el límite de 1 MB se aplica antes del filtro. En una consulta Query el filtro no puede contener atributos de clave: esos van en la condición de clave. Una expresión de condición, en cambio, protege una escritura: con attribute_not_exists sobre la clave, un PutItem solo procede si no existe un elemento con esa clave; si existe, DynamoDB rechaza la escritura. Las condiciones sirven también para borrados y actualizaciones, por ejemplo borrar solo si el precio está en un rango."
+        },
+        {
+          "type": "paragraph",
+          "title": "Transacciones y TTL",
+          "text": "TransactWriteItems es una operación síncrona e idempotente que agrupa hasta 100 acciones (Put, Update, Delete y ConditionCheck) sobre hasta 100 elementos distintos de tablas de la misma cuenta y Región, con un máximo agregado de 4 MB; se completan todas o ninguna, a diferencia de BatchWriteItem, donde algunas pueden tener éxito y otras no. No se puede usar índices ni dirigir varias acciones al mismo elemento. Con un token de cliente válido 10 minutos, repetir la solicitud no cambia nada, y si cambian otros parámetros se devuelve IdempotentParameterMismatch. Si falla una condición o hay conflicto, se cancela con error de transacción. TransactGetItems lee hasta 100 elementos de forma atómica. El TTL se habilita en la tabla con un atributo de tipo Número en segundos de época Unix; DynamoDB borra los elementos expirados normalmente en unos días, sin consumir capacidad de escritura. Hasta entonces pueden aparecer en las lecturas y se excluyen con una expresión de filtro."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: sesiones que caducan y no se pisan",
+          "text": "Un servicio guarda sesiones con una clave de usuario y de sesión. Paso 1: para pedir las sesiones de un usuario usa Query con el usuario como partición, no un Scan con filtro. Paso 2: para crear una sesión usa un PutItem con attribute_not_exists, de modo que un identificador repetido no pise una sesión viva. Paso 3: si al crearla también debe descontar una cuota en otra tabla, agrupa ambas escrituras en una TransactWriteItems. Paso 4: activa TTL con el atributo numérico expira para que las sesiones se borren solas sin gastar escritura, y filtra las caducadas aún presentes. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una escritura segura como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const escritura = {\n  operacion: \"PutItem\",\n  condicion: \"attribute_not_exists(sesionId)\",\n  siLaCondicionFalla: \"rechazar-sin-cambiar-nada\",\n  caducidad: { atributo: \"expira\", unidad: \"segundos-de-epoca\" },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué operación elegir",
+          "code": "flowchart TB\n  N{\"Qué necesito\"} -->|\"Elementos de una clave\"| Q[\"Query o GetItem\"]\n  N -->|\"Leer todo\"| S[\"Scan: caro; filtra después\"]\n  N -->|\"No pisar un elemento\"| C[\"Escritura con condición\"]\n  N -->|\"Varias escrituras juntas\"| T[\"TransactWriteItems\"]\n  N -->|\"Caducar elementos\"| L[\"TTL sin consumir escritura\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: creer que un filtro hace más barata una lectura",
+          "text": "El enunciado propone afinar el filtro de un Scan o de una consulta para gastar menos capacidad. Comprueba primero cuándo se aplica el filtro: después de leer, así que el coste no baja."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: usar Scan con filtro para buscar",
+          "text": "Causa: recorrer toda la tabla para encontrar unos pocos elementos. Consecuencia: se consume capacidad por todo lo leído y la solicitud empeora al crecer la tabla. Solución: diseña la clave o un índice para resolver la consulta con Query."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: escribir sin condición",
+          "text": "Causa: hacer un PutItem sin comprobar si el elemento existe. Consecuencia: se sobrescribe un elemento existente sin avisar. Solución: añade una condición attribute_not_exists sobre la clave."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: usar un atributo de texto para el TTL",
+          "text": "Causa: guardar la fecha como cadena ISO. Consecuencia: el proceso de TTL ignora el elemento y nunca se borra. Solución: usa un atributo de tipo Número con segundos de época Unix."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir Query, Scan, condiciones, transacciones y TTL según la necesidad y razonar el coste de cada una. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la operación y el dato que la determina. Explica con tus palabras el diagrama «Qué operación elegir». Después responde: ¿por qué un filtro más estricto no reduce el coste de un Scan?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La escritura que pisa un elemento existente» y después el laboratorio guiado «Registro de eventos»: usa el arnés para leer los problemas antes de cambiar nada. Criterio de paso: las pruebas visibles pasan."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Sesiones con caducidad». Decide qué índice local y qué índice global necesita cada patrón. Criterio de paso: las pruebas pasan y justificas cada índice con la página de índices."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando el arnés indique que un patrón solo se resolvería con un recorrido completo, no lo ignores: busca qué clave falta. Contrasta tu diagnóstico con las páginas oficiales y explica por qué falla el diseño original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué exige Query, qué hace un filtro con la capacidad, cómo se pagina, cómo se evita pisar un elemento, qué garantiza una transacción y qué tipo debe tener el atributo de TTL. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un carrito de compra debe reservar stock en una tabla y crear el pedido en otra. Decide si usas transacciones y cómo reintentas sin duplicar. Pregunta de cierre: un compañero guarda la caducidad como texto; ¿qué le ocurrirá a esos elementos?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Hay que indicar el nombre de la clave de partición y un único valor en igualdad; devuelve todos los elementos con ese valor, ordenados por la clave de ordenación (ascendente por defecto; ScanIndexForward en false invierte el orden). Opcionalmente se acota con una condición sobre la clave de ordenación."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-2-tarjeta-01",
+      "title": "Tarjeta: Query",
+      "statement": "¿Qué exige y qué devuelve una consulta Query?",
+      "concepts": [
+        "Query",
+        "condición de clave"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Lee cada elemento de la tabla o de un índice y después filtra, así que es menos eficiente que Query y empeora al crecer la tabla. Una sola solicitud lee como máximo 1 MB. Conviene diseñar tablas e índices para usar Query, GetItem o BatchGetItem."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-2-tarjeta-02",
+      "title": "Tarjeta: Scan",
+      "statement": "¿Qué hace un Scan y por qué cuesta tanto?",
+      "concepts": [
+        "Scan",
+        "1 MB"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "No. Un filtro se aplica después de leer y antes de devolver los resultados, de modo que Query o Scan consumen la misma capacidad con o sin filtro, y el límite de 1 MB se aplica antes del filtro. Un filtro de Query no puede contener atributos de clave: esos van en la condición de clave."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-2-tarjeta-03",
+      "title": "Tarjeta: filtros",
+      "statement": "¿Reduce un filtro la capacidad que consume una lectura?",
+      "concepts": [
+        "filtro",
+        "capacidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Si la respuesta incluye LastEvaluatedKey, hay más resultados: se repite la solicitud con los mismos parámetros y ExclusiveStartKey igual a ese valor. Que no haya LastEvaluatedKey es la única forma de saber que se llegó al final."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-2-tarjeta-04",
+      "title": "Tarjeta: paginación",
+      "statement": "¿Cómo se obtienen todas las páginas de un resultado?",
+      "concepts": [
+        "LastEvaluatedKey",
+        "ExclusiveStartKey"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "PutItem sobrescribe un elemento con la misma clave. Con una expresión de condición attribute_not_exists sobre la clave, la escritura solo procede si no existe; si existe, DynamoDB la rechaza. Las condiciones también valen para borrados y actualizaciones."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-2-tarjeta-05",
+      "title": "Tarjeta: escrituras condicionales",
+      "statement": "¿Cómo se evita sobrescribir un elemento existente?",
+      "concepts": [
+        "attribute_not_exists",
+        "condición"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Agrupa hasta 100 acciones (Put, Update, Delete, ConditionCheck) sobre hasta 100 elementos distintos, hasta 4 MB, en una operación atómica: todas o ninguna. Es idempotente con un token de cliente válido 10 minutos. No usa índices ni puede tocar el mismo elemento dos veces."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-2-tarjeta-06",
+      "title": "Tarjeta: transacciones",
+      "statement": "¿Qué garantiza TransactWriteItems y qué límites tiene?",
+      "concepts": [
+        "TransactWriteItems",
+        "atómica"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se habilita en la tabla y se elige un atributo de tipo Número con la hora de caducidad en segundos de época Unix. DynamoDB borra los elementos expirados normalmente en unos días, sin consumir capacidad de escritura; hasta entonces pueden aparecer en las lecturas, y se filtran con una expresión de filtro."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-3-2-tarjeta-07",
+      "title": "Tarjeta: TTL",
+      "statement": "¿Cómo funciona el tiempo de vida (TTL) de un elemento?",
+      "concepts": [
+        "TTL",
+        "época Unix"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Elemento = { id: string; [atributo: string]: unknown };\n\nexport function guardarSiNoExiste(tabla: Map<string, Elemento>, elemento: Elemento): void {\n  tabla.set(elemento.id, elemento);\n}\n",
+      "solution": {
+        "code": "type Elemento = { id: string; [atributo: string]: unknown };\n\nexport function guardarSiNoExiste(tabla: Map<string, Elemento>, elemento: Elemento): void {\n  if (tabla.has(elemento.id)) {\n    throw new Error(\"ConditionalCheckFailed\");\n  }\n  tabla.set(elemento.id, elemento);\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "¿Qué hace PutItem si ya existe un elemento con la misma clave y no hay condición?"
+        },
+        {
+          "level": 2,
+          "text": "Sin condición sobrescribe. La condición equivale a comprobar que no existe un elemento con ese id antes de guardar."
+        },
+        {
+          "level": 3,
+          "text": "Comprueba tabla.has(elemento.id) antes de tabla.set y lanza el error si ya existe."
+        }
+      ],
+      "tests": [
+        {
+          "name": "guarda un elemento nuevo",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = new Map();\nguardarSiNoExiste(tabla, { id: \"a\", valor: 1 });\nassert.strictEqual(tabla.size, 1);\nassert.strictEqual(tabla.get(\"a\")?.valor, 1);"
+          }
+        },
+        {
+          "name": "rechaza un segundo elemento con el mismo id",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const tabla = new Map();\nguardarSiNoExiste(tabla, { id: \"a\", valor: 1 });\nassert.throws(() => guardarSiNoExiste(tabla, { id: \"a\", valor: 2 }), { message: \"ConditionalCheckFailed\" });"
+          }
+        },
+        {
+          "name": "el elemento original queda intacto tras el rechazo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = new Map();\nguardarSiNoExiste(tabla, { id: \"a\", valor: 1 });\ntry { guardarSiNoExiste(tabla, { id: \"a\", valor: 2 }); } catch { /* esperado */ }\nassert.strictEqual(tabla.get(\"a\")?.valor, 1);\nguardarSiNoExiste(tabla, { id: \"b\", valor: 3 });\nassert.strictEqual(tabla.size, 2);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-3-2-debug-01",
+      "title": "La escritura que pisa un elemento existente",
+      "statement": "La función `guardarSiNoExiste` simula una escritura condicional: recibe una tabla (un `Map` indexado por `id`) y un elemento, y debe guardarlo solo si no existe ya un elemento con ese `id`; si existe, debe lanzar un error con el mensaje `ConditionalCheckFailed` sin modificar la tabla. Hoy sobrescribe siempre. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "escritura condicional",
+        "attribute_not_exists"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Eventos de auditoría: hoy la clave es el identificador del evento.\nexport const tabla = {\n  partitionKey: \"eventoId\",\n  gsis: [\n    { name: \"TipoIndex\", partitionKey: \"tipo\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n};\n",
+      "solution": {
+        "code": "// Eventos de auditoría: el usuario como partición y la marca como ordenación.\nexport const tabla = {\n  partitionKey: \"usuarioId\",\n  sortKey: \"marca\",\n  gsis: [\n    { name: \"TipoMarcaIndex\", partitionKey: \"tipo\", sortKey: \"marca\", projection: { type: \"INCLUDE\", attributes: [\"detalle\"] } },\n    { name: \"RecursoMarcaIndex\", partitionKey: \"recursoId\", sortKey: \"marca\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.dynamodb.validateTable(tabla) y aws.dynamodb.planAccessPatterns(tabla, patrones) con los cuatro patrones y lee los problemas de cada plan. Fíjate en cuáles devuelven operación nula."
+        },
+        {
+          "level": 2,
+          "text": "Con eventoId como clave de partición, ningún patrón de usuario se puede resolver con una consulta. Además el índice por tipo no tiene clave de ordenación para la marca ni proyecta el detalle, y falta un índice por recurso."
+        },
+        {
+          "level": 3,
+          "text": "Usa usuarioId de partición y marca de ordenación en la tabla; crea un índice con tipo y marca que proyecte detalle con INCLUDE y otro con recursoId y marca con KEYS_ONLY."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la tabla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.dynamodb.validateTable(tabla), []);"
+          }
+        },
+        {
+          "name": "ningún patrón se queda sin resolver con una consulta por clave",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"eventosDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"eventosDeUnUsuarioDesdeUnaMarca\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"eventosDeUnTipo\", keyCondition: [{ attribute: \"tipo\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }], requiredAttributes: [\"detalle\"] },\n  { name: \"eventosDeUnRecurso\", keyCondition: [{ attribute: \"recursoId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.notStrictEqual(plan.operation, null, \"El patrón «\" + patrones[i].name + \"» solo se resolvería con un recorrido completo: \" + plan.problems.join(\" \"));\n});"
+          }
+        },
+        {
+          "name": "todos los atributos que piden los patrones están en la clave o en la proyección",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"eventosDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"eventosDeUnUsuarioDesdeUnaMarca\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"eventosDeUnTipo\", keyCondition: [{ attribute: \"tipo\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }], requiredAttributes: [\"detalle\"] },\n  { name: \"eventosDeUnRecurso\", keyCondition: [{ attribute: \"recursoId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.deepStrictEqual(plan.problems, [], \"Problemas en «\" + patrones[i].name + \"»\");\n});"
+          }
+        },
+        {
+          "name": "los eventos de un usuario se consultan sobre la tabla",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"eventosDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"eventosDeUnUsuarioDesdeUnaMarca\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"eventosDeUnTipo\", keyCondition: [{ attribute: \"tipo\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }], requiredAttributes: [\"detalle\"] },\n  { name: \"eventosDeUnRecurso\", keyCondition: [{ attribute: \"recursoId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[0].operation, \"Query\");\nassert.strictEqual(planes[0].index, null);\nassert.strictEqual(planes[1].operation, \"Query\");\nassert.strictEqual(planes[1].index, null);"
+          }
+        },
+        {
+          "name": "los eventos por tipo usan un índice global con tipo como partición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"eventosDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"eventosDeUnUsuarioDesdeUnaMarca\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"eventosDeUnTipo\", keyCondition: [{ attribute: \"tipo\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }], requiredAttributes: [\"detalle\"] },\n  { name: \"eventosDeUnRecurso\", keyCondition: [{ attribute: \"recursoId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[2].index);\nassert.ok(global, \"El patrón (3) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"tipo\");"
+          }
+        },
+        {
+          "name": "los eventos por recurso usan un índice global con recursoId como partición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"eventosDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"eventosDeUnUsuarioDesdeUnaMarca\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"eventosDeUnTipo\", keyCondition: [{ attribute: \"tipo\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }], requiredAttributes: [\"detalle\"] },\n  { name: \"eventosDeUnRecurso\", keyCondition: [{ attribute: \"recursoId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[3].index);\nassert.ok(global, \"El patrón (4) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"recursoId\");"
+          }
+        },
+        {
+          "name": "ningún índice proyecta todos los atributos y todos los índices los usa algún patrón",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"eventosDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"eventosDeUnUsuarioDesdeUnaMarca\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n  { name: \"eventosDeUnTipo\", keyCondition: [{ attribute: \"tipo\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }], requiredAttributes: [\"detalle\"] },\n  { name: \"eventosDeUnRecurso\", keyCondition: [{ attribute: \"recursoId\", operator: \"=\" }, { attribute: \"marca\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst indices = [...(tabla.gsis ?? []), ...(tabla.lsis ?? [])];\nassert.ok(indices.every((i) => i.projection.type !== \"ALL\"));\nconst usados = new Set(planes.map((p) => p.index));\nassert.ok(indices.every((i) => usados.has(i.name)));"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u3-3-2-lab-guiado-01",
+      "title": "Registro de eventos: del recorrido completo a las consultas por clave",
+      "statement": "Un servicio registra eventos de auditoría en una tabla de DynamoDB que aún no está creada, por lo que puedes elegir su clave primaria. Debe resolver cuatro patrones con consultas por clave y ninguno con un recorrido completo (Scan): (1) los eventos de un `usuarioId`, (2) los eventos de un `usuarioId` desde una `marca` (`>=`), (3) los eventos de un `tipo` desde una `marca` (`>=`), que debe devolver el atributo `detalle`, y (4) los eventos de un `recursoId` desde una `marca` (`>=`). Los patrones (1) y (2) deben resolverse sobre la tabla; el (3) y el (4) con índices globales. Ningún índice debe proyectar todos los atributos ni quedar sin usar. El código inicial exporta la tabla con defectos: corrígela con ayuda del arnés (`aws.dynamodb.validateTable` y `aws.dynamodb.planAccessPatterns`) sin cambiar el nombre del valor exportado (`export const tabla = { … }`). Recuerda: la forma del modelo de tabla y de los patrones (partitionKey, sortKey, gsis, lsis, projection; keyCondition con attribute y operator) es una convención del evaluador dynamodb; los conceptos de DynamoDB salen de las páginas oficiales.",
+      "concepts": [
+        "Query frente a Scan",
+        "GSI",
+        "proyección",
+        "patrón de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Sesiones de usuario con caducidad: un índice local para las vigentes.\nexport const tabla = {\n  partitionKey: \"usuarioId\",\n  sortKey: \"sesionId\",\n  lsis: [\n    { name: \"VigentesIndex\", sortKey: \"sesionId\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n};\n",
+      "solution": {
+        "code": "// Sesiones de usuario con caducidad: un índice local para las vigentes.\nexport const tabla = {\n  partitionKey: \"usuarioId\",\n  sortKey: \"sesionId\",\n  lsis: [\n    { name: \"VigentesIndex\", sortKey: \"expira\", projection: { type: \"INCLUDE\", attributes: [\"dispositivo\"] } },\n  ],\n  gsis: [\n    { name: \"DispositivoAccesoIndex\", partitionKey: \"dispositivo\", sortKey: \"ultimoAcceso\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la tabla es válida según el validador",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.dynamodb.validateTable(tabla), []);"
+          }
+        },
+        {
+          "name": "ningún patrón se queda sin resolver con una consulta por clave",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todasLasSesionesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"sesionConcreta\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"sesionId\", operator: \"=\" }] },\n  { name: \"sesionesVigentesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"expira\", operator: \">=\" }], requiredAttributes: [\"dispositivo\"] },\n  { name: \"sesionesDeUnDispositivo\", keyCondition: [{ attribute: \"dispositivo\", operator: \"=\" }, { attribute: \"ultimoAcceso\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.notStrictEqual(plan.operation, null, \"El patrón «\" + patrones[i].name + \"» solo se resolvería con un recorrido completo: \" + plan.problems.join(\" \"));\n});"
+          }
+        },
+        {
+          "name": "todos los atributos que piden los patrones están en la clave o en la proyección",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todasLasSesionesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"sesionConcreta\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"sesionId\", operator: \"=\" }] },\n  { name: \"sesionesVigentesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"expira\", operator: \">=\" }], requiredAttributes: [\"dispositivo\"] },\n  { name: \"sesionesDeUnDispositivo\", keyCondition: [{ attribute: \"dispositivo\", operator: \"=\" }, { attribute: \"ultimoAcceso\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.deepStrictEqual(plan.problems, [], \"Problemas en «\" + patrones[i].name + \"»\");\n});"
+          }
+        },
+        {
+          "name": "una sesión concreta se lee con la clave completa y las de un usuario con una consulta sobre la tabla",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todasLasSesionesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"sesionConcreta\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"sesionId\", operator: \"=\" }] },\n  { name: \"sesionesVigentesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"expira\", operator: \">=\" }], requiredAttributes: [\"dispositivo\"] },\n  { name: \"sesionesDeUnDispositivo\", keyCondition: [{ attribute: \"dispositivo\", operator: \"=\" }, { attribute: \"ultimoAcceso\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[1].operation, \"GetItem\");\nassert.strictEqual(planes[1].index, null);\nassert.strictEqual(planes[0].operation, \"Query\");\nassert.strictEqual(planes[0].index, null);"
+          }
+        },
+        {
+          "name": "las sesiones vigentes usan un índice local con expira como ordenación",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todasLasSesionesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"sesionConcreta\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"sesionId\", operator: \"=\" }] },\n  { name: \"sesionesVigentesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"expira\", operator: \">=\" }], requiredAttributes: [\"dispositivo\"] },\n  { name: \"sesionesDeUnDispositivo\", keyCondition: [{ attribute: \"dispositivo\", operator: \"=\" }, { attribute: \"ultimoAcceso\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[2].operation, \"Query\");\nconst local = (tabla.lsis ?? []).find((i) => i.name === planes[2].index);\nassert.ok(local, \"El patrón (3) debe resolverse con un índice local\");\nassert.strictEqual(local.sortKey, \"expira\");"
+          }
+        },
+        {
+          "name": "las sesiones de un dispositivo usan un índice global con dispositivo como partición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todasLasSesionesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"sesionConcreta\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"sesionId\", operator: \"=\" }] },\n  { name: \"sesionesVigentesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"expira\", operator: \">=\" }], requiredAttributes: [\"dispositivo\"] },\n  { name: \"sesionesDeUnDispositivo\", keyCondition: [{ attribute: \"dispositivo\", operator: \"=\" }, { attribute: \"ultimoAcceso\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[3].operation, \"Query\");\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[3].index);\nassert.ok(global, \"El patrón (4) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"dispositivo\");"
+          }
+        },
+        {
+          "name": "ningún índice proyecta todos los atributos y todos los índices los usa algún patrón",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"todasLasSesionesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }] },\n  { name: \"sesionConcreta\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"sesionId\", operator: \"=\" }] },\n  { name: \"sesionesVigentesDeUnUsuario\", keyCondition: [{ attribute: \"usuarioId\", operator: \"=\" }, { attribute: \"expira\", operator: \">=\" }], requiredAttributes: [\"dispositivo\"] },\n  { name: \"sesionesDeUnDispositivo\", keyCondition: [{ attribute: \"dispositivo\", operator: \"=\" }, { attribute: \"ultimoAcceso\", operator: \">=\" }] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst indices = [...(tabla.gsis ?? []), ...(tabla.lsis ?? [])];\nassert.ok(indices.every((i) => i.projection.type !== \"ALL\"));\nconst usados = new Set(planes.map((p) => p.index));\nassert.ok(indices.every((i) => usados.has(i.name)));"
+          }
+        },
+        {
+          "name": "la clave primaria de la tabla no ha cambiado",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(tabla.partitionKey, \"usuarioId\");\nassert.strictEqual(tabla.sortKey, \"sesionId\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u3-3-2-lab-autonomo-01",
+      "title": "Sesiones con caducidad: índice local por vigencia e índice global por dispositivo",
+      "statement": "Un servicio guarda sesiones de usuario en una tabla de DynamoDB con clave primaria `usuarioId` (partición) y `sesionId` (ordenación). Cada sesión lleva un atributo numérico `expira` (hora de caducidad en segundos de época Unix, que también se usa como atributo de TTL). Debe resolver cuatro patrones con consultas por clave y ninguno con un recorrido completo: (1) todas las sesiones de un usuario, (2) una sesión concreta de un usuario, (3) las sesiones vigentes de un usuario (`expira` con `>=`), que debe devolver el `dispositivo`, y (4) las sesiones de un `dispositivo` desde un `ultimoAcceso` (`>=`). El patrón (3) debe resolverse con un índice local y el (4) con un índice global sin proyectar atributos de más. Ningún índice debe proyectar todos los atributos ni quedar sin usar, y la clave primaria no puede cambiar. Piensa qué exige la guía a la clave de ordenación de un índice local. El código inicial exporta la tabla con varios defectos: corrígelos sin cambiar el nombre del valor exportado (`export const tabla = { … }`). Recuerda: la forma del modelo es una convención del evaluador dynamodb; los conceptos de DynamoDB salen de las páginas oficiales.",
+      "concepts": [
+        "TTL",
+        "LSI",
+        "GSI",
+        "proyección"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Hacer el filtro del Scan más estricto",
+            "explanation": "Descartada: el filtro se aplica después de leer y no reduce la capacidad consumida."
+          },
+          {
+            "id": "b",
+            "text": "Subir la memoria de la función que llama",
+            "explanation": "Descartada: no cambia la capacidad que consume el Scan."
+          },
+          {
+            "id": "c",
+            "text": "Diseñar la clave para usar Query con el cliente como partición",
+            "explanation": "Es la correcta: Query lee solo los elementos de esa partición."
+          },
+          {
+            "id": "d",
+            "text": "Repetir el Scan con lecturas fuertemente consistentes",
+            "explanation": "Descartada: consumiría el doble de capacidad."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-01",
+      "title": "Cambiar un Scan con filtro por una consulta",
+      "statement": "Una aplicación usa Scan con un filtro para obtener los pedidos de un cliente y consume mucha capacidad de lectura. ¿Qué cambio es el MÁS adecuado?",
+      "concepts": [
+        "Query frente a Scan"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Consume solo la capacidad de los elementos devueltos",
+            "explanation": "Descartada: se leen todos los elementos de la consulta antes de filtrar."
+          },
+          {
+            "id": "b",
+            "text": "Consume la misma capacidad que sin el filtro",
+            "explanation": "Es la correcta: el filtro se aplica después de leer los elementos."
+          },
+          {
+            "id": "c",
+            "text": "Consume la mitad de la capacidad",
+            "explanation": "Descartada: no hay ninguna reducción proporcional."
+          },
+          {
+            "id": "d",
+            "text": "No consume capacidad de lectura",
+            "explanation": "Descartada: toda lectura consume capacidad."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-02",
+      "title": "El filtro no abarata la lectura",
+      "statement": "Una consulta Query con un filtro devuelve pocos elementos. ¿Cómo afecta el filtro al consumo de lectura con MAYOR probabilidad?",
+      "concepts": [
+        "filtro",
+        "capacidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Repetir la solicitud con ExclusiveStartKey igual a ese valor",
+            "explanation": "Es la correcta: así continúa desde donde terminó la página anterior."
+          },
+          {
+            "id": "b",
+            "text": "Repetir la misma solicitud sin cambios",
+            "explanation": "Descartada: devolvería la primera página otra vez."
+          },
+          {
+            "id": "c",
+            "text": "Subir el límite de la respuesta a 10 MB",
+            "explanation": "Descartada: una solicitud lee como máximo 1 MB."
+          },
+          {
+            "id": "d",
+            "text": "Cambiar a un Scan completo",
+            "explanation": "Descartada: tampoco evita la paginación."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-03",
+      "title": "Obtener el resto de los resultados",
+      "statement": "Una consulta devuelve LastEvaluatedKey en su respuesta. ¿Qué debe hacer la aplicación para obtener el resto de la forma MÁS correcta?",
+      "concepts": [
+        "LastEvaluatedKey",
+        "paginación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un Scan previo en cada escritura",
+            "explanation": "Descartada: es caro y no es atómico con la escritura."
+          },
+          {
+            "id": "b",
+            "text": "Usar BatchWriteItem en lugar de PutItem",
+            "explanation": "Descartada: no añade ninguna condición sobre la existencia."
+          },
+          {
+            "id": "c",
+            "text": "Activar el TTL sobre la clave",
+            "explanation": "Descartada: TTL solo borra elementos caducados."
+          },
+          {
+            "id": "d",
+            "text": "Una expresión de condición con attribute_not_exists sobre la clave",
+            "explanation": "Es la correcta: la escritura solo procede si no existe el elemento."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-04",
+      "title": "No pisar un elemento existente",
+      "statement": "Una aplicación debe evitar que un PutItem sobrescriba un elemento con la misma clave. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "attribute_not_exists",
+        "condición"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "BatchWriteItem, que agrupa varias escrituras",
+            "explanation": "Descartada: algunas acciones pueden tener éxito y otras no."
+          },
+          {
+            "id": "b",
+            "text": "Dos PutItem seguidos desde el código",
+            "explanation": "Descartada: el segundo puede fallar tras el primero."
+          },
+          {
+            "id": "c",
+            "text": "TransactWriteItems, que las agrupa de forma atómica",
+            "explanation": "Es la correcta: todas las acciones se completan o ninguna."
+          },
+          {
+            "id": "d",
+            "text": "Un Query seguido de un PutItem",
+            "explanation": "Descartada: una lectura no hace atómicas las escrituras."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-05",
+      "title": "Dos escrituras que van juntas",
+      "statement": "Dos escrituras en tablas distintas deben ocurrir ambas o ninguna. ¿Qué operación es la MÁS adecuada?",
+      "concepts": [
+        "TransactWriteItems",
+        "atomicidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una función nocturna que haga Scan y DeleteItem",
+            "explanation": "Descartada: consume lectura y escritura."
+          },
+          {
+            "id": "b",
+            "text": "Habilitar TTL con un atributo numérico en segundos de época Unix",
+            "explanation": "Es la correcta: DynamoDB borra los elementos expirados sin consumir escritura."
+          },
+          {
+            "id": "c",
+            "text": "Un atributo de texto con la fecha ISO como atributo de TTL",
+            "explanation": "Descartada: los atributos que no son Número se ignoran."
+          },
+          {
+            "id": "d",
+            "text": "Un índice global sobre la fecha de caducidad",
+            "explanation": "Descartada: un índice no borra elementos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-06",
+      "title": "Borrar sesiones caducadas sin gastar escritura",
+      "statement": "Las sesiones deben eliminarse al caducar sin consumir capacidad de escritura. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "TTL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una condición de clave puede usar cualquier atributo no clave",
+            "explanation": "No cumple: solo las claves de la tabla o del índice."
+          },
+          {
+            "id": "b",
+            "text": "Un Scan lee todos los elementos de la tabla o del índice y filtra después",
+            "explanation": "Cumple: el filtro se aplica tras la lectura."
+          },
+          {
+            "id": "c",
+            "text": "Un filtro de Scan reduce la capacidad de lectura consumida",
+            "explanation": "No cumple: se consume la misma capacidad con o sin filtro."
+          },
+          {
+            "id": "d",
+            "text": "Una página de resultados puede superar 1 MB",
+            "explanation": "No cumple: una solicitud devuelve como máximo 1 MB."
+          },
+          {
+            "id": "e",
+            "text": "Una consulta Query exige igualdad sobre la clave de partición",
+            "explanation": "Cumple: es la condición obligatoria de la clave."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-07",
+      "title": "Dos hechos sobre Query y Scan",
+      "statement": "Un equipo compara Query y Scan. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Query",
+        "Scan"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una transacción de escritura agrupa hasta 100 acciones en una operación atómica",
+            "explanation": "Cumple: es el límite de acciones por transacción."
+          },
+          {
+            "id": "b",
+            "text": "Un token de cliente de una transacción vale indefinidamente",
+            "explanation": "No cumple: es válido durante 10 minutos tras terminar la solicitud."
+          },
+          {
+            "id": "c",
+            "text": "Las transacciones pueden usar índices",
+            "explanation": "No cumple: no se pueden realizar mediante índices."
+          },
+          {
+            "id": "d",
+            "text": "TTL borra el elemento en el segundo exacto en que expira",
+            "explanation": "No cumple: puede tardar días, y hasta entonces el elemento puede aparecer."
+          },
+          {
+            "id": "e",
+            "text": "TTL borra los elementos expirados normalmente en unos días, sin consumir escritura",
+            "explanation": "Cumple: el borrado no es inmediato."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-3-2-quiz-08",
+      "title": "Dos hechos sobre transacciones y TTL",
+      "statement": "Un equipo repasa transacciones y TTL. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "TransactWriteItems",
+        "TTL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Query",
+            "definition": "Lee los elementos de una clave de partición con igualdad y orden opcional"
+          },
+          {
+            "id": "p2",
+            "term": "Scan",
+            "definition": "Lee cada elemento de la tabla o del índice y filtra después"
+          },
+          {
+            "id": "p3",
+            "term": "Expresión de filtro",
+            "definition": "Se aplica tras leer y no reduce la capacidad consumida"
+          },
+          {
+            "id": "p4",
+            "term": "LastEvaluatedKey",
+            "definition": "Indica que hay más páginas; se usa como ExclusiveStartKey"
+          },
+          {
+            "id": "p5",
+            "term": "attribute_not_exists",
+            "definition": "Condición que evita sobrescribir un elemento con la misma clave"
+          },
+          {
+            "id": "p6",
+            "term": "TransactWriteItems",
+            "definition": "Hasta 100 acciones atómicas: todas o ninguna"
+          },
+          {
+            "id": "p7",
+            "term": "Token de cliente",
+            "definition": "Hace idempotente una transacción durante 10 minutos"
+          },
+          {
+            "id": "p8",
+            "term": "TTL",
+            "definition": "Atributo Número en segundos de época; borra sin consumir escritura"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada concepto con su significado. Si dudas, recuerda: Query usa la clave, Scan lee todo, el filtro no ahorra capacidad y TTL borra sin gastar escritura.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Query y Scan",
+              "Filtros y paginación",
+              "Escrituras condicionales y transacciones",
+              "Caducidad con TTL"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u3-3-2-memoria-01",
+      "title": "Consultas, condiciones y TTL: concepto y significado",
+      "statement": "Empareja cada concepto de DynamoDB para desarrolladores con lo que significa.",
+      "concepts": [
+        "Query",
+        "TTL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C5"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-3-2-reflexion-01",
+      "title": "Reflexión: cómo leería y escribiría en DynamoDB",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una que guarda sesiones o eventos) y escribe un registro breve de decisión sobre cómo leería y escribiría en DynamoDB, en 5 a 7 líneas:\n\n1) Decisión: qué lecturas harías con Query o GetItem, qué escrituras serían condicionales o transaccionales y si usarías TTL, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, un Scan con filtro o un borrado programado) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (índices, paginación, tratamiento de errores de condición).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Optimización de costes) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, la operación y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "Query",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-query-scan.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 20
+    }
+  ]
+}
