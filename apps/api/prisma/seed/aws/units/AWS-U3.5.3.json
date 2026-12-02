@@ -1,0 +1,1275 @@
+{
+  "code": "AWS-U3.5.3",
+  "lessons": [
+    {
+      "slug": "aws-u3-5-3-cifrado-desde-codigo-kms-generatedatakey-y-cifrado-del-lado-del-cliente",
+      "title": "Cifrado desde código: KMS (GenerateDataKey) y cifrado del lado del cliente",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-kms-que-es",
+          "order": 0,
+          "note": "Qué es AWS KMS."
+        },
+        {
+          "resourceSlug": "aws-kms-conceptos",
+          "order": 1,
+          "note": "Claves de KMS y sus conceptos."
+        },
+        {
+          "resourceSlug": "aws-kms-cifrar",
+          "order": 2,
+          "note": "Encrypt: cifra hasta 4.096 bytes con una clave de KMS."
+        },
+        {
+          "resourceSlug": "aws-kms-generar-clave-de-datos",
+          "order": 3,
+          "note": "GenerateDataKey: clave de datos en texto plano y cifrada."
+        },
+        {
+          "resourceSlug": "aws-kms-contexto-de-cifrado",
+          "order": 4,
+          "note": "Contexto de cifrado: datos autenticados adicionales, no secretos."
+        },
+        {
+          "resourceSlug": "aws-encryption-sdk-que-es",
+          "order": 5,
+          "note": "AWS Encryption SDK: biblioteca de cifrado del lado del cliente."
+        },
+        {
+          "resourceSlug": "aws-s3-opciones-de-cifrado",
+          "order": 6,
+          "note": "Opciones de cifrado de S3: del lado del servidor y del cliente."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 7,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "AWS KMS guarda las claves y nunca las entrega en claro, pero una aplicación necesita cifrar datos de cualquier tamaño. La solución es el cifrado de sobre: KMS genera una clave de datos, la aplicación cifra localmente con ella y guarda junto a los datos la clave de datos cifrada por KMS. El contexto de cifrado añade datos autenticados que no son secretos, y el AWS Encryption SDK empaqueta todo esto como cifrado del lado del cliente. En el examen DVA-C03, dominio 2, en la tarea de implementar cifrado y gestionar datos sensibles, el enunciado describe los datos y quién debe cifrar y tú eliges la operación y el modelo. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Encrypt: cifra hasta 4.096 bytes con una clave de KMS; para datos pequeños como una contraseña.",
+            "GenerateDataKey: devuelve una clave de datos en texto plano y una copia cifrada; clave de KMS simétrica.",
+            "Cifrado de sobre: datos cifrados con la clave de datos; clave de datos cifrada con la clave de KMS y guardada con los datos.",
+            "Contexto de cifrado: pares no secretos ligados al texto cifrado; se exige el mismo al descifrar; visible en CloudTrail.",
+            "AWS Encryption SDK: cifrado del lado del cliente; clave de datos única por objeto; mensaje con datos y clave cifrada.",
+            "S3 del lado del servidor: SSE-S3 (predeterminado), SSE-KMS, DSSE-KMS y SSE-C.",
+            "S3 del lado del cliente: cifras tú antes de subir y gestionas el proceso y las claves."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Encrypt, GenerateDataKey y cifrado de sobre",
+          "text": "La operación Encrypt cifra con una clave de KMS hasta 4.096 bytes de texto plano, suficiente para un identificador personal o una contraseña; no hace falta usarla para cifrar una clave de datos. Para datos mayores se usa el cifrado de sobre: GenerateDataKey devuelve una clave de datos simétrica única con una copia en texto plano y otra cifrada bajo la clave de KMS que se indica (debe ser simétrica; no se admite una asimétrica). La aplicación cifra los datos localmente con la copia en texto plano y guarda la copia cifrada junto con los datos cifrados. Para descifrar, primero se pide a KMS que descifre la clave de datos y después se descifran los datos. Así no se envían los datos a KMS y la clave en texto plano no se guarda."
+        },
+        {
+          "type": "paragraph",
+          "title": "Contexto de cifrado y AWS Encryption SDK",
+          "text": "El contexto de cifrado es un conjunto de pares clave-valor no secretos que se ligan criptográficamente al texto cifrado: hace falta el mismo contexto para descifrar. No se cifra y aparece en texto plano en los registros de CloudTrail, por lo que no debe contener información sensible; conviene que describa los datos (por ejemplo, parte de la ruta de un archivo, o el identificador del volumen que usa EBS). El AWS Encryption SDK es una biblioteca de cifrado del lado del cliente, gratuita y de código abierto, que decide el algoritmo y el modo, genera por defecto una clave de datos única por cada objeto, protege esas claves con una o más claves de envoltura (por ejemplo una clave de KMS y una de un HSM propio) y guarda datos y clave de datos cifrada en un mensaje con formato definido. No exige una cuenta de AWS salvo que se usen claves de KMS."
+        },
+        {
+          "type": "paragraph",
+          "title": "Cifrado en S3",
+          "text": "SSE-S3, el cifrado del lado del servidor con claves administradas por S3, es la configuración predeterminada de todos los buckets, y desde el 5 de enero de 2023 los objetos nuevos se cifran automáticamente sin coste adicional. Se puede pedir otro tipo en cada petición PUT, SSE-KMS, DSSE-KMS (doble capa) o SSE-C (claves aportadas por el cliente), o cambiar la configuración predeterminada del bucket a SSE-KMS o DSSE-KMS; ese cambio no altera el cifrado de los objetos que ya existían (para eso se usan operaciones por lotes de S3). Con el cifrado del lado del cliente, tú cifras los datos y subes los datos ya cifrados; gestionas el proceso, las claves y las herramientas."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una aplicación con archivos y datos personales",
+          "text": "Una aplicación guarda informes grandes y números de documento. Paso 1: para el número de documento, de pocos bytes, usa Encrypt con una clave de KMS. Paso 2: para los informes de varios MB, pide una clave de datos con GenerateDataKey, cifra el informe localmente con la copia en texto plano y guarda la copia cifrada junto con el informe. Paso 3: añade un contexto de cifrado con el identificador del informe, no con datos personales. Paso 4: si no quiere depender de KMS para el proceso, usa el AWS Encryption SDK. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Un cifrado de sobre como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const sobre = {\n  claveDeKMS: \"alias/informes\",\n  datosCifrados: \"...\",\n  claveDeDatosCifrada: \"...\",\n  contexto: { informe: \"2026-q4\" },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Cifrado de sobre",
+          "code": "flowchart TB\n  G[\"GenerateDataKey con la clave de KMS\"] --> P[\"Clave de datos en texto plano\"]\n  G --> C[\"Clave de datos cifrada\"]\n  P --> E[\"Cifra los datos localmente\"]\n  E --> S[\"Guarda datos cifrados + clave de datos cifrada\"]\n  C --> S"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar Encrypt para datos grandes",
+          "text": "El enunciado describe un archivo de varios MB y ofrece cifrarlo con Encrypt por ser la operación más directa. Comprueba primero el tamaño: Encrypt admite hasta 4.096 bytes; para más se usa una clave de datos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: guardar la clave de datos en texto plano",
+          "text": "Causa: almacenar junto a los datos la copia sin cifrar. Consecuencia: cualquiera que lea los datos tiene también la clave. Solución: guarda solo la clave de datos cifrada y descarta la plana tras usarla."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: poner datos sensibles en el contexto de cifrado",
+          "text": "Causa: incluir un documento o una contraseña como valor del contexto. Consecuencia: el contexto aparece en texto plano en CloudTrail. Solución: usa un contexto que describa los datos sin revelarlos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: cifrar datos grandes con Encrypt",
+          "text": "Causa: enviar un archivo entero a KMS. Consecuencia: supera los 4.096 bytes y falla. Solución: usa GenerateDataKey y cifra localmente con la clave de datos."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre Encrypt, cifrado de sobre con GenerateDataKey, SSE de S3 y cifrado del lado del cliente, y manejar el contexto de cifrado sin exponer datos. Esta unidad prepara el examen DVA-C03, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la operación y el dato que la determina. Explica con tus palabras el diagrama «Cifrado de sobre». Después responde: ¿por qué la clave de datos en texto plano no se guarda junto a los datos?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El cifrado de sobre que filtra la clave en texto plano»: la función devuelve también la clave sin cifrar. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El descifrado que depende del orden del contexto». Decide cuándo se acepta un contexto. Criterio de paso: las pruebas pasan y justificas la regla con la página del contexto de cifrado."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de cifrado desde código. Audítala en «Auditar una guía de cifrado desde código generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué límite tiene Encrypt, qué devuelve GenerateDataKey, qué se guarda con los datos cifrados, qué es y qué no debe llevar el contexto de cifrado y cuál es el cifrado predeterminado de S3. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una aplicación debe cifrar un documento de 2 GB y poder descifrarlo años después aunque cambie de proveedor de claves. Decide qué usarías y qué guardarías. Pregunta de cierre: un compañero registra el contexto de cifrado con el número de tarjeta del cliente; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cifra con una clave de KMS hasta 4.096 bytes de texto plano, por ejemplo un identificador personal o una contraseña. No hace falta usarla para cifrar una clave de datos. Para cifrar datos mayores se usa una clave de datos (cifrado de sobre)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-3-tarjeta-01",
+      "title": "Tarjeta: Encrypt y su límite",
+      "statement": "¿Para qué sirve la operación Encrypt de KMS y qué límite tiene?",
+      "concepts": [
+        "Encrypt",
+        "4.096 bytes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Devuelve una clave de datos simétrica única para usar fuera de KMS: una copia en texto plano y otra cifrada con la clave de KMS que indicas (simétrica; no se admite una asimétrica). Cifras los datos localmente con la copia en texto plano y guardas la copia cifrada junto con los datos cifrados."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-3-tarjeta-02",
+      "title": "Tarjeta: GenerateDataKey",
+      "statement": "¿Qué devuelve GenerateDataKey y cómo se usa?",
+      "concepts": [
+        "GenerateDataKey",
+        "clave de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los datos se cifran con una clave de datos y esa clave se cifra con una clave de KMS. Se guarda la clave de datos cifrada con los datos cifrados; para leerlos, KMS descifra primero la clave de datos y esta descifra los datos. Evita enviar datos grandes a KMS."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-3-tarjeta-03",
+      "title": "Tarjeta: cifrado de sobre",
+      "statement": "¿En qué consiste el cifrado de sobre?",
+      "concepts": [
+        "cifrado de sobre",
+        "clave de KMS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Pares clave-valor no secretos que quedan ligados criptográficamente al texto cifrado: hace falta el mismo contexto para descifrar. No se cifra y aparece en texto plano en los registros de CloudTrail, así que no debe llevar datos sensibles; conviene que describa los datos (por ejemplo, parte de la ruta del archivo)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-3-tarjeta-04",
+      "title": "Tarjeta: contexto de cifrado",
+      "statement": "¿Qué es el contexto de cifrado?",
+      "concepts": [
+        "contexto de cifrado",
+        "CloudTrail"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es una biblioteca de cifrado del lado del cliente gratuita (Apache 2.0). Elige el algoritmo y el modo, genera por defecto una clave de datos única por objeto, la protege con una o más claves de envoltura y guarda los datos cifrados y la clave de datos cifrada en un mensaje con formato definido. No depende de ningún servicio de AWS."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-3-tarjeta-05",
+      "title": "Tarjeta: AWS Encryption SDK",
+      "statement": "¿Qué hace el AWS Encryption SDK?",
+      "concepts": [
+        "Encryption SDK",
+        "clave de envoltura"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Del lado del servidor: SSE-S3 (predeterminado en todos los buckets; los objetos nuevos se cifran automáticamente), SSE-KMS, DSSE-KMS (doble capa) y SSE-C (claves del cliente). Del lado del cliente: cifras tú antes de subir y gestionas el proceso, las claves y las herramientas. Cambiar el cifrado predeterminado no cambia los objetos existentes."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-5-3-tarjeta-06",
+      "title": "Tarjeta: cifrado en S3",
+      "statement": "¿Qué opciones de cifrado ofrece S3?",
+      "concepts": [
+        "SSE-S3",
+        "SSE-KMS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Clave = { plana: string; cifrada: string };\n\nexport function cifrarObjeto(datos: string, generarClave: () => Clave, cifrarDatos: (datos: string, clavePlana: string) => string) {\n  const clave = generarClave();\n  const datosCifrados = cifrarDatos(datos, clave.plana);\n  return { datosCifrados, claveCifrada: clave.cifrada, clavePlana: clave.plana };\n}\n",
+      "solution": {
+        "code": "type Clave = { plana: string; cifrada: string };\n\nexport function cifrarObjeto(datos: string, generarClave: () => Clave, cifrarDatos: (datos: string, clavePlana: string) => string) {\n  const clave = generarClave();\n  const datosCifrados = cifrarDatos(datos, clave.plana);\n  return { datosCifrados, claveCifrada: clave.cifrada };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "¿Qué debe guardarse junto a los datos cifrados: la clave en texto plano o la cifrada?"
+        },
+        {
+          "level": 2,
+          "text": "Junto a los datos solo se guarda la clave de datos cifrada. La copia en texto plano se usa para cifrar y no debe salir de la función."
+        },
+        {
+          "level": 3,
+          "text": "Quita clavePlana del objeto que devuelve la función y deja datosCifrados y claveCifrada."
+        }
+      ],
+      "tests": [
+        {
+          "name": "devuelve solo los datos cifrados y la clave cifrada",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = cifrarObjeto(\"hola\", () => ({ plana: \"P\", cifrada: \"C\" }), (d, k) => d + \"|\" + k);\nassert.deepStrictEqual(Object.keys(r).sort(), [\"claveCifrada\", \"datosCifrados\"]);\nassert.strictEqual(r.claveCifrada, \"C\");"
+          }
+        },
+        {
+          "name": "cifra los datos con la clave en texto plano",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const r = cifrarObjeto(\"hola\", () => ({ plana: \"P\", cifrada: \"C\" }), (d, k) => d + \"|\" + k);\nassert.strictEqual(r.datosCifrados, \"hola|P\");"
+          }
+        },
+        {
+          "name": "pide una clave nueva por cada objeto",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "let n = 0;\nconst gen = () => { n++; return { plana: \"P\" + n, cifrada: \"C\" + n }; };\nconst a = cifrarObjeto(\"a\", gen, (d, k) => d + k);\nconst b = cifrarObjeto(\"b\", gen, (d, k) => d + k);\nassert.strictEqual(n, 2);\nassert.notStrictEqual(a.claveCifrada, b.claveCifrada);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-5-3-debug-01",
+      "title": "El cifrado de sobre que filtra la clave en texto plano",
+      "statement": "La función `cifrarObjeto` implementa un cifrado de sobre. Recibe los `datos`, la función `generarClave()` (que simula GenerateDataKey y devuelve `{ plana, cifrada }`) y la función `cifrarDatos(datos, clavePlana)`. Debe llamar a `generarClave` una vez, cifrar los datos con la clave plana y devolver SOLO `{ datosCifrados, claveCifrada }`, para guardarlos juntos: la clave en texto plano no debe salir de la función. Hoy la devuelve también. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "cifrado de sobre",
+        "GenerateDataKey"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Paquete = { texto: string; contexto: Record<string, string> };\n\nexport function descifrar(paquete: Paquete, contexto: Record<string, string>): string {\n  if (JSON.stringify(paquete.contexto) !== JSON.stringify(contexto)) {\n    throw new Error(\"El contexto no coincide\");\n  }\n  return paquete.texto;\n}\n",
+      "solution": {
+        "code": "type Paquete = { texto: string; contexto: Record<string, string> };\n\nexport function descifrar(paquete: Paquete, contexto: Record<string, string>): string {\n  const a = Object.keys(paquete.contexto).sort();\n  const b = Object.keys(contexto).sort();\n  const igual = a.length === b.length && a.every((clave, i) => clave === b[i] && paquete.contexto[clave] === contexto[clave]);\n  if (!igual) {\n    throw new Error(\"El contexto no coincide\");\n  }\n  return paquete.texto;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "descifra con el mismo contexto",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const p = { texto: \"secreto\", contexto: { depto: \"10103\", tipo: \"nomina\" } };\nassert.strictEqual(descifrar(p, { depto: \"10103\", tipo: \"nomina\" }), \"secreto\");"
+          }
+        },
+        {
+          "name": "el orden de las claves no importa",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const p = { texto: \"secreto\", contexto: { depto: \"10103\", tipo: \"nomina\" } };\nassert.strictEqual(descifrar(p, { tipo: \"nomina\", depto: \"10103\" }), \"secreto\");"
+          }
+        },
+        {
+          "name": "un par distinto, ausente o sobrante rechaza el descifrado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = { texto: \"x\", contexto: { depto: \"10103\" } };\nassert.throws(() => descifrar(p, { depto: \"99999\" }), { message: \"El contexto no coincide\" });\nassert.throws(() => descifrar(p, {}), { message: \"El contexto no coincide\" });\nassert.throws(() => descifrar(p, { depto: \"10103\", extra: \"1\" }), { message: \"El contexto no coincide\" });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-5-3-debug-02",
+      "title": "El descifrado que depende del orden del contexto",
+      "statement": "La función `descifrar` simula el descifrado con contexto de cifrado. Recibe un `paquete` (con su `texto` y el `contexto` con el que se cifró) y el `contexto` que se ofrece al descifrar. Debe devolver el texto solo si ambos contextos tienen exactamente los mismos pares clave-valor, sin importar el orden de las claves; si no coinciden (falta un par, sobra uno o cambia un valor) lanza un error con el mensaje `El contexto no coincide`. Hoy compara el texto serializado y falla si el orden cambia. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "contexto de cifrado",
+        "descifrado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de cifrado desde código (borrador generado por un asistente)\nEscenario: una aplicación cifra archivos grandes y datos personales pequeños antes de guardarlos.\n1. La operación Encrypt de KMS cifra hasta 4.096 bytes; para datos mayores se usa una clave de datos.\n2. GenerateDataKey devuelve solo la copia cifrada de la clave de datos.\n3. La clave de datos en texto plano debe guardarse junto a los datos cifrados para poder descifrarlos.\n4. El contexto de cifrado no es secreto y aparece en texto plano en los registros de CloudTrail.\n5. El AWS Encryption SDK genera por defecto una clave de datos única para cada objeto que cifra.\n6. Con el cifrado del lado del cliente, S3 gestiona las claves y el proceso de cifrado.\n7. SSE-S3 es la configuración de cifrado predeterminada de los buckets de S3."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Límite de Encrypt",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: Encrypt cifra hasta 4.096 bytes; los datos mayores se cifran con una clave de datos."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "GenerateDataKey solo cifrada",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: GenerateDataKey devuelve una copia de la clave de datos en texto plano y otra cifrada con la clave de KMS."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Guardar la clave en texto plano",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: junto a los datos se guarda la clave de datos cifrada; la copia en texto plano se usa para cifrar y no se almacena."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Contexto de cifrado",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el contexto no es secreto, no se cifra y aparece en texto plano en CloudTrail, por lo que no debe llevar datos sensibles."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Clave de datos única por objeto",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el AWS Encryption SDK genera por defecto una clave de datos única para cada objeto que cifra."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Cifrado del lado del cliente en S3",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: con cifrado del lado del cliente cifras tú antes de subir y gestionas el proceso, las claves y las herramientas."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Cifrado predeterminado de S3",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: SSE-S3 es la configuración de cifrado predeterminada de todos los buckets y los objetos nuevos se cifran automáticamente."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-5-3-auditoria-01",
+      "title": "Auditar una guía de cifrado desde código generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre cifrado con KMS y del lado del cliente. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "KMS",
+        "cifrado de sobre",
+        "cifrado del lado del cliente"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Pedir una clave de datos con GenerateDataKey, cifrar localmente y guardar la clave cifrada",
+            "explanation": "Es la correcta: es el cifrado de sobre para datos grandes."
+          },
+          {
+            "id": "b",
+            "text": "Enviar los 50 MB a Encrypt en una sola llamada",
+            "explanation": "Descartada: Encrypt cifra como máximo 4.096 bytes."
+          },
+          {
+            "id": "c",
+            "text": "Guardar la clave de datos en texto plano junto al archivo",
+            "explanation": "Descartada: dejaría la clave al descubierto."
+          },
+          {
+            "id": "d",
+            "text": "Compartir la clave de KMS con la aplicación como un archivo",
+            "explanation": "Descartada: las claves de KMS no salen de KMS."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-01",
+      "title": "Cifrar un archivo grande con una clave de KMS",
+      "statement": "Una aplicación debe cifrar un archivo de 50 MB protegido por una clave de KMS. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "cifrado de sobre",
+        "GenerateDataKey"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "1 MB de texto plano",
+            "explanation": "Descartada: supera el límite de Encrypt."
+          },
+          {
+            "id": "b",
+            "text": "64 KB de texto plano",
+            "explanation": "Descartada: supera el límite de Encrypt."
+          },
+          {
+            "id": "c",
+            "text": "4 GB de texto plano",
+            "explanation": "Descartada: supera con mucho el límite de Encrypt."
+          },
+          {
+            "id": "d",
+            "text": "4.096 bytes de texto plano",
+            "explanation": "Es la correcta: es el límite de la operación Encrypt."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-02",
+      "title": "Tamaño máximo de Encrypt",
+      "statement": "Un equipo planea cifrar un identificador personal directamente con Encrypt. ¿Cuál es el MÁXIMO de texto plano que admite esa operación?",
+      "concepts": [
+        "Encrypt",
+        "4.096 bytes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Solo la clave de datos ya cifrada por KMS",
+            "explanation": "Descartada: devuelve también la copia en texto plano."
+          },
+          {
+            "id": "b",
+            "text": "La clave de KMS entera en texto plano",
+            "explanation": "Descartada: las claves de KMS no salen de KMS."
+          },
+          {
+            "id": "c",
+            "text": "Una clave de datos plana y una copia cifrada",
+            "explanation": "Es la correcta: la plana cifra los datos y la cifrada se guarda con ellos."
+          },
+          {
+            "id": "d",
+            "text": "Los datos del cliente ya cifrados",
+            "explanation": "Descartada: no cifra datos: genera claves."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-03",
+      "title": "Qué devuelve GenerateDataKey",
+      "statement": "Un desarrollador llama a GenerateDataKey con una clave simétrica de KMS. ¿Qué devuelve con MAYOR exactitud?",
+      "concepts": [
+        "GenerateDataKey"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Incluir la contraseña del usuario para reforzarlo",
+            "explanation": "Descartada: quedaría visible en los registros."
+          },
+          {
+            "id": "b",
+            "text": "Describir los datos y no incluir información sensible",
+            "explanation": "Es la correcta: el contexto aparece en texto plano en CloudTrail."
+          },
+          {
+            "id": "c",
+            "text": "Cifrarlo con otra clave antes de usarlo",
+            "explanation": "Descartada: el contexto no se cifra."
+          },
+          {
+            "id": "d",
+            "text": "Dejarlo vacío siempre, porque no sirve de nada",
+            "explanation": "Descartada: se liga al texto cifrado y se exige al descifrar."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-04",
+      "title": "Qué poner en el contexto de cifrado",
+      "statement": "Un equipo diseña el contexto de cifrado de sus operaciones. ¿Qué enfoque es el MÁS acertado?",
+      "concepts": [
+        "contexto de cifrado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El AWS Encryption SDK, con una clave de datos única por objeto",
+            "explanation": "Es la correcta: es una biblioteca de cifrado del lado del cliente."
+          },
+          {
+            "id": "b",
+            "text": "Cifrado SSE-S3 en el servidor",
+            "explanation": "Descartada: es cifrado del lado del servidor, no del cliente."
+          },
+          {
+            "id": "c",
+            "text": "Un algoritmo casero con una clave en el código",
+            "explanation": "Descartada: evita las buenas prácticas y expone la clave."
+          },
+          {
+            "id": "d",
+            "text": "Una política de bucket que oculte el objeto",
+            "explanation": "Descartada: no cifra los datos."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-05",
+      "title": "Cifrar en el cliente antes de subir",
+      "statement": "Una aplicación debe cifrar los datos en el cliente antes de subirlos a S3 con buenas prácticas ya resueltas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Encryption SDK"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Sin cifrar, hasta que se configure uno",
+            "explanation": "Descartada: los objetos nuevos se cifran automáticamente."
+          },
+          {
+            "id": "b",
+            "text": "SSE-C, con una clave del cliente",
+            "explanation": "Descartada: exige que el cliente aporte la clave."
+          },
+          {
+            "id": "c",
+            "text": "Cifrado del lado del cliente",
+            "explanation": "Descartada: exige cifrar antes de subir."
+          },
+          {
+            "id": "d",
+            "text": "SSE-S3, el cifrado predeterminado de los buckets",
+            "explanation": "Es la correcta: los objetos nuevos se cifran automáticamente con él."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-06",
+      "title": "Cifrado de un objeto nuevo sin configurar nada",
+      "statement": "Se sube un objeto nuevo a un bucket sin indicar ningún cifrado. ¿Con qué cifrado queda protegido con MAYOR probabilidad?",
+      "concepts": [
+        "SSE-S3"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "No se puede usar una clave asimétrica de KMS para cifrar claves de datos",
+            "explanation": "Cumple: debe ser una clave simétrica de cifrado."
+          },
+          {
+            "id": "b",
+            "text": "Encrypt es la forma recomendada de cifrar claves de datos",
+            "explanation": "No cumple: no hace falta usar Encrypt para cifrar una clave de datos."
+          },
+          {
+            "id": "c",
+            "text": "GenerateDataKey devuelve la clave de datos en texto plano y una copia cifrada",
+            "explanation": "Cumple: la plana cifra los datos y la cifrada se guarda con ellos."
+          },
+          {
+            "id": "d",
+            "text": "El contexto de cifrado va cifrado dentro del texto cifrado",
+            "explanation": "No cumple: no se cifra y aparece en CloudTrail."
+          },
+          {
+            "id": "e",
+            "text": "La clave de datos en texto plano debe guardarse con los datos",
+            "explanation": "No cumple: se guarda la clave cifrada."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-07",
+      "title": "Dos hechos sobre el cifrado de sobre",
+      "statement": "Un equipo revisa su cifrado de sobre. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "cifrado de sobre"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "SSE-S3 es una opción que debe activarse bucket a bucket",
+            "explanation": "No cumple: es la configuración predeterminada de todos los buckets."
+          },
+          {
+            "id": "b",
+            "text": "El cifrado del lado del cliente lo hace S3 al recibir el objeto",
+            "explanation": "No cumple: lo hace el cliente antes de subir."
+          },
+          {
+            "id": "c",
+            "text": "Con SSE-KMS, S3 cifra los objetos con claves de AWS KMS",
+            "explanation": "Cumple: es una de las opciones de cifrado del lado del servidor."
+          },
+          {
+            "id": "d",
+            "text": "Con cifrado del lado del cliente, cifras tú y gestionas las claves y las herramientas",
+            "explanation": "Cumple: S3 recibe los datos ya cifrados."
+          },
+          {
+            "id": "e",
+            "text": "Cambiar el cifrado predeterminado a SSE-KMS recifra los objetos existentes",
+            "explanation": "No cumple: los objetos existentes no cambian de tipo de cifrado."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-5-3-quiz-08",
+      "title": "Dos hechos sobre el cifrado en S3",
+      "statement": "Un equipo compara opciones de cifrado de S3. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "SSE-KMS",
+        "cifrado del lado del cliente"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-5-3-reflexion-01",
+      "title": "Reflexión: cómo cifraría los datos de mi aplicación",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una que guarda documentos y datos personales) y escribe un registro breve de decisión sobre cómo cifraría sus datos, en 5 a 7 líneas:\n\n1) Decisión: qué usarías (Encrypt, cifrado de sobre con GenerateDataKey, SSE-KMS o cifrado del lado del cliente), qué pondrías en el contexto de cifrado y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, cifrar archivos grandes con Encrypt o guardar la clave en texto plano) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (permisos sobre la clave, rotación, gestión de claves de datos).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Seguridad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el método y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "cifrado",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_Encrypt.html",
+        "https://docs.aws.amazon.com/kms/latest/APIReference/API_GenerateDataKey.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/encryption-sdk/latest/developer-guide/introduction.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
