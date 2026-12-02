@@ -1,0 +1,1284 @@
+{
+  "code": "AWS-U3.7.4",
+  "lessons": [
+    {
+      "slug": "aws-u3-7-4-optimizar-costo-y-rendimiento-de-aplicaciones-sin-servidor",
+      "title": "Optimizar costo y rendimiento de aplicaciones sin servidor",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-lambda-precios",
+          "order": 0,
+          "note": "Precios de Lambda: solicitudes y duración en GB-segundos."
+        },
+        {
+          "resourceSlug": "aws-lambda-configuracion-memoria",
+          "order": 1,
+          "note": "Memoria de Lambda: CPU proporcional y cómo ajustarla."
+        },
+        {
+          "resourceSlug": "aws-lambda-concurrencia-reservada",
+          "order": 2,
+          "note": "Concurrencia reservada: sin coste adicional."
+        },
+        {
+          "resourceSlug": "aws-lambda-concurrencia-aprovisionada",
+          "order": 3,
+          "note": "Concurrencia aprovisionada: con cargos adicionales."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-dax",
+          "order": 4,
+          "note": "DAX: caché para reducir latencia de lectura."
+        },
+        {
+          "resourceSlug": "aws-sqs-sondeo-largo",
+          "order": 5,
+          "note": "Sondeo largo de SQS: menos respuestas vacías."
+        },
+        {
+          "resourceSlug": "aws-sqs-acciones-por-lotes",
+          "order": 6,
+          "note": "Acciones por lotes de SQS: menos llamadas y menor coste."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 7,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "En una aplicación sin servidor se paga por lo que se usa: solicitudes y duración en GB-segundos en Lambda, lecturas en la base de datos, llamadas de mensajería. Optimizar es medir primero y ajustar después: la memoria de una función cambia su CPU y su duración, una caché evita lecturas repetidas, el sondeo largo y los lotes recortan llamadas, y la concurrencia aprovisionada se paga a cambio de menos latencia. En el examen DVA-C03, dominio 4, en la tarea de optimizar aplicaciones con servicios y funciones de AWS, el enunciado describe un coste o una latencia y tú eliges el ajuste. Esta unidad usa precios ficticios en los laboratorios: los precios reales de AWS cambian y deben consultarse en su página oficial. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Facturación de Lambda: solicitudes y duración en GB-segundos (memoria en GB por segundos de duración).",
+            "Nivel gratuito: un millón de solicitudes y 400.000 GB-segundos al mes; el evaluador de costes lo resta solo.",
+            "Memoria: la CPU es proporcional; de 128 MB a 10.240 MB; más memoria puede acortar la duración y no subir el coste.",
+            "Medir: CloudWatch, AWS Lambda Power Tuning y Compute Optimizer (x86_64); X-Ray para cuellos de botella.",
+            "Concurrencia: la reservada no tiene coste; la aprovisionada sí y reduce los arranques en frío.",
+            "Caché: DAX o ElastiCache evitan lecturas repetidas y reducen la latencia.",
+            "Mensajería: sondeo largo y acciones por lotes de hasta 10 mensajes reducen llamadas y coste."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Cómo se factura y cómo se mide",
+          "text": "Las funciones de Lambda se facturan por las solicitudes atendidas y por la duración del código, medida en GB-segundos: eliges la memoria y recibes CPU y recursos proporcionales. El nivel gratuito incluye un millón de solicitudes y 400.000 GB-segundos al mes. Hay precios distintos para x86 y Arm y cargos aparte por el almacenamiento efímero que supere los 512 MB incluidos (hasta 10.240 MB). Para estimar un coste, se calcula la cantidad de cada concepto en las unidades de la tabla de precios y se resta el nivel gratuito: 8 millones de solicitudes de 150 ms con 512 MB son 8 millones de solicitudes y 0,5 GB × 0,15 s × 8.000.000 = 600.000 GB-segundos. Antes de optimizar hay que medir: con CloudWatch (duración, consumo de memoria, errores y concurrencia) y con X-Ray para ver qué llamada concentra el tiempo."
+        },
+        {
+          "type": "paragraph",
+          "title": "Memoria, concurrencia y arranques en frío",
+          "text": "Lambda asigna CPU en proporción a la memoria, de 128 MB a 10.240 MB, y la memoria es la palanca principal del rendimiento: el valor por defecto de 128 MB solo se recomienda para funciones sencillas, y una función limitada por CPU, red o memoria puede mejorar mucho al subirla. Como se paga por GB-segundo, subir la memoria no siempre sube el coste: si la duración baja en proporción, el coste total puede ser igual o menor. Para encontrar el punto adecuado se usan AWS Lambda Power Tuning, que ejecuta versiones con distintas memorias con Step Functions, y las recomendaciones de AWS Compute Optimizer para funciones x86_64. La concurrencia reservada garantiza capacidad y la limita sin cargos adicionales; la aprovisionada preinicializa entornos para cargas interactivas sensibles a la latencia y tiene cargos adicionales."
+        },
+        {
+          "type": "paragraph",
+          "title": "Caché y mensajería",
+          "text": "Una caché evita repetir lecturas costosas: DAX para DynamoDB (con TTL de 5 minutos por defecto en su caché de elementos) o ElastiCache con carga diferida o escritura directa reducen la latencia y las lecturas a la base de datos, a cambio de tolerar datos algo obsoletos. En SQS, el sondeo largo (hasta 20 segundos de espera) reduce las respuestas vacías y el coste, y las acciones por lotes (SendMessageBatch, DeleteMessageBatch) manejan hasta 10 mensajes en una llamada y reducen las llamadas. En todos los casos conviene medir antes y después del cambio para comprobar que mejora lo que se buscaba."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una API con cómputo intensivo",
+          "text": "Una API de lectura tarda 1,2 s con 128 MB y debe responder en menos de 300 ms. Paso 1: mide con Power Tuning las memorias 128, 256, 512 y 1.024 MB: 1.200, 560, 250 y 230 ms. Paso 2: calcula los GB-segundos de cada una: 0,15, 0,14, 0,125 y 0,23 por invocación (por millón: 150.000, 140.000, 125.000 y 230.000). Paso 3: elige 512 MB, la más barata entre las que cumplen el tiempo. Paso 4: añade DAX para las lecturas repetidas y sondeo largo en la cola. Resultado: menos coste y menos latencia, medidos."
+        },
+        {
+          "type": "code",
+          "title": "Una elección de memoria como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const eleccion = {\n  candidatas: [128, 256, 512, 1024],\n  tiempoMaximoMs: 300,\n  elegida: 512,\n  criterio: \"menor-costo-que-cumple-el-tiempo\",\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Medir y ajustar",
+          "code": "flowchart TB\n  M[\"Medir: duración, memoria, concurrencia, trazas\"] --> D{\"Cuál es el cuello de botella\"}\n  D -->|\"CPU o duración\"| A[\"Ajustar la memoria con Power Tuning\"]\n  D -->|\"Lecturas repetidas\"| C[\"Caché: DAX o ElastiCache\"]\n  D -->|\"Muchas llamadas pequeñas\"| Q[\"Lotes y sondeo largo\"]\n  D -->|\"Arranques en frío\"| P[\"Concurrencia aprovisionada\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: bajar la memoria para ahorrar sin medir",
+          "text": "El enunciado pide reducir el coste y ofrece bajar la memoria porque cuesta menos por segundo. Comprueba primero la duración: si sube más que lo que baja el precio, el coste total sube."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: restar el nivel gratuito a mano",
+          "text": "Causa: poner en el uso la cantidad ya restada. Consecuencia: el evaluador la resta otra vez y el coste sale demasiado bajo. Solución: indica la cantidad usada entera y deja el nivel gratuito en la tabla."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: mezclar unidades",
+          "text": "Causa: calcular GB-segundos con la memoria en MB o las solicitudes en unidades en lugar de millones. Consecuencia: el coste sale mil veces mayor o menor. Solución: usa las unidades de la tabla: memoria en GB y solicitudes en millones."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: aprovisionar concurrencia en todo",
+          "text": "Causa: poner concurrencia aprovisionada en todas las funciones por si acaso. Consecuencia: se pagan entornos preinicializados que no hacen falta. Solución: úsala solo en las cargas interactivas sensibles a la latencia."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Estimar el coste de una función de Lambda, elegir la memoria que menos cuesta cumpliendo un requisito de latencia y aplicar caché, lotes y concurrencia con criterio. Esta unidad prepara el examen DVA-C03, dominio 4. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el ajuste y el dato que lo determina. Explica con tus palabras el diagrama «Medir y ajustar». Después responde: ¿por qué subir la memoria puede no subir el coste?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El nivel gratuito restado dos veces» y después el laboratorio guiado «Costo mensual de una API sin servidor»: usa el evaluador de costes para ver las cantidades facturables antes de cambiar nada. Criterio de paso: las pruebas visibles pasan y conservas la tabla de precios."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Elegir la memoria que menos cuesta cumpliendo el tiempo de respuesta». Calcula el coste de cada memoria y descarta las que incumplen el tiempo. Criterio de paso: las pruebas pasan y justificas la elección con la página de memoria de Lambda."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una estimación salga muy distinta de lo esperado, mira las líneas del evaluador: cantidad usada, cantidad facturable y subtotal. Contrasta tu diagnóstico con las páginas oficiales y explica por qué fallaba el cálculo original."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué factura Lambda, qué incluye el nivel gratuito, por qué la memoria es la palanca principal, qué herramientas ayudan a ajustarla y qué cuesta la concurrencia reservada y la aprovisionada. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una función de importación nocturna tarda 10 minutos y se ejecuta una vez al día. Decide si te interesa más memoria y qué mides para saberlo. Pregunta de cierre: un compañero baja a 128 MB todas las funciones para ahorrar; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por el número de solicitudes atendidas y por la duración del código, medida en GB-segundos: eliges la memoria y recibes CPU y recursos proporcionales. El almacenamiento efímero (512 MB incluidos, hasta 10.240 MB) se cobra por la cantidad adicional y la duración. Los precios por GB-segundo son menores en Arm que en x86."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-4-tarjeta-01",
+      "title": "Tarjeta: cómo factura Lambda",
+      "statement": "¿Cómo se factura una función de Lambda?",
+      "concepts": [
+        "GB-segundo",
+        "solicitudes"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un millón de solicitudes y 400.000 GB-segundos al mes. El evaluador de costes de este curso resta ese nivel gratuito él mismo: la cantidad usada se indica entera y la facturable es la usada menos la gratuita, sin bajar de cero."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-4-tarjeta-02",
+      "title": "Tarjeta: nivel gratuito",
+      "statement": "¿Qué incluye el nivel gratuito de Lambda?",
+      "concepts": [
+        "nivel gratuito",
+        "400.000"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Lambda asigna CPU en proporción a la memoria (de 128 MB a 10.240 MB). Si la función está limitada por CPU, red o memoria, subir la memoria puede acortar mucho la duración. Como se paga por GB-segundo, subir la memoria no siempre sube el coste total si la duración baja en proporción."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-4-tarjeta-03",
+      "title": "Tarjeta: memoria y rendimiento",
+      "statement": "¿Por qué la memoria es la palanca principal?",
+      "concepts": [
+        "memoria",
+        "CPU"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Monitorizando con CloudWatch (alarmas si el consumo se acerca al máximo configurado y la duración) y probando varias memorias con la herramienta AWS Lambda Power Tuning, que ejecuta versiones con distintas asignaciones con Step Functions. AWS Compute Optimizer da recomendaciones para funciones x86_64. 128 MB solo se recomienda para funciones sencillas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-4-tarjeta-04",
+      "title": "Tarjeta: medir antes de ajustar",
+      "statement": "¿Cómo se encuentra la memoria adecuada?",
+      "concepts": [
+        "Power Tuning",
+        "Compute Optimizer"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La reservada no tiene cargos adicionales y fija un mínimo y un máximo para la función. La aprovisionada mantiene entornos preinicializados para reducir arranques en frío, ideal para cargas interactivas sensibles a la latencia, y sí tiene cargos adicionales; las cargas asíncronas no suelen necesitarla."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-4-tarjeta-05",
+      "title": "Tarjeta: concurrencia y coste",
+      "statement": "¿Qué coste tienen la concurrencia reservada y la aprovisionada?",
+      "concepts": [
+        "reservada",
+        "aprovisionada"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una caché como DAX o ElastiCache evita lecturas repetidas a la base de datos y reduce la latencia. En SQS, el sondeo largo reduce las respuestas vacías y el coste, y las acciones por lotes manejan hasta 10 mensajes en una llamada, con menos llamadas y menor coste."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-4-tarjeta-06",
+      "title": "Tarjeta: caché y mensajería",
+      "statement": "¿Cómo se reduce el coste de lecturas y de mensajes?",
+      "concepts": [
+        "DAX",
+        "sondeo largo"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con CloudWatch (duración, concurrencia, errores y consumo de memoria) y con las trazas de X-Ray, que muestran qué llamada concentra el tiempo. Se optimiza primero lo que se ha medido: ajustar a ciegas puede subir el coste sin mejorar el rendimiento."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-7-4-tarjeta-07",
+      "title": "Tarjeta: medir cuellos de botella",
+      "statement": "¿Dónde se detectan los cuellos de botella de rendimiento?",
+      "concepts": [
+        "CloudWatch",
+        "X-Ray"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Costo mensual de una función. Precios FICTICIOS del enunciado (USD).\nexport const precios = [\n  { item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002, freeTierQuantity: 400000 },\n];\n\nexport const uso = [{ item: \"gb-segundo\", quantity: 200000 }];\n",
+      "solution": {
+        "code": "// Costo mensual de una función. Precios FICTICIOS del enunciado (USD).\nexport const precios = [\n  { item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002, freeTierQuantity: 400000 },\n];\n\nexport const uso = [{ item: \"gb-segundo\", quantity: 600000 }];\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.cost.estimate con la tabla y el uso y mira billableQuantity de cada línea. ¿Qué cantidad factura?"
+        },
+        {
+          "level": 2,
+          "text": "El evaluador ya resta freeTierQuantity de la cantidad usada. Si el uso ya está restado, se resta dos veces."
+        },
+        {
+          "level": 3,
+          "text": "Indica en el uso los 600.000 GB-segundos reales y deja el nivel gratuito en la tabla."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la estimación no tiene problemas",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "const r = aws.cost.estimate({ priceTable: precios, usage: uso });\nassert.deepStrictEqual(r.problems, []);"
+          }
+        },
+        {
+          "name": "el costo mensual es de 4 USD",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = aws.cost.estimate({ priceTable: precios, usage: uso });\nassert.strictEqual(r.totalUsd, 4, \"El costo debe ser de 4 USD\");"
+          }
+        },
+        {
+          "name": "la tabla conserva el precio y el nivel gratuito, y el uso la cantidad entera",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(precios, [{ item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002, freeTierQuantity: 400000 }]);\nassert.strictEqual(uso[0].quantity, 600000);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-7-4-debug-01",
+      "title": "El nivel gratuito restado dos veces",
+      "statement": "Una función de Lambda gasta 600.000 GB-segundos al mes y la tabla de precios `precios` (FICTICIOS, inventados para el ejercicio: no son precios de AWS) fija 0,00002 USD por GB-segundo con un nivel gratuito de 400.000 GB-segundos. El evaluador de costes resta el nivel gratuito él mismo, así que el uso debe indicar la cantidad usada entera. El código inicial exporta `precios` y `uso`, pero `uso` ya tiene restado el nivel gratuito, y el coste sale a 0 USD en lugar de 4 USD. Corrígelo comprobando con `aws.cost.estimate({ priceTable: precios, usage: uso })`, sin cambiar la tabla ni los nombres exportados. Explica por qué fallaba y cómo lo comprobaste.",
+      "concepts": [
+        "nivel gratuito",
+        "estimación de costes"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Costo mensual de una API sin servidor. Precios FICTICIOS del enunciado (USD).\nexport const precios = [\n  { item: \"solicitudes\", unit: \"millón de solicitudes\", pricePerUnitUsd: 0.2, freeTierQuantity: 1 },\n  { item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002, freeTierQuantity: 400000 },\n];\n\n// 8 millones de solicitudes de 150 ms con 512 MB.\nexport const uso = [\n  { item: \"solicitudes\", quantity: 8000000 },\n  { item: \"gb-segundo\", quantity: 512 * 0.15 * 8 },\n];\n",
+      "solution": {
+        "code": "// Costo mensual de una API sin servidor. Precios FICTICIOS del enunciado (USD).\nexport const precios = [\n  { item: \"solicitudes\", unit: \"millón de solicitudes\", pricePerUnitUsd: 0.2, freeTierQuantity: 1 },\n  { item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002, freeTierQuantity: 400000 },\n];\n\n// 8 millones de solicitudes de 150 ms con 512 MB.\nexport const uso = [\n  { item: \"solicitudes\", quantity: 8 },\n  { item: \"gb-segundo\", quantity: 0.5 * 0.15 * 8000000 },\n];\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.cost.estimate y lee las cantidades facturables. Las solicitudes van en millones y los GB-segundos usan la memoria en GB, no en MB."
+        },
+        {
+          "level": 2,
+          "text": "8 millones de solicitudes son 8 en la unidad «millón de solicitudes». Los GB-segundos son 0,5 GB × 0,15 s × 8.000.000 solicitudes = 600.000."
+        },
+        {
+          "level": 3,
+          "text": "Pon quantity 8 para las solicitudes y 600000 (0,5 * 0,15 * 8000000) para los GB-segundos; el evaluador resta el nivel gratuito."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la estimación no tiene problemas",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "const r = aws.cost.estimate({ priceTable: precios, usage: uso });\nassert.deepStrictEqual(r.problems, []);"
+          }
+        },
+        {
+          "name": "el costo mensual es de 5,40 USD",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = aws.cost.estimate({ priceTable: precios, usage: uso });\nassert.strictEqual(r.totalUsd, 5.4, \"El costo mensual debe ser de 5,40 USD\");"
+          }
+        },
+        {
+          "name": "las solicitudes cuestan 1,40 USD y el cómputo 4 USD",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = aws.cost.estimate({ priceTable: precios, usage: uso });\nconst sol = r.lines.find((l) => l.item === \"solicitudes\");\nconst gb = r.lines.find((l) => l.item === \"gb-segundo\");\nassert.strictEqual(sol?.subtotalUsd, 1.4);\nassert.strictEqual(gb?.subtotalUsd, 4);"
+          }
+        },
+        {
+          "name": "la tabla de precios conserva los valores del enunciado",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(precios, [\n  { item: \"solicitudes\", unit: \"millón de solicitudes\", pricePerUnitUsd: 0.2, freeTierQuantity: 1 },\n  { item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002, freeTierQuantity: 400000 },\n]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u3-7-4-lab-guiado-01",
+      "title": "Costo mensual de una API sin servidor con nivel gratuito",
+      "statement": "Una API sin servidor usa una función de Lambda de 512 MB que dura 150 ms por solicitud y recibe 8 millones de solicitudes al mes. Los precios de este laboratorio son FICTICIOS: están inventados para el ejercicio y no son precios de AWS. Tabla de precios: `solicitudes` a 0,20 USD por millón de solicitudes con 1 millón gratis al mes, y `gb-segundo` a 0,00002 USD por GB-segundo con 400.000 GB-segundos gratis al mes. El código inicial exporta la tabla `precios` y el uso `uso`, pero las cantidades están mal calculadas (no están en las unidades de la tabla). Corrígelo para que el costo mensual sea de 5,40 USD (1,40 USD de solicitudes y 4 USD de cómputo) sin problemas en la estimación. Los GB-segundos son memoria en GB por segundos de duración por número de solicitudes. Compruébalo con `aws.cost.estimate({ priceTable: precios, usage: uso })`, mantén la forma de los valores exportados y no cambies la tabla.",
+      "concepts": [
+        "GB-segundo",
+        "nivel gratuito",
+        "estimación de costes"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Memoria elegida (MB) para la función. Mediciones: 128 MB = 1200 ms, 256 MB = 560 ms, 512 MB = 250 ms, 1024 MB = 230 ms.\nexport const memoriaMB = 128;\n",
+      "solution": {
+        "code": "// Memoria elegida (MB) para la función. Mediciones: 128 MB = 1200 ms, 256 MB = 560 ms, 512 MB = 250 ms, 1024 MB = 230 ms.\nexport const memoriaMB = 512;\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la memoria elegida es una de las medidas y cumple los 300 ms",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const precios = [{ item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002 }];\nconst duracionMs: Record<number, number> = { 128: 1200, 256: 560, 512: 250, 1024: 230 };\nconst costo = (mb: number) => aws.cost.estimate({ priceTable: precios, usage: [{ item: \"gb-segundo\", quantity: (mb / 1024) * (duracionMs[mb] / 1000) * 1000000 }] });\nassert.ok([128, 256, 512, 1024].includes(memoriaMB), \"Debe ser una de las memorias medidas\");\nassert.ok(duracionMs[memoriaMB] <= 300, \"No cumple el tiempo de respuesta de 300 ms\");"
+          }
+        },
+        {
+          "name": "entre las que cumplen el tiempo, es la que menos cuesta",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const precios = [{ item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002 }];\nconst duracionMs: Record<number, number> = { 128: 1200, 256: 560, 512: 250, 1024: 230 };\nconst costo = (mb: number) => aws.cost.estimate({ priceTable: precios, usage: [{ item: \"gb-segundo\", quantity: (mb / 1024) * (duracionMs[mb] / 1000) * 1000000 }] });\nconst validas = [128, 256, 512, 1024].filter((mb) => duracionMs[mb] <= 300);\nconst minimo = Math.min(...validas.map((mb) => costo(mb).totalUsd));\nconst elegido = costo(memoriaMB);\nassert.deepStrictEqual(elegido.problems, []);\nassert.strictEqual(elegido.totalUsd, minimo);"
+          }
+        },
+        {
+          "name": "la memoria menor no es más barata si incumple el tiempo",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const precios = [{ item: \"gb-segundo\", unit: \"GB-segundo\", pricePerUnitUsd: 0.00002 }];\nconst duracionMs: Record<number, number> = { 128: 1200, 256: 560, 512: 250, 1024: 230 };\nconst costo = (mb: number) => aws.cost.estimate({ priceTable: precios, usage: [{ item: \"gb-segundo\", quantity: (mb / 1024) * (duracionMs[mb] / 1000) * 1000000 }] });\nassert.ok(costo(256).totalUsd > costo(512).totalUsd);\nassert.ok(costo(1024).totalUsd > costo(512).totalUsd);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u3-7-4-lab-autonomo-01",
+      "title": "Elegir la memoria que menos cuesta cumpliendo el tiempo de respuesta",
+      "statement": "Una función de Lambda se ha medido con cuatro memorias: 128 MB tarda 1.200 ms, 256 MB tarda 560 ms, 512 MB tarda 250 ms y 1.024 MB tarda 230 ms. Debe responder en 300 ms o menos y costar lo menos posible por cada millón de invocaciones. El cómputo se factura por GB-segundo (memoria en GB por segundos de duración por invocaciones); usa el precio FICTICIO de 0,00002 USD por GB-segundo, sin nivel gratuito. El código inicial exporta `memoriaMB` con un valor que no cumple el tiempo de respuesta: elige el valor de entre los cuatro medidos que cumple el tiempo y cuesta menos, comprobándolo con `aws.cost.estimate({ priceTable, usage })`, sin cambiar el nombre del valor exportado. Recuerda: la memoria más alta no siempre es la más cara, porque acorta la duración; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "memoria de Lambda",
+        "GB-segundo",
+        "optimización"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Bajar la memoria al mínimo",
+            "explanation": "Descartada: reduciría aún más la CPU."
+          },
+          {
+            "id": "b",
+            "text": "Subir solo el tiempo límite",
+            "explanation": "Descartada: evita expirar, pero no acorta la duración."
+          },
+          {
+            "id": "c",
+            "text": "Quitar las variables de entorno",
+            "explanation": "Descartada: no cambia la CPU asignada."
+          },
+          {
+            "id": "d",
+            "text": "Subir la memoria, que sube la CPU, y medir",
+            "explanation": "Es la correcta: la CPU es proporcional a la memoria."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-01",
+      "title": "Una función limitada por CPU",
+      "statement": "Una función limitada por CPU tarda dos segundos con 128 MB. ¿Qué es lo MÁS adecuado para reducir su duración?",
+      "concepts": [
+        "memoria",
+        "CPU"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dejar siempre 128 MB, el valor por defecto",
+            "explanation": "Descartada: solo es adecuado para funciones sencillas."
+          },
+          {
+            "id": "b",
+            "text": "Poner siempre la memoria máxima",
+            "explanation": "Descartada: puede subir el coste sin necesidad."
+          },
+          {
+            "id": "c",
+            "text": "Medir con AWS Lambda Power Tuning o con Compute Optimizer",
+            "explanation": "Es la correcta: prueba varias asignaciones y mide el resultado."
+          },
+          {
+            "id": "d",
+            "text": "Elegir una memoria al azar",
+            "explanation": "Descartada: no se basa en mediciones."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-02",
+      "title": "Encontrar la memoria óptima",
+      "statement": "Un equipo quiere hallar la memoria que da el mejor equilibrio entre coste y rendimiento. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Power Tuning"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Solo el número de líneas de código",
+            "explanation": "Descartada: no interviene en la factura."
+          },
+          {
+            "id": "b",
+            "text": "Las solicitudes atendidas y la duración en GB-segundos",
+            "explanation": "Es la correcta: es el modelo de facturación de las funciones."
+          },
+          {
+            "id": "c",
+            "text": "Solo el nombre de la función y su Región",
+            "explanation": "Descartada: no determinan el coste de cómputo."
+          },
+          {
+            "id": "d",
+            "text": "El número de variables de entorno",
+            "explanation": "Descartada: no interviene en la factura."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-03",
+      "title": "Qué se factura en Lambda",
+      "statement": "Un equipo estima el coste de una función. ¿Qué dos conceptos determinan la factura de cómputo de Lambda con MAYOR exactitud?",
+      "concepts": [
+        "GB-segundo"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una caché en memoria como DAX",
+            "explanation": "Es la correcta: sirve las lecturas repetidas sin acceder a la tabla."
+          },
+          {
+            "id": "b",
+            "text": "Aumentar la memoria de la función de Lambda",
+            "explanation": "Descartada: no evita las lecturas repetidas."
+          },
+          {
+            "id": "c",
+            "text": "Hacer un Scan de toda la tabla en cada solicitud",
+            "explanation": "Descartada: aumenta las lecturas."
+          },
+          {
+            "id": "d",
+            "text": "Subir el tiempo límite de la función",
+            "explanation": "Descartada: no reduce las lecturas ni la latencia."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-04",
+      "title": "Lecturas repetidas a la base de datos",
+      "statement": "Una aplicación lee muchas veces los mismos elementos de DynamoDB y busca reducir latencia y lecturas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "DAX",
+        "caché"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Sondeo corto con más hilos",
+            "explanation": "Descartada: genera aún más respuestas vacías."
+          },
+          {
+            "id": "b",
+            "text": "Una llamada por cada mensaje",
+            "explanation": "Descartada: mantiene el número de llamadas alto."
+          },
+          {
+            "id": "c",
+            "text": "Reducir el tiempo de visibilidad a cero",
+            "explanation": "Descartada: no reduce el número de llamadas."
+          },
+          {
+            "id": "d",
+            "text": "Sondeo largo y acciones por lotes de hasta 10 mensajes",
+            "explanation": "Es la correcta: menos respuestas vacías y menos llamadas."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-05",
+      "title": "Reducir respuestas vacías de SQS",
+      "statement": "Un consumidor de SQS recibe muchas respuestas vacías y hace muchas llamadas pequeñas. ¿Qué es lo MÁS adecuado para reducir el coste?",
+      "concepts": [
+        "sondeo largo",
+        "lotes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Concurrencia reservada, que preinicializa entornos",
+            "explanation": "Descartada: reserva capacidad pero no preinicializa entornos."
+          },
+          {
+            "id": "b",
+            "text": "Subir el tiempo límite de la función",
+            "explanation": "Descartada: no reduce los arranques en frío."
+          },
+          {
+            "id": "c",
+            "text": "Concurrencia aprovisionada, con cargos adicionales",
+            "explanation": "Es la correcta: preinicializa entornos para reducir la latencia."
+          },
+          {
+            "id": "d",
+            "text": "Reducir la memoria al mínimo",
+            "explanation": "Descartada: puede empeorar la latencia."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-06",
+      "title": "Cuándo compensa la concurrencia aprovisionada",
+      "statement": "Una API interactiva sufre arranques en frío y su coste adicional es aceptable. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "concurrencia aprovisionada",
+        "coste"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Se paga por solicitudes y por duración medida en GB-segundos",
+            "explanation": "Cumple: es el modelo de las funciones de Lambda."
+          },
+          {
+            "id": "b",
+            "text": "La memoria no influye en el coste, solo en la CPU",
+            "explanation": "No cumple: influye en los GB-segundos facturados."
+          },
+          {
+            "id": "c",
+            "text": "El almacenamiento efímero de 512 MB tiene un coste adicional",
+            "explanation": "No cumple: esos 512 MB están incluidos sin coste."
+          },
+          {
+            "id": "d",
+            "text": "Se paga solo por solicitudes y no por duración",
+            "explanation": "No cumple: la duración también se factura."
+          },
+          {
+            "id": "e",
+            "text": "El nivel gratuito incluye un millón de solicitudes y 400.000 GB-segundos al mes",
+            "explanation": "Cumple: se resta de lo usado antes de facturar."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-07",
+      "title": "Dos hechos sobre la facturación de Lambda",
+      "statement": "Un equipo estima el coste mensual de Lambda. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "facturación",
+        "nivel gratuito"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "128 MB es adecuado para cualquier función",
+            "explanation": "No cumple: solo se recomienda para funciones sencillas."
+          },
+          {
+            "id": "b",
+            "text": "Subir la memoria aumenta la CPU y puede acortar funciones limitadas por CPU, red o memoria",
+            "explanation": "Cumple: la CPU crece en proporción a la memoria."
+          },
+          {
+            "id": "c",
+            "text": "La memoria no afecta a la duración de una función",
+            "explanation": "No cumple: puede acortarla de forma notable."
+          },
+          {
+            "id": "d",
+            "text": "Se vigila con CloudWatch si el consumo se acerca al máximo configurado",
+            "explanation": "Cumple: ayuda a detectar funciones limitadas por memoria."
+          },
+          {
+            "id": "e",
+            "text": "Bajar la memoria siempre reduce el coste total",
+            "explanation": "No cumple: puede alargar la duración y subir el coste."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-7-4-quiz-08",
+      "title": "Dos hechos sobre ajustar la memoria",
+      "statement": "Un equipo ajusta la memoria de sus funciones. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "memoria",
+        "monitorización"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-7-4-reflexion-01",
+      "title": "Reflexión: cómo reduciría el coste de mi aplicación sin perder rendimiento",
+      "statement": "Elige una aplicación sin servidor que conozcas y escribe un registro breve de decisión sobre cómo optimizarías su coste y su rendimiento, en 5 a 7 líneas:\n\n1) Decisión: qué medirías (duración, memoria, concurrencia, lecturas, mensajes), qué ajustarías (memoria, caché, lotes, sondeo, concurrencia) y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, bajar la memoria al mínimo o aprovisionar concurrencia en todas las funciones) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (mediciones, alarmas, revisión periódica de costes).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Optimización de costes o Eficiencia del rendimiento) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la aplicación, el ajuste y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "optimización",
+        "decisión"
+      ],
+      "sources": [
+        "https://aws.amazon.com/lambda/pricing/",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-short-and-long-polling.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-batch-api-actions.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
