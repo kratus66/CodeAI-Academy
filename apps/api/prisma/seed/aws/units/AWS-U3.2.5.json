@@ -1,0 +1,1203 @@
+{
+  "code": "AWS-U3.2.5",
+  "lessons": [
+    {
+      "slug": "aws-u3-2-5-manejadores-que-se-pueden-probar-dependencias-inyectadas-y-eventos-de-prueba",
+      "title": "Manejadores que se pueden probar: dependencias inyectadas y eventos de prueba",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-lambda-guia-de-pruebas",
+          "order": 0,
+          "note": "Estrategia de pruebas para funciones y aplicaciones sin servidor."
+        },
+        {
+          "resourceSlug": "aws-lambda-manejador-typescript",
+          "order": 1,
+          "note": "Manejador de TypeScript y buenas prácticas de código."
+        },
+        {
+          "resourceSlug": "aws-dva-c03-guia-de-examen",
+          "order": 2,
+          "note": "Guía de DVA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una función de Lambda es fácil de probar cuando el manejador es un adaptador delgado: extrae y valida los datos del evento y se los pasa a la lógica de negocio, y las llamadas a servicios llegan como dependencias que se pueden sustituir. Con eso se cubren las pruebas unitarias; las de integración se hacen contra recursos desplegados en la nube, porque un entorno de nube no se replica por completo en local. En el examen DVA-C03, dominio 1, en la tarea de desarrollar código para Lambda, el enunciado describe un manejador difícil de probar o un fallo que las pruebas no detectaron y tú eliges la mejora. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Manejador delgado: extrae y valida el evento y pasa los datos que importan a la lógica de negocio.",
+            "Dependencias inyectadas: los clientes de servicios llegan como parámetros y se pueden sustituir en las pruebas.",
+            "Evento de prueba: JSON de entrada para la función; puede ser vacío; la consola ofrece ejemplos.",
+            "Pruebas unitarias: bloque de código aislado; de integración: dos o más componentes; de extremo a extremo: toda la aplicación.",
+            "Técnicas: dobles (mocks y fakes), AWS SAM CLI en contenedores Docker, emulación con LocalStack y pruebas en la nube.",
+            "Entornos aislados: cada desarrollador con su cuenta o con pilas de nombres únicos.",
+            "Código del manejador: inicializar fuera, variables de entorno, idempotencia, sin APIs internas ni recursión."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Estructurar el código para poder probarlo",
+          "text": "La guía recomienda simplificar las pruebas separando el código específico de Lambda de la lógica de negocio. El manejador debe ser un adaptador delgado que extrae y valida los datos del evento y del contexto y los envía a métodos que hacen el trabajo; así se puede rodear la lógica de pruebas completas sin preocuparse de detalles de Lambda. Una función no debería exigir un entorno complejo ni muchas dependencias para inicializar el componente que se prueba. En la práctica, las dependencias externas, como un cliente que guarda en S3, se reciben como parámetros: en producción son el cliente real y en las pruebas un doble que registra las llamadas."
+        },
+        {
+          "type": "paragraph",
+          "title": "Tipos de prueba y técnicas",
+          "text": "Se siguen escribiendo pruebas unitarias (un bloque aislado, como el cálculo de un cargo de envío), de integración (dos o más componentes, normalmente en la nube, como verificar que una función procesa eventos de una cola) y de extremo a extremo (toda la aplicación). Las técnicas se mezclan: pruebas interactivas con un evento de prueba en la consola; pruebas unitarias automatizadas; dobles (mocks) que simulan un servicio para verificar llamadas y parámetros, donde un fake toma atajos como un almacén en memoria; AWS SAM CLI para invocar funciones en contenedores Docker con el mismo entorno de Lambda; emulación con LocalStack; y pruebas en la nube con servicios, políticas y configuración reales. Un evento de prueba es un JSON de entrada, y si la función no necesita entrada puede ser un documento vacío."
+        },
+        {
+          "type": "paragraph",
+          "title": "Por qué probar en la nube y buenas prácticas",
+          "text": "No se puede replicar por completo en local un entorno de nube: colas, tablas, buses de eventos y políticas de seguridad. Las pruebas en la nube verifican permisos IAM entre servicios, configuración, cuotas y las firmas de API más actuales. No hace falta probar los servicios gestionados, sino cómo se integra tu código con ellos. Para evitar choques, cada desarrollador usa un entorno aislado (por ejemplo, su propia cuenta o pilas con nombres únicos). En el código de TypeScript se recomienda separar el manejador de la lógica, empaquetar las dependencias, inicializar clientes del SDK y conexiones fuera del manejador, pasar parámetros operativos como el nombre del bucket con variables de entorno, escribir código idempotente, evitar invocaciones recursivas y no usar APIs internas no documentadas. Si hay un volumen inesperado de invocaciones, se puede poner la concurrencia reservada en 0."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una función que guarda recibos en S3",
+          "text": "Una función recibe un pedido y guarda un recibo en S3. Paso 1: el manejador valida que order_id sea texto e importe un número y llama a una función de negocio. Paso 2: el cliente que guarda en S3 se pasa como dependencia, así que la prueba usa un doble que registra la clave y el contenido. Paso 3: el nombre del bucket llega por una variable de entorno. Paso 4: un evento de prueba con un pedido válido y otro inválido cubre las ramas. Paso 5: una prueba de integración en la nube comprueba que el rol tiene permiso real sobre el bucket. Resultado: cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Un manejador con dependencias inyectadas (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const manejador = {\n  adaptador: \"valida-el-evento-y-llama-a-la-logica\",\n  dependencias: [\"guardar-recibo\"],\n  parametros: \"variables-de-entorno\",\n  pruebas: [\"unitarias-con-dobles\", \"integracion-en-la-nube\"],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Del evento a la lógica",
+          "code": "flowchart TB\n  E[\"Evento de Lambda\"] --> H[\"Manejador delgado: extrae y valida\"]\n  H --> L[\"Lógica de negocio\"]\n  L --> D[\"Dependencia inyectada\"]\n  D -->|\"Producción\"| R[\"Cliente real del SDK\"]\n  D -->|\"Pruebas\"| M[\"Doble que registra las llamadas\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: creer que las pruebas locales con dobles bastan",
+          "text": "El enunciado describe un fallo de permisos o de configuración que solo aparece en la nube y ofrece más pruebas unitarias. Comprueba primero si el fallo depende de servicios, permisos o cuotas reales: ahí hacen falta pruebas de integración en la nube."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: un manejador que lo hace todo",
+          "text": "Causa: mezclar análisis del evento, negocio y llamadas a servicios. Consecuencia: las pruebas exigen montar todo el entorno y son frágiles. Solución: deja un manejador delgado y mueve la lógica a funciones que se prueban por separado."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: tragarse los errores",
+          "text": "Causa: capturar el error y devolver un resultado correcto. Consecuencia: Lambda no se entera del fallo y no reintenta ni lo registra. Solución: deja que el error se propague tras registrarlo."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: probar solo con dobles",
+          "text": "Causa: confiar en que los dobles representan la nube. Consecuencia: los permisos, las cuotas y la configuración reales no se prueban. Solución: añade pruebas de integración contra recursos desplegados."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Estructurar un manejador de Lambda con dependencias inyectadas y diseñar eventos de prueba y una estrategia de pruebas en local y en la nube. Esta unidad prepara el examen DVA-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la pieza del manejador y el dato que decide. Explica con tus palabras el diagrama «Del evento a la lógica». Después responde: ¿por qué un doble no detecta un permiso IAM mal configurado?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El manejador que se traga los errores»: un manejador captura los fallos y devuelve éxito, y no valida el evento. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El adaptador que no entiende un evento de SQS». Decide cómo valida el adaptador y qué devuelve ante un evento vacío. Criterio de paso: las pruebas pasan y justificas el diseño con la guía de pruebas."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de pruebas. Audítala en «Auditar una guía de pruebas de funciones generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué hace un manejador delgado, qué es un evento de prueba, qué tres tipos de prueba hay y por qué hace falta probar en la nube. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una función procesa mensajes de SQS y escribe en DynamoDB. Decide qué dependencias inyectas, qué eventos de prueba construyes y qué pruebas de integración harías. Pregunta de cierre: un compañero dice que no necesita pruebas en la nube porque tiene cobertura del 100 % con dobles; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Separando el código específico de Lambda de la lógica de negocio. El manejador es un adaptador delgado: extrae y valida los datos del evento y del contexto y pasa solo lo necesario a los métodos de negocio, que se prueban sin detalles de Lambda."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-5-tarjeta-01",
+      "title": "Tarjeta: manejador delgado",
+      "statement": "¿Cómo se estructura el código para poder probarlo?",
+      "concepts": [
+        "manejador",
+        "lógica de negocio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un JSON de entrada para la función; si no necesita entrada puede ser un documento vacío. La consola ofrece eventos de ejemplo para muchas integraciones y se pueden compartir con el equipo. Sirve para depurar rápido, pero no sustituye a la automatización."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-5-tarjeta-02",
+      "title": "Tarjeta: evento de prueba",
+      "statement": "¿Qué es un evento de prueba?",
+      "concepts": [
+        "evento de prueba"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Las unitarias ejecutan un bloque de código aislado, como la lógica de un cargo de envío. Las de integración implican dos o más componentes, normalmente en la nube. Las de extremo a extremo verifican el comportamiento de toda la aplicación."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-5-tarjeta-03",
+      "title": "Tarjeta: tipos de prueba",
+      "statement": "¿Qué diferencia hay entre pruebas unitarias, de integración y de extremo a extremo?",
+      "concepts": [
+        "unitaria",
+        "integración"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los dobles (mocks) simulan un servicio externo para verificar llamadas y parámetros; un fake toma atajos, por ejemplo un almacén en memoria. AWS SAM CLI invoca funciones en contenedores Docker con el mismo entorno de ejecución; LocalStack emula servicios."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-5-tarjeta-04",
+      "title": "Tarjeta: dobles y emulación",
+      "statement": "¿Qué técnicas hay para sustituir servicios en las pruebas?",
+      "concepts": [
+        "mock",
+        "SAM CLI"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "No se puede replicar por completo en local un entorno de nube (colas, tablas, políticas de seguridad). Las pruebas en la nube verifican permisos, configuración, cuotas y firmas de API reales. No hace falta probar los servicios gestionados, sino cómo se integra tu código con ellos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-5-tarjeta-05",
+      "title": "Tarjeta: probar en la nube",
+      "statement": "¿Por qué hay que probar también en la nube?",
+      "concepts": [
+        "nube",
+        "integración"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Separar el manejador de la lógica, empaquetar las dependencias, inicializar clientes del SDK y conexiones fuera del manejador, usar variables de entorno para parámetros operativos, escribir código idempotente y no usar APIs internas no documentadas ni recursión."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u3-2-5-tarjeta-06",
+      "title": "Tarjeta: buenas prácticas del manejador",
+      "statement": "¿Qué buenas prácticas de código recomienda la guía de TypeScript?",
+      "concepts": [
+        "buenas prácticas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Evento = { order_id: string; amount: number };\ntype Guardar = (clave: string, contenido: string) => Promise<void>;\n\nexport function crearManejador(guardar: Guardar) {\n  return async (evento: Evento): Promise<string> => {\n    try {\n      await guardar(\"receipts/\" + evento.order_id + \".txt\", \"orden=\" + evento.order_id + \";importe=\" + evento.amount.toFixed(2));\n    } catch (error) {\n      return \"Success\";\n    }\n    return \"Success\";\n  };\n}\n",
+      "solution": {
+        "code": "type Evento = { order_id: string; amount: number };\ntype Guardar = (clave: string, contenido: string) => Promise<void>;\n\nexport function crearManejador(guardar: Guardar) {\n  return async (evento: Evento): Promise<string> => {\n    if (typeof evento.order_id !== \"string\" || typeof evento.amount !== \"number\") {\n      throw new Error(\"Evento inválido\");\n    }\n    await guardar(\"receipts/\" + evento.order_id + \".txt\", \"orden=\" + evento.order_id + \";importe=\" + evento.amount.toFixed(2));\n    return \"Success\";\n  };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "¿Qué ve Lambda si el manejador captura el error y devuelve Success?"
+        },
+        {
+          "level": 2,
+          "text": "Un manejador que se traga el error oculta el fallo: debe dejar que se propague."
+        },
+        {
+          "level": 3,
+          "text": "Quita el try/catch y valida los tipos del evento antes de llamar a guardar."
+        }
+      ],
+      "tests": [
+        {
+          "name": "guarda el recibo con la clave y el contenido esperados",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "let clave = \"\"; let contenido = \"\";\nconst manejador = crearManejador(async (k, c) => { clave = k; contenido = c; });\nassert.strictEqual(await manejador({ order_id: \"A1\", amount: 12.5 }), \"Success\");\nassert.strictEqual(clave, \"receipts/A1.txt\");\nassert.strictEqual(contenido, \"orden=A1;importe=12.50\");"
+          }
+        },
+        {
+          "name": "vuelve a lanzar el error de guardar",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const manejador = crearManejador(async () => { throw new Error(\"fallo de S3\"); });\nawait assert.rejects(() => manejador({ order_id: \"A1\", amount: 1 }), { message: \"fallo de S3\" });"
+          }
+        },
+        {
+          "name": "rechaza un evento inválido sin llamar a guardar",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "let llamadas = 0;\nconst manejador = crearManejador(async () => { llamadas++; });\nawait assert.rejects(() => manejador({ order_id: \"A1\", amount: \"12\" } as never));\nassert.strictEqual(llamadas, 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-5-debug-01",
+      "title": "El manejador que se traga los errores",
+      "statement": "La función `crearManejador` recibe la dependencia `guardar(clave, contenido)` y devuelve un manejador. El manejador debe validar el evento (`order_id` texto e `amount` número), llamar a `guardar` con la clave `receipts/<order_id>.txt` y el contenido `orden=<id>;importe=<importe con 2 decimales>`, devolver `Success` y volver a lanzar cualquier error de `guardar` para que Lambda lo trate. Hoy no valida y se traga los errores. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "dependencias inyectadas",
+        "manejador delgado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "type Pedido = { id: string; importe: number };\ntype EventoSqs = { Records?: { body: string }[] };\n\nexport function extraerPedidos(evento: EventoSqs): Pedido[] {\n  return evento.Records!.map((registro) => JSON.parse(registro.body) as Pedido);\n}\n",
+      "solution": {
+        "code": "type Pedido = { id: string; importe: number };\ntype EventoSqs = { Records?: { body: string }[] };\n\nexport function extraerPedidos(evento: EventoSqs): Pedido[] {\n  const registros = evento.Records ?? [];\n  return registros.map((registro, posicion) => {\n    let pedido: Pedido;\n    try {\n      pedido = JSON.parse(registro.body) as Pedido;\n    } catch {\n      throw new Error(\"Cuerpo inválido en el registro \" + posicion);\n    }\n    if (typeof pedido.id !== \"string\" || typeof pedido.importe !== \"number\") {\n      throw new Error(\"Faltan campos en el registro \" + posicion);\n    }\n    return pedido;\n  });\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "extrae los pedidos de un evento con dos registros",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const evento = { Records: [{ body: \"{\\\"id\\\":\\\"a\\\",\\\"importe\\\":5}\" }, { body: \"{\\\"id\\\":\\\"b\\\",\\\"importe\\\":7}\" }] };\nassert.deepStrictEqual(extraerPedidos(evento), [{ id: \"a\", importe: 5 }, { id: \"b\", importe: 7 }]);"
+          }
+        },
+        {
+          "name": "un evento sin Records devuelve una lista vacía",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(extraerPedidos({}), []);"
+          }
+        },
+        {
+          "name": "un cuerpo que no es JSON lanza un error con la posición",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const evento = { Records: [{ body: \"{\\\"id\\\":\\\"a\\\",\\\"importe\\\":5}\" }, { body: \"no es json\" }] };\nassert.throws(() => extraerPedidos(evento), { message: /registro 1/ });"
+          }
+        },
+        {
+          "name": "un registro sin campos obligatorios lanza un error",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.throws(() => extraerPedidos({ Records: [{ body: \"{\\\"id\\\":\\\"a\\\"}\" }] }), { message: /registro 0/ });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u3-2-5-debug-02",
+      "title": "El adaptador que no entiende un evento de SQS",
+      "statement": "La función `extraerPedidos` es el adaptador de un manejador de SQS. Recibe un evento con `Records` (cada uno con `body`, un texto JSON con `id` texto e `importe` número) y devuelve la lista de pedidos. Si el evento no trae `Records` devuelve una lista vacía. Si el cuerpo de un registro no es JSON válido o le faltan campos, lanza un error cuyo mensaje contiene `registro N`, con N la posición desde 0. Hoy falla ante un evento sin `Records` y no valida. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "evento de prueba",
+        "adaptador"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de pruebas de funciones de Lambda (borrador generado por un asistente)\nEscenario: una función de TypeScript que genera recibos y los guarda en S3 desde un evento de pedido.\n1. Conviene separar el manejador de la lógica de negocio: el manejador extrae y valida datos y los pasa a la lógica.\n2. Las pruebas deben verificar a fondo el funcionamiento interno de los servicios gestionados, como S3.\n3. Un evento de prueba es un JSON de entrada para la función; si no necesita entrada puede ser un documento vacío.\n4. Un entorno de nube puede replicarse por completo en local, así que las pruebas locales bastan.\n5. Los clientes del SDK y las conexiones se inicializan fuera del manejador para reutilizarlos entre invocaciones.\n6. El nombre del bucket debe escribirse directamente en el código para evitar errores de configuración.\n7. Las pruebas de integración en la nube también verifican permisos IAM y cuotas de los servicios."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Manejador separado de la lógica",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el manejador debe ser un adaptador delgado que extrae y valida datos del evento y los pasa a la lógica de negocio."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Probar los servicios gestionados por dentro",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: no hace falta probar los servicios gestionados, sino cómo se integra tu código con ellos."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Evento de prueba",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un evento de prueba es un JSON de entrada y, si la función no necesita entrada, puede ser un documento vacío."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Replicar la nube en local",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: no se puede replicar por completo un entorno de nube (colas, tablas, políticas de seguridad) y las diferencias provocan problemas."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Inicializar fuera del manejador",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: los clientes y las conexiones se inicializan fuera del manejador para aprovechar la reutilización del entorno de ejecución."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Bucket escrito en el código",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los parámetros operativos, como el nombre del bucket, se pasan con variables de entorno."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Integración en la nube",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: probar en la nube comprueba también la configuración, los permisos IAM entre servicios y las cuotas."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u3-2-5-auditoria-01",
+      "title": "Auditar una guía de pruebas de funciones generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre cómo probar y estructurar funciones de Lambda. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "pruebas",
+        "manejador",
+        "buenas prácticas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dejar un manejador delgado que valida el evento y llama a la lógica de negocio",
+            "explanation": "Es la correcta: así la lógica se prueba sin detalles de Lambda."
+          },
+          {
+            "id": "b",
+            "text": "Mover todo el código a variables globales",
+            "explanation": "Descartada: no separa responsabilidades ni facilita las pruebas."
+          },
+          {
+            "id": "c",
+            "text": "Probar la función solo en la consola de Lambda",
+            "explanation": "Descartada: no automatiza ni cubre la lógica de forma aislada."
+          },
+          {
+            "id": "d",
+            "text": "Subir la memoria de la función",
+            "explanation": "Descartada: no cambia la estructura del código."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-01",
+      "title": "Un manejador que lo hace todo",
+      "statement": "Un manejador mezcla el análisis del evento, las reglas de negocio y las llamadas a S3 en una sola función, y es difícil de probar. ¿Qué cambio es el MÁS adecuado?",
+      "concepts": [
+        "manejador",
+        "lógica de negocio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una prueba de extremo a extremo de toda la aplicación",
+            "explanation": "Descartada: verifica toda la aplicación, no solo la regla."
+          },
+          {
+            "id": "b",
+            "text": "Una prueba de integración con una cola real",
+            "explanation": "Descartada: implica componentes de la nube que no hacen falta."
+          },
+          {
+            "id": "c",
+            "text": "Una prueba manual desde la consola de facturación",
+            "explanation": "Descartada: no automatiza la comprobación de la regla."
+          },
+          {
+            "id": "d",
+            "text": "Una prueba unitaria sobre la lógica aislada",
+            "explanation": "Es la correcta: ejecuta un bloque de código aislado."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-02",
+      "title": "Probar una regla de cálculo",
+      "statement": "Un equipo quiere comprobar la regla que calcula el cargo de envío sin tocar servicios AWS. ¿Qué tipo de prueba es la MÁS adecuada?",
+      "concepts": [
+        "pruebas unitarias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una copia de la función para ensayos",
+            "explanation": "Descartada: no es una copia, es la entrada."
+          },
+          {
+            "id": "b",
+            "text": "Un servicio que emula colas de SQS",
+            "explanation": "Descartada: no es un servicio de emulación."
+          },
+          {
+            "id": "c",
+            "text": "Un JSON de entrada para la función, que puede ser vacío",
+            "explanation": "Es la correcta: es la entrada con la que se ejecuta la función."
+          },
+          {
+            "id": "d",
+            "text": "Una versión publicada de la función",
+            "explanation": "Descartada: las versiones no son entradas de prueba."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-03",
+      "title": "Qué es un evento de prueba",
+      "statement": "Un compañero nuevo pregunta qué es un evento de prueba de Lambda. ¿Cuál es la MEJOR descripción?",
+      "concepts": [
+        "evento de prueba"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "AWS CloudTrail",
+            "explanation": "Descartada: registra llamadas a la API, no ejecuta funciones."
+          },
+          {
+            "id": "b",
+            "text": "AWS SAM CLI",
+            "explanation": "Es la correcta: invoca funciones en contenedores Docker con el mismo entorno."
+          },
+          {
+            "id": "c",
+            "text": "AWS Cost Explorer",
+            "explanation": "Descartada: analiza costes, no ejecuta funciones."
+          },
+          {
+            "id": "d",
+            "text": "Amazon Route 53",
+            "explanation": "Descartada: es un servicio de DNS."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-04",
+      "title": "Ejecutar en local con el mismo entorno",
+      "statement": "Un equipo quiere invocar su función en local, en un contenedor con el mismo entorno de ejecución que Lambda. ¿Qué herramienta es la MÁS adecuada?",
+      "concepts": [
+        "SAM CLI"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una prueba de integración contra recursos desplegados en la nube",
+            "explanation": "Es la correcta: verifica permisos, configuración y cuotas reales."
+          },
+          {
+            "id": "b",
+            "text": "Más pruebas unitarias con dobles",
+            "explanation": "Descartada: los dobles no ejercen las políticas de seguridad reales."
+          },
+          {
+            "id": "c",
+            "text": "Una revisión del código sin ejecutarlo",
+            "explanation": "Descartada: no ejecuta ninguna llamada con los permisos reales."
+          },
+          {
+            "id": "d",
+            "text": "Una prueba de memoria en la consola",
+            "explanation": "Descartada: no comprueba permisos entre servicios."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-05",
+      "title": "El permiso que los dobles no detectan",
+      "statement": "Una función falla en producción por un permiso IAM mal configurado que sus pruebas con dobles locales no detectaron. ¿Qué prueba lo habría detectado MEJOR?",
+      "concepts": [
+        "integración",
+        "permisos IAM"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Duplicar la función para cada entorno",
+            "explanation": "Descartada: multiplica el código sin necesidad."
+          },
+          {
+            "id": "b",
+            "text": "Guardarlo en el nombre del alias",
+            "explanation": "Descartada: un alias no es un lugar para configuración."
+          },
+          {
+            "id": "c",
+            "text": "Meterlo en una capa compartida",
+            "explanation": "Descartada: una capa comparte dependencias, no parámetros."
+          },
+          {
+            "id": "d",
+            "text": "Pasarlo con una variable de entorno",
+            "explanation": "Es la correcta: los parámetros operativos se configuran como variables de entorno."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-06",
+      "title": "El nombre del bucket en el código",
+      "statement": "El nombre del bucket de recibos está escrito dentro del código de la función. ¿Qué alternativa recomienda la guía como la MEJOR?",
+      "concepts": [
+        "variables de entorno"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un entorno de nube no puede replicarse por completo en local",
+            "explanation": "Cumple: las diferencias causan problemas."
+          },
+          {
+            "id": "b",
+            "text": "Las pruebas en la consola sustituyen a la automatización",
+            "explanation": "No cumple: la automatización es esencial para la calidad."
+          },
+          {
+            "id": "c",
+            "text": "No hace falta probar los servicios gestionados, pero sí cómo tu código se integra con ellos",
+            "explanation": "Cumple: lo que se prueba es la integración."
+          },
+          {
+            "id": "d",
+            "text": "Los dobles son siempre más fiables que probar en la nube",
+            "explanation": "No cumple: la nube da la medida más exacta de la calidad."
+          },
+          {
+            "id": "e",
+            "text": "Con pruebas unitarias basta para cubrir una aplicación sin servidor",
+            "explanation": "No cumple: hay que probar también las interacciones entre servicios."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-07",
+      "title": "Dos hechos sobre probar aplicaciones sin servidor",
+      "statement": "Un equipo diseña su estrategia de pruebas. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "pruebas",
+        "integración"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Hacer que la función se invoque a sí misma para repetir trabajo",
+            "explanation": "No cumple: las invocaciones recursivas disparan el coste."
+          },
+          {
+            "id": "b",
+            "text": "Guardar datos de usuario en el entorno de ejecución para reutilizarlos",
+            "explanation": "No cumple: puede provocar fugas de datos entre invocaciones."
+          },
+          {
+            "id": "c",
+            "text": "Escribir código idempotente que valide los eventos y gestione duplicados",
+            "explanation": "Cumple: los eventos duplicados deben tratarse igual."
+          },
+          {
+            "id": "d",
+            "text": "Inicializar clientes del SDK y conexiones fuera del manejador",
+            "explanation": "Cumple: se reutilizan entre invocaciones del mismo entorno."
+          },
+          {
+            "id": "e",
+            "text": "Usar APIs internas no documentadas del runtime",
+            "explanation": "No cumple: pueden cambiar de forma incompatible."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DVA-C03",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u3-2-5-quiz-08",
+      "title": "Dos buenas prácticas del manejador",
+      "statement": "Un equipo revisa un manejador de TypeScript. Selecciona DOS prácticas recomendadas.",
+      "concepts": [
+        "buenas prácticas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C7"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u3-2-5-reflexion-01",
+      "title": "Reflexión: cómo haría mi manejador probable",
+      "statement": "Elige una función que conozcas (por ejemplo, una que procesa pedidos) y escribe un registro breve de decisión sobre cómo la harías fácil de probar, en 5 a 7 líneas:\n\n1) Decisión: qué parte sería el adaptador delgado, qué dependencias inyectarías y qué eventos de prueba usarías, y qué dato de la aplicación lo decide.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, probar solo en la consola o solo con dobles) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (eventos de prueba, entornos aislados, pruebas de integración).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Excelencia operativa) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la función, la dependencia y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "pruebas",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/testing-guide.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/typescript-handler.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/developer-associate-03/developer-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
