@@ -1,0 +1,1423 @@
+{
+  "code": "AWS-U4.6.2",
+  "lessons": [
+    {
+      "slug": "aws-u4-6-2-route-53-operativo-comprobaciones-de-estado-conmutacion-por-error-resolver-y-dns-hibrido",
+      "title": "Route 53 operativo: comprobaciones de estado, conmutación por error, Resolver y DNS híbrido",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-route53-comprobaciones-de-estado",
+          "order": 0,
+          "note": "Introducción a las comprobaciones de estado y la conmutación por error DNS."
+        },
+        {
+          "resourceSlug": "aws-route53-tipos-de-comprobaciones",
+          "order": 1,
+          "note": "Tipos: endpoint público, endpoint privado, calculada, alarma de CloudWatch y control de enrutamiento de ARC."
+        },
+        {
+          "resourceSlug": "aws-route53-estado-de-comprobaciones",
+          "order": 2,
+          "note": "Cómo decide Route 53 si una comprobación es sana: umbral del 18 %, tiempos y búsqueda de cadenas."
+        },
+        {
+          "resourceSlug": "aws-route53-eleccion-de-registros-con-comprobaciones",
+          "order": 3,
+          "note": "Cómo elige Route 53 un registro cuando hay comprobaciones: sin comprobación, ninguno sano y failover."
+        },
+        {
+          "resourceSlug": "aws-route53-conmutacion-activa-pasiva",
+          "order": 4,
+          "note": "Conmutación activa-activa y activa-pasiva, con alias y Evaluate Target Health."
+        },
+        {
+          "resourceSlug": "aws-route53-comprobaciones-configuraciones-complejas",
+          "order": 5,
+          "note": "Comprobaciones en configuraciones complejas con registros alias y árboles de decisión."
+        },
+        {
+          "resourceSlug": "aws-route53-vpc-resolver",
+          "order": 6,
+          "note": "Qué es Route 53 VPC Resolver: VPC+2, zonas privadas, endpoints y reglas."
+        },
+        {
+          "resourceSlug": "aws-route53-resolver-consultas-entre-vpc-y-red",
+          "order": 7,
+          "note": "Resolución de consultas entre VPC y la red: endpoints de entrada y salida y reglas de reenvío."
+        },
+        {
+          "resourceSlug": "aws-route53-resolver-consultas-salientes",
+          "order": 8,
+          "note": "Reenviar consultas salientes: endpoint de salida, reglas y conectividad privada."
+        },
+        {
+          "resourceSlug": "aws-route53-resolver-consultas-entrantes",
+          "order": 9,
+          "note": "Reenviar consultas entrantes: endpoint de entrada y delegación."
+        },
+        {
+          "resourceSlug": "aws-route53-registro-de-consultas-publicas",
+          "order": 10,
+          "note": "Registro de consultas DNS públicas de una zona alojada en CloudWatch Logs."
+        },
+        {
+          "resourceSlug": "aws-route53-registro-de-consultas-del-resolver",
+          "order": 11,
+          "note": "Registro de consultas del Resolver: orígenes, destinos y consultas únicas."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-5",
+          "order": 12,
+          "note": "Dominio 5 de SOA-C03: tareas y habilidades de redes y entrega de contenido."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 13,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Route 53 no solo traduce nombres: decide qué respuesta devolver según la salud de tus recursos y conecta el DNS de tus VPC con el de tu red local. Operarlo es saber qué comprobación vigila qué, qué ocurre cuando todo falla a la vez y por qué un cambio de regla no surte efecto hasta asociarla a una VPC. Esta unidad cubre las comprobaciones de estado, la conmutación por error activa-pasiva, el Resolver con sus endpoints y reglas, y los registros de consultas. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Qué ofrece cada pieza según la documentación",
+          "items": [
+            "Comprobaciones: de endpoint público o privado, calculadas, de una alarma de CloudWatch y de un control de enrutamiento de ARC.",
+            "Estado de un endpoint público: sano si más del 18 % de los comprobadores informa sano; HTTP y HTTPS no validan el certificado.",
+            "Failover: política Failover con primario y secundario; con otras políticas es activa-activa; en alias, Evaluate Target Health.",
+            "Resolver: endpoint de entrada (red local a VPC), endpoint de salida y reglas de reenvío asociadas a la VPC (VPC a red local).",
+            "Registros de consultas: públicos por zona (CloudWatch Logs en US East) y del Resolver por VPC (CloudWatch Logs, S3 o Firehose)."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Cómo elige Route 53 un registro sano",
+          "text": "Route 53 comprueba la salud periódicamente, no al llegar la consulta. Un registro sin comprobación se considera siempre sano; si ninguno de un grupo está sano, los considera todos sanos y elige según la política, para devolver algo en vez de nada. En failover, con ambos no sanos devuelve el primario, y si el secundario no tiene comprobación responde con él en cuanto cae el primario. En registros ponderados con peso cero, los de peso cero solo se usan cuando todos los de peso positivo están no sanos. Para recursos con alias, la comprobación se sustituye por Evaluate Target Health."
+        },
+        {
+          "type": "paragraph",
+          "title": "Comprobaciones que vigilan más que un endpoint",
+          "text": "Una comprobación calculada vigila hasta 255 hijas y es sana si al menos el número que indiques lo está, lo que sirve para avisar solo cuando quedan pocos recursos. Una comprobación de alarma de CloudWatch evalúa el flujo de datos de la métrica sin esperar al estado de la alarma, y no admite alarmas de otra cuenta ni de métricas matemáticas. Un control de enrutamiento de ARC convierte la conmutación en un interruptor. En todos los casos, un TTL bajo acelera que los resolvedores olviden la respuesta anterior."
+        },
+        {
+          "type": "paragraph",
+          "title": "DNS híbrido con el Resolver",
+          "text": "VPC Resolver responde en la dirección VPC+2 a los nombres de la VPC, a las zonas privadas y a los dominios públicos. Para la red local necesitas endpoints: el de entrada recibe consultas de la red local hacia la VPC y el de salida envía consultas de la VPC al DNS local mediante reglas de reenvío por dominio. Cada endpoint crea interfaces de red en tu VPC, exige conectividad privada (VPN o Direct Connect) y un grupo de seguridad que permita TCP y UDP en el puerto 53. Una regla solo funciona asociada a la VPC, y si varias coinciden gana la más específica."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: qué configurar para cada síntoma",
+          "text": "Síntoma 1: «Los clientes siguen llegando al servidor caído». Revisa si el registro tiene una comprobación asociada (sin ella siempre es sano) y, si es alias, si Evaluate Target Health está en Yes. Síntoma 2: «Las instancias no resuelven el dominio corporativo». Faltan un endpoint de salida y una regla de reenvío asociada a la VPC, o el grupo de seguridad bloquea el puerto 53. Síntoma 3: «La red local no resuelve la zona privada». Falta un endpoint de entrada y que el DNS local reenvíe esa zona a sus direcciones. Cada síntoma señala una pieza concreta."
+        },
+        {
+          "type": "code",
+          "title": "Un par de registros de failover (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const registros = [\n  {\n    Name: \"www.example.com\",\n    Type: \"A\",\n    SetIdentifier: \"principal\",\n    Failover: \"PRIMARY\",\n    AliasTarget: { DNSName: \"alb-principal.eu-west-1.elb.amazonaws.com\", EvaluateTargetHealth: true },\n  },\n  {\n    Name: \"www.example.com\",\n    Type: \"A\",\n    SetIdentifier: \"mantenimiento\",\n    Failover: \"SECONDARY\",\n    AliasTarget: { DNSName: \"s3-website-eu-west-1.amazonaws.com\", EvaluateTargetHealth: true },\n  },\n];"
+        },
+        {
+          "type": "mermaid",
+          "title": "Cómo decide Route 53 qué registro de failover devolver",
+          "code": "flowchart TB\n  Q[\"Consulta DNS al registro de failover\"] --> P{\"¿Primario sano o sin comprobación?\"}\n  P -->|\"Sí\"| RP[\"Devuelve el primario\"]\n  P -->|\"No\"| S{\"¿Secundario sano o sin comprobación?\"}\n  S -->|\"Sí\"| RS[\"Devuelve el secundario\"]\n  S -->|\"No\"| RP2[\"Ninguno sano: devuelve el primario\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: entrada y salida al revés",
+          "text": "Las opciones mezclan endpoint de entrada y de salida. Fíjate en quién origina la consulta: si nace en la VPC y debe llegar al DNS local, es de salida con una regla de reenvío; si nace en la red local y debe llegar a la VPC, es de entrada."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: dar por hecho que un registro sin comprobación conmuta",
+          "text": "Causa: esperar que Route 53 retire un registro que no tiene comprobación asociada. Consecuencia: el registro se considera siempre sano y el tráfico sigue yendo a un recurso caído. Solución: asocia una comprobación a los registros no alias o activa Evaluate Target Health en los alias."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: crear la regla de reenvío pero no asociarla",
+          "text": "Causa: olvidar el paso de asociar la regla a la VPC. Consecuencia: las consultas del dominio siguen resolviéndose en VPC Resolver y no llegan a la red local. Solución: asocia la regla a cada VPC que deba usarla y comprueba el grupo de seguridad del puerto 53."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: esperar que el registro de consultas muestre todas las consultas",
+          "text": "Causa: tomar los registros como un contador exacto del tráfico DNS. Consecuencia: se subestima el volumen porque las cachés responden sin llegar a Route 53 o al Resolver. Solución: usa métricas de CloudWatch si necesitas totales y los registros para diagnosticar consultas concretas."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir la comprobación, la política de failover y los endpoints del Resolver que resuelven un escenario de conmutación por error o de DNS híbrido, y razonar qué devuelve Route 53 ante cada combinación de salud. Criterio: las pruebas de los ejercicios pasan y al menos 6 de las 8 preguntas. Esta unidad prepara el examen SOA-C03, dominio 5. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz el ejemplo «qué configurar para cada síntoma» con tres síntomas nuevos inventados por ti. Explica con tus palabras el diagrama «Cómo decide Route 53 qué registro de failover devolver»."
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El failover que nunca vuelve al primario»: escribe tú los casos de prueba antes de corregir. Criterio de paso: las pruebas visibles pasan y conservas el nombre de la función exportada."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Resuelve el ejercicio «La regla de reenvío que no es la más específica» sin mirar las pistas; comprueba los casos de asociación, de límite de etiqueta y de empate de especificidad."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Si una prueba falla, imprime las reglas candidatas y el dominio elegido. Pide a una IA que revise tu función y comprueba cada afirmación suya con un caso de prueba antes de aceptarla."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué tipos de comprobación hay, cuál es el umbral de comprobadores sanos, qué hace Route 53 si ninguno está sano y qué endpoint sirve a cada sentido de la consulta. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una aplicación tiene dos Regiones y una red local por Direct Connect. Decide qué política usas, dónde pones las comprobaciones y qué endpoints y reglas necesitas. Pregunta de cierre: ¿por qué bajar el TTL no sustituye a una comprobación de estado?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "De un endpoint público (por IP o dominio, desde comprobadores de varias ubicaciones), de un endpoint privado (accesible desde tu VPC), calculadas (vigilan otras comprobaciones y el padre admite hasta 255 hijas), de una alarma de CloudWatch y de un control de enrutamiento de Application Recovery Controller, que funcionan como interruptores de conmutación manual."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-2-tarjeta-01",
+      "title": "Tarjeta: tipos de comprobación",
+      "statement": "¿Qué tipos de comprobación de estado ofrece Route 53?",
+      "concepts": [
+        "comprobación calculada",
+        "alarma de CloudWatch"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los comprobadores consultan cada 10 o 30 segundos. Si más del 18 % informa sano, el endpoint es sano; con el 18 % o menos, no. HTTP y HTTPS necesitan conexión TCP en 4 segundos y un 2xx o 3xx en 2 segundos; TCP, conexión en 10. La búsqueda de cadena exige verla en los primeros 5.120 bytes. HTTPS no valida el certificado: uno caducado no hace fallar la comprobación."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-2-tarjeta-02",
+      "title": "Tarjeta: cuándo es sano un endpoint",
+      "statement": "¿Cómo decide Route 53 que un endpoint público está sano?",
+      "concepts": [
+        "umbral del 18 %",
+        "búsqueda de cadena"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Activa-pasiva usa la política de enrutamiento Failover con un registro primario y otro secundario; Route 53 responde con el primario mientras esté sano. Activa-activa usa cualquier otra política (ponderada, latencia…) con comprobaciones: los registros no sanos dejan de devolverse. En registros alias de recursos de AWS se pone Evaluate Target Health en Yes en vez de crear una comprobación."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-2-tarjeta-03",
+      "title": "Tarjeta: failover activo-pasivo",
+      "statement": "¿Cómo se configura la conmutación activa-pasiva y la activa-activa?",
+      "concepts": [
+        "política Failover",
+        "Evaluate Target Health"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un registro sin comprobación asociada se considera siempre sano. Si ningún registro del grupo está sano, los considera todos sanos y elige según la política, para no devolver nada. En failover, si primario y secundario no están sanos, devuelve el primario; si el secundario no tiene comprobación y el primario falla, responde siempre con el secundario."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-2-tarjeta-04",
+      "title": "Tarjeta: reglas de selección",
+      "statement": "¿Qué hace Route 53 cuando faltan comprobaciones o ninguno está sano?",
+      "concepts": [
+        "último recurso",
+        "failover"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Para consultas de la red local hacia la VPC, un endpoint de entrada, al que reenvía el DNS local. Para consultas de la VPC hacia la red local, un endpoint de salida más una regla de reenvío por dominio asociada a la VPC; gana la regla más específica. Ambos necesitan conectividad privada (VPN o Direct Connect) y un grupo de seguridad que permita TCP y UDP en el puerto 53."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-2-tarjeta-05",
+      "title": "Tarjeta: DNS híbrido con VPC Resolver",
+      "statement": "¿Qué endpoint y qué regla hacen falta para resolver nombres entre la VPC y la red local?",
+      "concepts": [
+        "endpoint de entrada",
+        "endpoint de salida"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El público se configura por zona alojada pública, envía a CloudWatch Logs (el grupo debe estar en US East, N. Virginia) y solo ve las consultas que llegan a Route 53, no las atendidas por cachés. El del Resolver se configura por VPC, envía a CloudWatch Logs, S3 o Firehose y registra solo consultas únicas, no las respondidas desde su caché."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-2-tarjeta-06",
+      "title": "Tarjeta: registros de consultas",
+      "statement": "¿En qué se diferencian el registro de consultas públicas y el del Resolver?",
+      "concepts": [
+        "consultas públicas",
+        "consultas del Resolver"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Registro {\n  valor: string;\n  sana?: boolean;\n}\n\nexport function responder(primario: Registro, secundario: Registro): string {\n  if (primario.sana === true) return primario.valor;\n  return secundario.valor;\n}\n",
+      "solution": {
+        "code": "export interface Registro {\n  valor: string;\n  sana?: boolean;\n}\n\nconst esSano = (r: Registro): boolean => r.sana !== false;\n\nexport function responder(primario: Registro, secundario: Registro): string {\n  if (esSano(primario)) return primario.valor;\n  if (esSano(secundario)) return secundario.valor;\n  return primario.valor;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba `responder({ valor: \"a\" }, { valor: \"b\", sana: true })`: el primario no tiene comprobación. ¿Qué devuelve y qué debería?"
+        },
+        {
+          "level": 2,
+          "text": "Un registro sin comprobación asociada se considera siempre sano: `undefined` no es lo mismo que `false`."
+        },
+        {
+          "level": 3,
+          "text": "Define esSano como r.sana !== false y aplica el orden: primario sano, secundario sano y, si ninguno lo está, el primario."
+        }
+      ],
+      "tests": [
+        {
+          "name": "con el primario sano responde el primario",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(responder({ valor: \"a\", sana: true }, { valor: \"b\", sana: true }), \"a\");"
+          }
+        },
+        {
+          "name": "con el primario caído y el secundario sano responde el secundario",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(responder({ valor: \"a\", sana: false }, { valor: \"b\", sana: true }), \"b\");"
+          }
+        },
+        {
+          "name": "un primario sin comprobación se considera sano",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(responder({ valor: \"a\" }, { valor: \"b\", sana: true }), \"a\");"
+          }
+        },
+        {
+          "name": "si ninguno está sano responde el primario",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(responder({ valor: \"a\", sana: false }, { valor: \"b\", sana: false }), \"a\");"
+          }
+        },
+        {
+          "name": "un secundario sin comprobación responde si el primario cae",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(responder({ valor: \"a\", sana: false }, { valor: \"b\" }), \"b\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-6-2-debug-01",
+      "title": "El failover que nunca vuelve al primario",
+      "statement": "La función `responder` simula cómo elige Route 53 entre un registro primario y uno secundario de failover. Cada registro tiene un `valor` y `sana`: `true` (comprobación sana), `false` (no sana) o `undefined` (sin comprobación asociada, que se considera siempre sana). Debe devolver el valor del primario si está sano; si no, el del secundario si está sano; y si ninguno está sano, el del primario. El código inicial solo devuelve el primario cuando `sana` es exactamente `true` y, en cualquier otro caso, el secundario. Corrige la función para que respete las tres reglas.",
+      "concepts": [
+        "failover",
+        "registro sin comprobación",
+        "último recurso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Regla {\n  dominio: string;\n  resolvedores: string[];\n  vpcs: string[];\n}\n\nexport function destinoConsulta(reglas: Regla[], consulta: string, vpc: string): string[] | null {\n  const regla = reglas.find((r) => consulta.includes(r.dominio));\n  return regla ? regla.resolvedores : null;\n}\n",
+      "solution": {
+        "code": "export interface Regla {\n  dominio: string;\n  resolvedores: string[];\n  vpcs: string[];\n}\n\nconst coincide = (consulta: string, dominio: string): boolean => consulta === dominio || consulta.endsWith(\".\" + dominio);\n\nexport function destinoConsulta(reglas: Regla[], consulta: string, vpc: string): string[] | null {\n  const candidatas = reglas.filter((r) => r.vpcs.includes(vpc) && coincide(consulta, r.dominio));\n  if (candidatas.length === 0) return null;\n  candidatas.sort((a, b) => b.dominio.length - a.dominio.length);\n  return candidatas[0].resolvedores;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una consulta con una sola regla aplicable usa esa regla",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "const reglas = [\n  { dominio: \"example.com\", resolvedores: [\"10.1.0.2\"], vpcs: [\"vpc-a\", \"vpc-b\"] },\n  { dominio: \"acme.example.com\", resolvedores: [\"10.2.0.2\"], vpcs: [\"vpc-a\"] },\n];\nassert.deepStrictEqual(destinoConsulta(reglas, \"db.example.com\", \"vpc-a\"), [\"10.1.0.2\"]);"
+          }
+        },
+        {
+          "name": "gana la regla más específica",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const reglas = [\n  { dominio: \"example.com\", resolvedores: [\"10.1.0.2\"], vpcs: [\"vpc-a\", \"vpc-b\"] },\n  { dominio: \"acme.example.com\", resolvedores: [\"10.2.0.2\"], vpcs: [\"vpc-a\"] },\n];\nassert.deepStrictEqual(destinoConsulta(reglas, \"www.acme.example.com\", \"vpc-a\"), [\"10.2.0.2\"]);\nassert.deepStrictEqual(destinoConsulta(reglas, \"acme.example.com\", \"vpc-a\"), [\"10.2.0.2\"]);"
+          }
+        },
+        {
+          "name": "una regla no asociada a la VPC no se aplica",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const reglas = [\n  { dominio: \"example.com\", resolvedores: [\"10.1.0.2\"], vpcs: [\"vpc-a\", \"vpc-b\"] },\n  { dominio: \"acme.example.com\", resolvedores: [\"10.2.0.2\"], vpcs: [\"vpc-a\"] },\n  { dominio: \"corp.local\", resolvedores: [\"10.1.0.2\"], vpcs: [\"vpc-b\"] },\n];\nassert.deepStrictEqual(destinoConsulta(reglas, \"www.acme.example.com\", \"vpc-b\"), [\"10.1.0.2\"]);\nassert.strictEqual(destinoConsulta(reglas, \"app.corp.local\", \"vpc-a\"), null);"
+          }
+        },
+        {
+          "name": "el dominio debe coincidir en el límite de una etiqueta",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const reglas = [{ dominio: \"example.com\", resolvedores: [\"10.1.0.2\"], vpcs: [\"vpc-a\"] }];\nassert.strictEqual(destinoConsulta(reglas, \"notexample.com\", \"vpc-a\"), null);\nassert.deepStrictEqual(destinoConsulta(reglas, \"example.com\", \"vpc-a\"), [\"10.1.0.2\"]);"
+          }
+        },
+        {
+          "name": "sin ninguna regla aplicable devuelve null",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(destinoConsulta([], \"example.com\", \"vpc-a\"), null);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u4-6-2-debug-02",
+      "title": "La regla de reenvío que no es la más específica",
+      "statement": "La función `destinoConsulta` decide a qué resolvedores locales se reenvía una consulta que sale de una VPC. Cada regla tiene un `dominio`, los `resolvedores` y las `vpcs` a las que está asociada. Solo cuentan las reglas asociadas a la VPC de la consulta; una regla coincide si el nombre es el dominio o termina en `.` más el dominio; si coinciden varias, gana la del dominio más específico (el más largo); y si ninguna coincide se devuelve `null`, porque lo resuelve VPC Resolver. El código inicial toma la primera regla cuyo dominio aparece dentro del nombre, sin mirar la asociación. Corrígelo.",
+      "concepts": [
+        "regla de reenvío",
+        "regla más específica",
+        "asociación a la VPC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de Route 53 operativo (borrador generado por un asistente)\nEscenario: una aplicación web con failover entre dos Regiones y DNS híbrido con la red local.\n1. Una comprobación HTTPS falla si el certificado del endpoint ha caducado, porque Route 53 lo valida.\n2. Si ninguno de los registros de un grupo está sano, Route 53 los considera todos sanos y elige según la política.\n3. Un registro sin comprobación de estado asociada se considera siempre sano.\n4. Para un alias a un balanceador de carga hay que crear una comprobación de estado y asociarla al alias.\n5. Para reenviar consultas de la VPC al DNS de la red local se crea un endpoint de entrada del Resolver.\n6. Una regla de reenvío del Resolver solo funciona tras asociarla a una VPC.\n7. Los registros de consultas públicas se envían a un grupo de CloudWatch Logs de la Región US East (N. Virginia)."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Validación del certificado HTTPS",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: las comprobaciones HTTPS no validan el certificado, así que uno inválido o caducado no las hace fallar."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Ninguno sano, todos sanos",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: cuando ningún registro del grupo está sano, Route 53 los considera todos sanos y elige según la política."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Registro sin comprobación",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un registro sin comprobación asociada se considera siempre sano."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Comprobación en un alias",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: con alias a recursos de AWS se pone Evaluate Target Health en Yes en lugar de crear y asociar una comprobación."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Endpoint para consultas salientes",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: reenviar de la VPC a la red local requiere un endpoint de salida; el de entrada recibe consultas de la red local."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Asociar la regla a una VPC",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: las reglas de reenvío solo funcionan una vez asociadas a una o más VPC."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Región del grupo de registros",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el grupo de CloudWatch Logs para el registro de consultas públicas debe estar en la Región US East (N. Virginia)."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u4-6-2-auditoria-01",
+      "title": "Auditar una guía de Route 53 generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre comprobaciones de estado, failover y DNS híbrido. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "comprobaciones de estado",
+        "endpoints del Resolver",
+        "registro de consultas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dos registros ponderados con el mismo peso y un alias a cada destino",
+            "explanation": "Descartada: reparten la carga y no conmutan a un secundario."
+          },
+          {
+            "id": "b",
+            "text": "Un registro de latencia hacia el balanceador con TTL de cero",
+            "explanation": "Descartada: no define un secundario ni conmuta por estado."
+          },
+          {
+            "id": "c",
+            "text": "Dos registros alias con la política Failover: primario al balanceador y secundario al sitio S3",
+            "explanation": "Es la correcta: es la configuración activa-pasiva documentada."
+          },
+          {
+            "id": "d",
+            "text": "Un registro geográfico con la página de mantenimiento como respaldo",
+            "explanation": "Descartada: enruta por ubicación, no por salud de un primario."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-01",
+      "title": "Failover hacia una página de mantenimiento",
+      "statement": "Una web en un balanceador de carga debe conmutar a una página de mantenimiento alojada como sitio web en S3 si el balanceador no está sano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "política Failover",
+        "alias a S3"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear una comprobación calculada con un hijo por instancia",
+            "explanation": "Descartada: es innecesario para un alias a un recurso de AWS."
+          },
+          {
+            "id": "b",
+            "text": "Poner Evaluate Target Health en Yes en el alias",
+            "explanation": "Es la correcta: Route 53 evalúa la salud del recurso al que apunta."
+          },
+          {
+            "id": "c",
+            "text": "Bajar el TTL del alias a cero segundos",
+            "explanation": "Descartada: no existe TTL en alias y no evalúa la salud."
+          },
+          {
+            "id": "d",
+            "text": "Activar el registro de consultas públicas de la zona",
+            "explanation": "Descartada: registra consultas y no decide qué registro se devuelve."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-02",
+      "title": "Estado de un alias a un balanceador",
+      "statement": "Un registro alias de failover apunta a un Application Load Balancer. Se quiere que Route 53 conmute si el balanceador deja de estar sano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Evaluate Target Health",
+        "registro alias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una comprobación calculada que vigile las cinco con un mínimo de tres sanas",
+            "explanation": "Es la correcta: el padre es sano mientras haya ese número de hijas sanas."
+          },
+          {
+            "id": "b",
+            "text": "Una comprobación de endpoint público apuntando al primer servidor",
+            "explanation": "Descartada: vigila un solo servidor y no el conjunto."
+          },
+          {
+            "id": "c",
+            "text": "Una comprobación de cadena con la palabra «sanos» en la respuesta",
+            "explanation": "Descartada: busca texto en un endpoint, no cuenta servidores."
+          },
+          {
+            "id": "d",
+            "text": "Un control de enrutamiento de ARC con cinco interruptores",
+            "explanation": "Descartada: es una conmutación manual, no un recuento automático."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-03",
+      "title": "Un mínimo de servidores sanos",
+      "statement": "Hay cinco servidores web con una comprobación cada uno. El equipo quiere una sola alarma que avise solo cuando haya menos de tres servidores sanos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "comprobación calculada",
+        "comprobaciones hijas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Basta que un solo comprobador falle para marcarlo no sano",
+            "explanation": "No cumple: se agregan los informes de todos los comprobadores."
+          },
+          {
+            "id": "b",
+            "text": "El endpoint es sano si más del 18 % de los comprobadores informa sano",
+            "explanation": "Cumple: así un aislamiento parcial de red no lo marca no sano."
+          },
+          {
+            "id": "c",
+            "text": "Si falla la conexión en 10 segundos, la comprobación falla",
+            "explanation": "No cumple: 10 segundos es el límite de TCP; HTTP exige conectar en 4."
+          },
+          {
+            "id": "d",
+            "text": "Un certificado caducado no hace fallar la comprobación HTTPS",
+            "explanation": "Cumple: Route 53 no valida el certificado en estas comprobaciones."
+          },
+          {
+            "id": "e",
+            "text": "La respuesta debe ser un código 5xx para contar como sana",
+            "explanation": "No cumple: las sanas son las respuestas 2xx o 3xx."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-04",
+      "title": "Dos hechos sobre el estado de una comprobación",
+      "statement": "Un administrador revisa cómo Route 53 evalúa una comprobación HTTPS de un endpoint público. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "umbral del 18 %",
+        "HTTPS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un endpoint de salida con una regla de reenvío hacia el DNS local",
+            "explanation": "Descartada: reenvía en sentido contrario, de la VPC a la red local."
+          },
+          {
+            "id": "b",
+            "text": "Un registro de consultas del Resolver sobre la VPC",
+            "explanation": "Descartada: solo registra las consultas, no las reenvía."
+          },
+          {
+            "id": "c",
+            "text": "Un endpoint de entrada del Resolver al que el DNS local reenvíe esa zona",
+            "explanation": "Es la correcta: recibe en la VPC las consultas procedentes de la red local."
+          },
+          {
+            "id": "d",
+            "text": "Una zona alojada pública con los mismos registros privados",
+            "explanation": "Descartada: expone los nombres a Internet y no resuelve la zona privada."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-05",
+      "title": "Resolver nombres de AWS desde la red local",
+      "statement": "Servidores de la red local conectada por VPN deben resolver los nombres de una zona alojada privada de una VPC. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "endpoint de entrada",
+        "DNS híbrido"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un endpoint de entrada con una regla de reenvío asociada a la VPC",
+            "explanation": "Descartada: recibe consultas de la red local, no las envía a ella."
+          },
+          {
+            "id": "b",
+            "text": "Un endpoint de salida y una regla de reenvío asociada a la VPC",
+            "explanation": "Es la correcta: enviará las consultas de ese dominio al DNS local."
+          },
+          {
+            "id": "c",
+            "text": "Copiar los registros del dominio a una zona alojada pública",
+            "explanation": "Descartada: duplica datos internos y los publica en Internet."
+          },
+          {
+            "id": "d",
+            "text": "Desactivar la resolución DNS de la VPC y usar solo el DNS local",
+            "explanation": "Descartada: se pierde la resolución de nombres de AWS en la VPC."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-06",
+      "title": "Resolver un dominio corporativo desde la VPC",
+      "statement": "Las instancias de una VPC deben resolver nombres de internal.example.com, cuyo servidor autoritativo está en la red local, conectada por Direct Connect. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "endpoint de salida",
+        "regla de reenvío"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El registro del Resolver solo puede enviarse a un bucket de S3",
+            "explanation": "No cumple: admite también CloudWatch Logs y Firehose."
+          },
+          {
+            "id": "b",
+            "text": "El registro público de una zona va a CloudWatch Logs, con el grupo en US East (N. Virginia)",
+            "explanation": "Cumple: es el destino y la Región que exige el registro público."
+          },
+          {
+            "id": "c",
+            "text": "El registro público captura cada consulta de cada usuario",
+            "explanation": "No cumple: no ve las consultas respondidas por cachés de los resolvedores."
+          },
+          {
+            "id": "d",
+            "text": "El registro del Resolver solo cubre consultas a dominios públicos",
+            "explanation": "No cumple: incluye consultas de la VPC y de endpoints de entrada y salida."
+          },
+          {
+            "id": "e",
+            "text": "El registro del Resolver solo anota consultas únicas, no las atendidas desde su caché",
+            "explanation": "Cumple: las respuestas dentro del TTL de la caché no se registran."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-07",
+      "title": "Dos hechos sobre los registros de consultas",
+      "statement": "Un equipo planifica registrar consultas DNS para diagnosticar fallos. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "registro de consultas",
+        "caché"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El valor del registro secundario",
+            "explanation": "Descartada: solo se devuelve si el primario no está sano y el secundario sí."
+          },
+          {
+            "id": "b",
+            "text": "Una respuesta NXDOMAIN sin ningún valor",
+            "explanation": "Descartada: se evita no devolver nada cuando todos están no sanos."
+          },
+          {
+            "id": "c",
+            "text": "Un error SERVFAIL hasta que uno vuelva a estar sano",
+            "explanation": "Descartada: Route 53 sigue respondiendo con el primario."
+          },
+          {
+            "id": "d",
+            "text": "El valor del registro primario",
+            "explanation": "Es la correcta: si ambos están no sanos, Route 53 devuelve el primario."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-2-quiz-08",
+      "title": "Primario y secundario no sanos",
+      "statement": "En un par de registros de failover con comprobaciones, tanto el primario como el secundario están no sanos. ¿Qué es lo MÁS probable que devuelva Route 53?",
+      "concepts": [
+        "failover",
+        "último recurso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-6-2-reflexion-01",
+      "title": "Reflexión: cómo diseñarías la conmutación por error de una web",
+      "statement": "Piensa en una tienda web con un balanceador principal en una Región y una página estática de contingencia en S3, y escribe un registro breve de decisión sobre cómo configurarías Route 53 para que los clientes no vean errores, en 5 a 7 líneas:\n\n1) Decisión: qué política de enrutamiento usas, qué tipo de comprobación (endpoint, calculada o alarma de CloudWatch), con qué intervalo y qué ruta o cadena compruebas.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, conmutar manualmente cambiando el registro o usar solo un TTL bajo sin comprobaciones) y por qué no la eliges.\n\n3) Consecuencia: qué asumes (el tiempo hasta que los clientes ven el cambio por la caché de los resolvedores y el costo de las comprobaciones) y cómo lo mitigas.\n\n4) Evidencia: qué dato concreto te confirma que funciona (por ejemplo, el estado de la comprobación en la consola, una alarma sobre ella o una prueba de conmutación en una ventana de mantenimiento).\n\n5) Revisión: cuándo volverías a decidir y qué cambio de la aplicación lo motivaría.\n\nCriterio: una decisión justificada en un dato del problema, una alternativa descartada con motivo, un costo asumido y una evidencia concreta.",
+      "concepts": [
+        "failover DNS",
+        "comprobaciones de estado",
+        "TTL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-how-route-53-chooses-records.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-complex-configs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/query-logs.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
