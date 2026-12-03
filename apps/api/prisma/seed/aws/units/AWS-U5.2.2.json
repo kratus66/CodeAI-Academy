@@ -1,0 +1,1338 @@
+{
+  "code": "AWS-U5.2.2",
+  "lessons": [
+    {
+      "slug": "aws-u5-2-2-cdk-avanzado",
+      "title": "CDK avanzado: constructs, aspects y pruebas de infraestructura",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-cdk-que-es",
+          "order": 0,
+          "note": "Qué es el AWS CDK: aplicaciones, pilas y construcciones."
+        },
+        {
+          "resourceSlug": "aws-cdk-constructos",
+          "order": 1,
+          "note": "Constructs: niveles L1, L2 y L3, composición e inicialización."
+        },
+        {
+          "resourceSlug": "aws-cdk-aspectos",
+          "order": 2,
+          "note": "Aspects: patrón visitante, validación y diferencias con los mixins."
+        },
+        {
+          "resourceSlug": "aws-cdk-pruebas",
+          "order": 3,
+          "note": "Pruebas de aplicaciones CDK: aserciones detalladas y pruebas de instantánea."
+        },
+        {
+          "resourceSlug": "aws-cdk-arranque",
+          "order": 4,
+          "note": "Arranque (bootstrapping) de un entorno: bucket, repositorio y roles."
+        },
+        {
+          "resourceSlug": "aws-cdk-cli",
+          "order": 5,
+          "note": "Interfaz de línea de comandos del CDK."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-2",
+          "order": 6,
+          "note": "Guía de DOP-C02, dominio 2: tareas 2.1 a 2.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 7,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "El AWS CDK convierte la infraestructura en código que se puede componer, validar y probar como cualquier otro: un construct propio empaqueta tu estándar, un aspect lo hace cumplir en toda la aplicación y las pruebas lo protegen de regresiones. Lo difícil no es la sintaxis, sino saber qué herramienta aplica a qué ámbito y qué no cubre: un aspect no cruza un Stage, una advertencia no frena el despliegue, una instantánea no basta y un entorno sin arrancar no despliega. En el examen DOP-C02, dominio 2, tarea 2.1 (definir infraestructura y componentes reutilizables), los enunciados son largos, con varias restricciones, y las opciones incorrectas cumplen todas menos una. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las piezas frente a frente",
+          "items": [
+            "L1 (Cfn…): un recurso de CloudFormation sin abstracción ni valores por defecto; control total.",
+            "L2 (s3.Bucket): un recurso con API orientada a la intención, valores por defecto y políticas seguras.",
+            "L3 (patrones): varios recursos configurados juntos para una arquitectura, con el mínimo de código.",
+            "Aspect: operación aplicada a todos los constructs de un ámbito durante la síntesis; valida o modifica; no cruza un Stage.",
+            "Mixin: se aplica de inmediato con .with() solo a lo que eliges; sirve para añadir una característica concreta.",
+            "Pruebas: aserciones detalladas (hasResourceProperties, resourceCountIs) para regresiones e instantáneas para refactorizar.",
+            "Arranque: cdk bootstrap prepara cada entorno (cuenta y región) con la pila CDKToolkit."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Constructs: de la pieza suelta al patrón",
+          "text": "Un construct representa uno o varios recursos de CloudFormation. Los niveles suben en abstracción: un L1 como CfnBucket se corresponde uno a uno con el recurso y no ofrece nada por defecto; un L2 como s3.Bucket añade valores por defecto sensatos, políticas seguras y métodos auxiliares; un L3 agrupa varios recursos para una arquitectura concreta. La composición es la clave: tu equipo extiende Construct, recibe scope, id y props, y compone constructs de nivel inferior para encapsular su estándar. Distribuido como biblioteca, las mejoras llegan a quien actualice la dependencia, algo que no consigue un fragmento copiado ni una clase de pila base."
+        },
+        {
+          "type": "paragraph",
+          "title": "Aspects: hacer cumplir una regla en todo un ámbito",
+          "text": "Un aspect usa el patrón visitante: una clase con visit(node) que el CDK llama, durante la fase de preparación y de arriba abajo, para el construct y todos sus hijos, también los añadidos después. Puede modificar (etiquetar) o validar. Para validar, el aspect añade con Annotations.of(node).addError un error que hace fallar la síntesis e impide desplegar; un aviso (addWarning) no lo impide. Tiene un límite que el examen adora: los aspects no se propagan a través de un Stage, así que hay que aplicarlos sobre la propia etapa. Frente a ellos, un mixin se aplica al instante con .with() solo a los constructs que elijas; ambos pueden combinarse."
+        },
+        {
+          "type": "paragraph",
+          "title": "Pruebas y arranque: confianza antes de desplegar",
+          "text": "Con el módulo assertions y un marco como Jest se sintetiza la pila con Template.fromStack y se comprueba la plantilla: las aserciones detalladas (hasResourceProperties, resourceCountIs) verifican propiedades concretas, detectan regresiones y son las más usadas. La prueba de instantánea compara toda la plantilla con una base guardada: sirve para refactorizar con la certeza de que nada cambia, pero una actualización del CDK o del contexto puede alterar la plantilla sin que haya regresión, así que no basta sola y conviene aceptar la nueva base solo cuando el cambio es intencionado. Para desplegar, cada entorno (cuenta y región) necesita antes cdk bootstrap, que crea la pila CDKToolkit con un bucket, un repositorio de ECR y roles de IAM."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un estándar de bucket con validación y pruebas",
+          "text": "El equipo de plataforma quiere buckets cifrados y versionados en todas las pilas. Paso 1: crea un construct BucketSeguro que compone un s3.Bucket con cifrado, bloqueo de acceso público y versionado y lo publica como biblioteca. Paso 2: añade un aspect que visita los CfnBucket y añade un error si falta el versionado, y lo aplica sobre cada Stage. Paso 3: escribe una aserción detallada con hasResourceProperties para el versionado y otra para el cifrado, y una instantánea solo para el refactor. Paso 4: antes del primer despliegue en la cuenta de producción, ejecuta cdk bootstrap en esa cuenta y región. Resultado: la regla se define una vez, se cumple en todas partes y se prueba en integración continua."
+        },
+        {
+          "type": "code",
+          "title": "Un aspect de validación y una aserción detallada (ilustrativos)",
+          "language": "typescript",
+          "code": "class BucketVersioningChecker implements IAspect {\n  public visit(node: IConstruct): void {\n    if (node instanceof s3.CfnBucket) {\n      if (!node.versioningConfiguration) {\n        Annotations.of(node).addError(\"Bucket versioning is not enabled\");\n      }\n    }\n  }\n}\nAspects.of(etapa).add(new BucketVersioningChecker());\n\nconst template = Template.fromStack(pila);\ntemplate.hasResourceProperties(\"AWS::S3::Bucket\", {\n  VersioningConfiguration: { Status: \"Enabled\" },\n});"
+        },
+        {
+          "type": "mermaid",
+          "title": "Cómo se aplica una regla con un aspect y se protege con pruebas",
+          "code": "flowchart LR\n  C[\"Construct propio con el estándar\"] --> A[\"Aspect aplicado al Stage con addError\"]\n  A --> S{\"¿Cumple la regla?\"}\n  S -->|\"No\"| F[\"La síntesis falla y no se despliega\"]\n  S -->|\"Sí\"| T[\"Pruebas: aserciones detalladas e instantánea\"]\n  T --> B[\"cdk bootstrap del entorno y despliegue\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: el aviso no es un error",
+          "text": "El enunciado exige que una plantilla no conforme no llegue a desplegarse. Las opciones ofrecen una anotación de aviso o una revisión manual. Recuerda: solo un error de anotación hace fallar la síntesis; un aviso se muestra y el despliegue continúa."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: aplicar el aspect a la aplicación y olvidar las etapas",
+          "text": "Causa: dar por hecho que un aspect puesto en la aplicación visita todas las pilas, también las de un Stage. Consecuencia: los recursos de la etapa de producción quedan sin validar ni etiquetar, y nadie lo nota. Solución: aplica el aspect sobre cada Stage (o por debajo) y comprueba con una prueba que un recurso de la etapa incumplidor hace fallar la síntesis."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: fiarlo todo a una prueba de instantánea",
+          "text": "Causa: tener solo un test que compara la plantilla completa con una base y aceptarla con -u cada vez que falla. Consecuencia: una actualización del CDK cambia la plantilla sin regresión real, y un cambio malo se acepta sin querer. Solución: escribe aserciones detalladas (hasResourceProperties) para las propiedades que importan y usa la instantánea solo al refactorizar, aceptando la base si el cambio es intencionado."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: desplegar en un entorno sin arrancar",
+          "text": "Causa: ejecutar cdk deploy en una cuenta o región nuevas porque «ya funcionó en desarrollo». Consecuencia: falla el despliegue: faltan el bucket, el repositorio y los roles que el CDK necesita en ese entorno. Solución: ejecuta cdk bootstrap en cada cuenta y región antes del primer despliegue; cada entorno es independiente."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir el nivel de construct adecuado, crear uno propio por composición, aplicar un aspect de validación con el alcance correcto, escribir pruebas de infraestructura (aserciones detalladas e instantánea) y preparar cada entorno con cdk bootstrap. Esta unidad prepara el examen DOP-C02, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la herramienta y el dato del enunciado que la determina. Explica con tus palabras el diagrama «Cómo se aplica una regla con un aspect y se protege con pruebas». Después responde: ¿por qué un aspect puesto en la aplicación no valida los buckets de una etapa?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El aspect que no ve los buckets anidados ni distingue los valores sin resolver»: recorre el árbol de constructs, omite lo sin resolver y respeta la frontera del Stage. Criterio de paso: las pruebas visibles pasan y conservas la firma de la función."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el ejercicio «La aserción que exige la plantilla entera y solo mira el primer recurso» y audita el borrador de la aplicación CDK. Decide qué se acepta y qué se corrige y justifícalo con las páginas oficiales. Criterio de paso: las pruebas pasan y marcas los defectos reales de la auditoría."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una regla del CDK no se cumple, no añadas más código a ciegas: comprueba primero el ámbito del aspect (¿cruza un Stage?), si la anotación es error o aviso, si la prueba comprueba propiedades o la plantilla entera y si el entorno está arrancado. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué diferencia hay entre L1, L2 y L3, cuándo actúa un aspect y hasta dónde llega, qué tipos de prueba tiene una aplicación CDK y qué crea cdk bootstrap. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la aplicación se despliega con CDK Pipelines en varias cuentas y regiones mediante etapas. Decide dónde aplicas cada aspect y qué entornos arrancas. Pregunta de cierre: un compañero propone silenciar el aspect porque «bloquea los despliegues»; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "L1 (CfnBucket) son recursos de CloudFormation sin abstracción: control total, ningún valor por defecto. L2 (s3.Bucket) mapean un recurso con una API orientada a la intención, valores por defecto sensatos, políticas seguras y métodos auxiliares. L3 o patrones (ApplicationLoadBalancedFargateService) agrupan varios recursos configurados para una arquitectura concreta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-2-tarjeta-01",
+      "title": "Tarjeta: los tres niveles de construct",
+      "statement": "¿En qué se diferencian los constructs L1, L2 y L3?",
+      "concepts": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se extiende la clase Construct y se compone con constructs de nivel inferior (por ejemplo, un bucket con cifrado, bloqueo público y versionado como estándar de la empresa). Todo construct recibe tres parámetros: scope (padre: una pila u otro construct), id (identificador único dentro del scope) y props. Se comparte como una biblioteca más y las mejoras llegan al actualizarla."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-2-tarjeta-02",
+      "title": "Tarjeta: composición y construct propio",
+      "statement": "¿Cómo se crea un construct reutilizable y qué recibe al inicializarse?",
+      "concepts": [
+        "composición",
+        "scope",
+        "id"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una operación aplicada a todos los constructs de un ámbito con Aspects.of(ámbito).add(aspecto). Usa el patrón visitante: una clase con visit(node), que el CDK llama durante la fase de preparación, de arriba abajo, para el construct y sus hijos. Puede modificar (añadir etiquetas) o validar (por ejemplo, que todos los buckets estén cifrados)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-2-tarjeta-03",
+      "title": "Tarjeta: qué es un aspect",
+      "statement": "¿Qué es un aspect y cuándo actúa?",
+      "concepts": [
+        "Aspects",
+        "visit",
+        "preparación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un aspect se aplica durante la síntesis, cuando todo el código ya se ejecutó, a todos los constructs del ámbito (también a los añadidos después), de forma declarativa: validación, cumplimiento, etiquetado. Un mixin se aplica al instante con .with() solo a los constructs que eliges, de forma imperativa: añadir una característica concreta. Pueden combinarse."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-2-tarjeta-04",
+      "title": "Tarjeta: aspects frente a mixins",
+      "statement": "¿Cuándo usar un aspect y cuándo un mixin?",
+      "concepts": [
+        "aspect",
+        "mixin",
+        ".with()"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Aserciones detalladas: se sintetiza la pila (Template.fromStack) y se comprueba que un recurso tiene cierta propiedad (hasResourceProperties) o cuántos hay (resourceCountIs); detectan regresiones y son las más usadas. Instantánea: compara toda la plantilla con una base guardada; útil al refactorizar, pero cambios de versión del CDK la alteran, así que no basta sola."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-2-tarjeta-05",
+      "title": "Tarjeta: pruebas de infraestructura",
+      "statement": "¿Qué dos tipos de prueba tiene una aplicación CDK y para qué sirve cada una?",
+      "concepts": [
+        "Template.fromStack",
+        "hasResourceProperties",
+        "instantánea"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Prepara un entorno (cuenta y región) para el CDK: despliega una pila llamada CDKToolkit, por defecto, con un bucket de S3 para archivos y código de Lambda, un repositorio de ECR para imágenes y roles de IAM con los permisos que necesita el CDK. Cada entorno es independiente y debe arrancarse antes de desplegar en él."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-2-tarjeta-06",
+      "title": "Tarjeta: arranque del entorno",
+      "statement": "¿Qué hace cdk bootstrap y a qué se aplica?",
+      "concepts": [
+        "cdk bootstrap",
+        "CDKToolkit",
+        "entorno"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Nodo {\n  id: string;\n  tipo: \"Stack\" | \"Stage\" | \"Construct\" | \"CfnBucket\";\n  versionado?: \"Enabled\" | \"Suspended\" | \"token\";\n  hijos?: Nodo[];\n}\nexport function bucketsSinVersionado(raiz: Nodo): string[] {\n  const errores: string[] = [];\n  for (const h of raiz.hijos ?? []) {\n    if (h.tipo === \"CfnBucket\" && h.versionado !== \"Enabled\") errores.push(h.id);\n  }\n  return errores;\n}\n",
+      "solution": {
+        "code": "export interface Nodo {\n  id: string;\n  tipo: \"Stack\" | \"Stage\" | \"Construct\" | \"CfnBucket\";\n  versionado?: \"Enabled\" | \"Suspended\" | \"token\";\n  hijos?: Nodo[];\n}\nexport function bucketsSinVersionado(raiz: Nodo): string[] {\n  const errores: string[] = [];\n  const visitar = (n: Nodo, esRaiz: boolean): void => {\n    if (n.tipo === \"CfnBucket\" && n.versionado !== \"token\" && n.versionado !== \"Enabled\") errores.push(n.id);\n    if (n.tipo === \"Stage\" && !esRaiz) return;\n    for (const h of n.hijos ?? []) visitar(h, false);\n  };\n  visitar(raiz, true);\n  return errores;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba con un bucket dentro de un construct que está dentro de la pila: ¿lo ve la función?"
+        },
+        {
+          "level": 2,
+          "text": "Faltan tres cosas: bajar por todo el árbol, omitir el valor token y no entrar en un Stage que no sea la raíz."
+        },
+        {
+          "level": 3,
+          "text": "Usa una función recursiva visitar(nodo, esRaiz): comprueba el nodo, vuelve si es un Stage que no es la raíz y recorre los hijos en orden."
+        }
+      ],
+      "tests": [
+        {
+          "name": "encuentra un bucket anidado en otro construct",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const raiz: Nodo = { id: \"Pila\", tipo: \"Stack\", hijos: [{ id: \"Datos\", tipo: \"Construct\", hijos: [{ id: \"Bucket1\", tipo: \"CfnBucket\" }] }] };\nassert.deepStrictEqual(bucketsSinVersionado(raiz), [\"Bucket1\"]);"
+          }
+        },
+        {
+          "name": "un valor sin resolver no se marca como error",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const raiz: Nodo = { id: \"Pila\", tipo: \"Stack\", hijos: [{ id: \"A\", tipo: \"CfnBucket\", versionado: \"token\" }, { id: \"B\", tipo: \"CfnBucket\", versionado: \"Enabled\" }, { id: \"C\", tipo: \"CfnBucket\", versionado: \"Suspended\" }] };\nassert.deepStrictEqual(bucketsSinVersionado(raiz), [\"C\"]);"
+          }
+        },
+        {
+          "name": "no cruza la frontera de un Stage",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const raiz: Nodo = { id: \"App\", tipo: \"Construct\", hijos: [{ id: \"Prod\", tipo: \"Stage\", hijos: [{ id: \"Dentro\", tipo: \"CfnBucket\" }] }, { id: \"Fuera\", tipo: \"CfnBucket\" }] };\nassert.deepStrictEqual(bucketsSinVersionado(raiz), [\"Fuera\"]);"
+          }
+        },
+        {
+          "name": "si el Stage es la raíz, sí se visitan sus hijos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const etapa: Nodo = { id: \"Prod\", tipo: \"Stage\", hijos: [{ id: \"Pila\", tipo: \"Stack\", hijos: [{ id: \"Dentro\", tipo: \"CfnBucket\" }] }] };\nassert.deepStrictEqual(bucketsSinVersionado(etapa), [\"Dentro\"]);"
+          }
+        },
+        {
+          "name": "el orden es el de la visita: el padre antes que los hijos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const raiz: Nodo = { id: \"Pila\", tipo: \"Stack\", hijos: [{ id: \"Uno\", tipo: \"CfnBucket\", hijos: [{ id: \"Hijo\", tipo: \"CfnBucket\" }] }, { id: \"Dos\", tipo: \"CfnBucket\" }] };\nassert.deepStrictEqual(bucketsSinVersionado(raiz), [\"Uno\", \"Hijo\", \"Dos\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-2-2-debug-01",
+      "title": "El aspect que no ve los buckets anidados ni distingue los valores sin resolver",
+      "statement": "La función `bucketsSinVersionado` simula un aspect de validación: recorre el árbol de constructs de arriba abajo y devuelve los `id` de los constructs de tipo `CfnBucket` sin versionado, en el orden en que se visitan (el padre antes que sus hijos). Un bucket incumple si `versionado` no existe o vale `Suspended`; si vale `token` (un valor aún sin resolver) no se puede juzgar y se omite; `Enabled` cumple. Los aspects no cruzan la frontera de un `Stage`: si un nodo de tipo `Stage` aparece dentro del árbol, no se visitan sus hijos, salvo que ese `Stage` sea la raíz con la que se llama a la función. Hoy solo mira los hijos directos de la raíz y marca como error el valor `token`. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "Aspects",
+        "patrón visitante",
+        "Stage"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export type Json = string | number | boolean | null | Json[] | { [clave: string]: Json };\nexport interface Plantilla {\n  Resources: Record<string, { Type: string; Properties?: Record<string, Json> }>;\n}\nexport function tienePropiedades(p: Plantilla, tipo: string, esperado: Record<string, Json>): boolean {\n  const r = Object.values(p.Resources).find((x) => x.Type === tipo);\n  return r !== undefined && JSON.stringify(r.Properties ?? {}) === JSON.stringify(esperado);\n}\n",
+      "solution": {
+        "code": "export type Json = string | number | boolean | null | Json[] | { [clave: string]: Json };\nexport interface Plantilla {\n  Resources: Record<string, { Type: string; Properties?: Record<string, Json> }>;\n}\nfunction coincide(real: Json | undefined, esperado: Json): boolean {\n  if (Array.isArray(esperado)) {\n    return Array.isArray(real) && real.length === esperado.length && esperado.every((e, i) => coincide(real[i], e));\n  }\n  if (esperado !== null && typeof esperado === \"object\") {\n    if (real === null || real === undefined || typeof real !== \"object\" || Array.isArray(real)) return false;\n    const r = real as { [clave: string]: Json };\n    return Object.keys(esperado).every((k) => coincide(r[k], esperado[k] as Json));\n  }\n  return real === esperado;\n}\n\nexport function tienePropiedades(p: Plantilla, tipo: string, esperado: Record<string, Json>): boolean {\n  return Object.values(p.Resources).some((x) => x.Type === tipo && coincide(x.Properties ?? {}, esperado));\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "las propiedades extra de la plantilla no rompen la prueba",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const p: Plantilla = { Resources: { B: { Type: \"AWS::S3::Bucket\", Properties: { BucketName: \"x\", VersioningConfiguration: { Status: \"Enabled\" } } } } };\nassert.strictEqual(tienePropiedades(p, \"AWS::S3::Bucket\", { VersioningConfiguration: { Status: \"Enabled\" } }), true);"
+          }
+        },
+        {
+          "name": "basta con que un recurso del tipo cumpla, aunque no sea el primero",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const p: Plantilla = { Resources: { A: { Type: \"AWS::S3::Bucket\", Properties: {} }, B: { Type: \"AWS::S3::Bucket\", Properties: { BucketName: \"datos\" } } } };\nassert.strictEqual(tienePropiedades(p, \"AWS::S3::Bucket\", { BucketName: \"datos\" }), true);"
+          }
+        },
+        {
+          "name": "un valor distinto o un tipo distinto no coinciden",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p: Plantilla = { Resources: { B: { Type: \"AWS::S3::Bucket\", Properties: { BucketName: \"datos\" } } } };\nassert.strictEqual(tienePropiedades(p, \"AWS::S3::Bucket\", { BucketName: \"otro\" }), false);\nassert.strictEqual(tienePropiedades(p, \"AWS::SNS::Topic\", { BucketName: \"datos\" }), false);\nassert.strictEqual(tienePropiedades(p, \"AWS::S3::Bucket\", { Falta: 1 }), false);"
+          }
+        },
+        {
+          "name": "los arreglos exigen la misma longitud y elementos parciales",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p: Plantilla = { Resources: { F: { Type: \"AWS::Lambda::Function\", Properties: { Handler: \"h\", Layers: [{ Arn: \"a\", V: 1 }, { Arn: \"b\" }] } } } };\nassert.strictEqual(tienePropiedades(p, \"AWS::Lambda::Function\", { Layers: [{ Arn: \"a\" }, { Arn: \"b\" }] }), true);\nassert.strictEqual(tienePropiedades(p, \"AWS::Lambda::Function\", { Layers: [{ Arn: \"a\" }] }), false);"
+          }
+        },
+        {
+          "name": "una plantilla sin recursos del tipo devuelve false",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(tienePropiedades({ Resources: {} }, \"AWS::S3::Bucket\", {}), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-2-2-debug-02",
+      "title": "La aserción que exige la plantilla entera y solo mira el primer recurso",
+      "statement": "La función `tienePropiedades` imita `hasResourceProperties` de las pruebas del CDK: dada la plantilla sintetizada, un `tipo` de recurso y unas propiedades `esperado`, devuelve `true` si AL MENOS UN recurso de ese tipo cumple lo esperado. Cumplir significa coincidencia parcial: cada clave de `esperado` debe existir en las propiedades reales con un valor que coincida; las claves extra de la plantilla se ignoran, también dentro de objetos anidados. Los valores simples se comparan por igualdad estricta y los arreglos deben tener la misma longitud, con cada elemento coincidiendo de forma parcial. Hoy compara las propiedades enteras por igualdad exacta y solo mira el primer recurso del tipo, así que las pruebas se rompen con cualquier propiedad nueva. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "aserciones detalladas",
+        "hasResourceProperties",
+        "pruebas de infraestructura"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "// plataforma.ts (borrador generado por un asistente de IA para CDK v2)\nconst app = new cdk.App(); const stack = new cdk.Stack(app, 'Plataforma', { env: { account: '222222222222', region: 'eu-west-1' } });\nconst datos = new s3.Bucket(stack, 'Datos', { versioned: true, blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL });\nconst registros = new s3.CfnBucket(stack, 'Registros', { bucketName: 'registros-plataforma' });\nAspects.of(stack).add(new BucketVersioningChecker());\nconst etapa = new cdk.Stage(app, 'Prod'); new PilaDatos(etapa, 'Datos'); Aspects.of(app).add(new BucketVersioningChecker());\nvisit(node) { if (node instanceof s3.CfnBucket && !activo(node)) Annotations.of(node).addWarning('Bucket versioning is not enabled'); }\n// CI: 'jest -u' actualiza las instantáneas automáticamente en cada pull request\ntemplate.hasResourceProperties('AWS::S3::Bucket', { VersioningConfiguration: { Status: 'Enabled' } });\n// despliegue: cdk deploy en la cuenta 222222222222, recién creada, sin ejecutar antes cdk bootstrap"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Bucket de nivel L2 con versionado y bloqueo público",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un construct L2 como s3.Bucket ofrece una API orientada a la intención y buenas prácticas por defecto, y aquí se activan versionado y bloqueo de acceso público."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Bucket de nivel L1 sin ninguna protección",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: un L1 (CfnBucket) no aporta valores por defecto ni abstracción, así que este bucket queda sin versionado ni bloqueo de acceso público; usa un L2 o configura todo a mano."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Aspect de validación aplicado a la pila",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: Aspects.of(ámbito).add() aplica la validación a todos los constructs del ámbito, incluidos los que se añadan después."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Aspect aplicado a la aplicación con una etapa dentro",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los aspects no se propagan a través de la frontera de un Stage, así que los buckets de la etapa Prod no se validan; hay que aplicarlo sobre la propia etapa o por debajo."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Anotación de aviso en lugar de error",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error grave: addWarning no hace fallar la síntesis y el despliegue sigue; para impedir el despliegue de la plantilla resultante hay que usar Annotations.of(node).addError."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Aceptar las instantáneas con jest -u sin revisar",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los cambios de versión del CDK o de contexto alteran la plantilla; actualizar siempre la base a ciegas esconde cambios no deseados; hay que aceptarla solo si el cambio es intencionado."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Aserción detallada sobre el versionado",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: hasResourceProperties comprueba una propiedad concreta de la plantilla sintetizada, el tipo de prueba más usado y el que detecta regresiones."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Desplegar en una cuenta nueva sin arrancarla",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error grave: cada entorno (cuenta y región) debe arrancarse con cdk bootstrap antes del primer despliegue, porque necesita el bucket, el repositorio y los roles del CDK."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-2-2-auditoria-01",
+      "title": "Auditar una aplicación CDK generada por IA con aspects mal aplicados y pruebas frágiles",
+      "statement": "Un asistente de IA redactó este borrador de una aplicación CDK con su validación, sus pruebas y su despliegue. Audítalo contra las páginas oficiales del CDK (constructs, aspects, pruebas y arranque): marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si el borrador se acepta, se corrige o se descarta.",
+      "concepts": [
+        "Aspects",
+        "constructs",
+        "pruebas de infraestructura",
+        "arranque"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Constructs L1 (Cfn) para el servicio, el balanceador y los oyentes",
+            "explanation": "Descartada: no ofrecen abstracción y obligan a definir cada recurso."
+          },
+          {
+            "id": "b",
+            "text": "Un construct L3 como ApplicationLoadBalancedFargateService",
+            "explanation": "Es la correcta: agrupa los recursos con valores por defecto para esa arquitectura."
+          },
+          {
+            "id": "c",
+            "text": "Un construct L2 de un servicio de Fargate sin el balanceador",
+            "explanation": "Descartada: mapea un solo recurso y deja sin resolver la integración."
+          },
+          {
+            "id": "d",
+            "text": "Una plantilla de CloudFormation en JSON importada como recurso personalizado",
+            "explanation": "Descartada: se escribe a mano pieza a pieza, sin valores por defecto."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-01",
+      "title": "Un patrón completo con el mínimo de código",
+      "statement": "Un equipo debe publicar un servicio en contenedores sobre AWS Fargate detrás de un balanceador de carga de aplicación, con la integración entre ambos configurada con valores por defecto sensatos. Exige escribir el mínimo de código y no definir recurso por recurso las piezas de la arquitectura. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "L3",
+        "patrones",
+        "ApplicationLoadBalancedFargateService"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un aspect aplicado a la pila que añada un error de anotación a cada CfnBucket sin versionado",
+            "explanation": "Es la correcta: se declara una vez, visita también lo añadido después y el error falla la síntesis."
+          },
+          {
+            "id": "b",
+            "text": "Un aspect aplicado a la pila que añada solo un aviso de anotación",
+            "explanation": "Descartada: un aviso no hace fallar la síntesis, así que el despliegue seguiría."
+          },
+          {
+            "id": "c",
+            "text": "Un mixin aplicado con .with() a los buckets que se conocen hoy",
+            "explanation": "Descartada: solo afecta a los constructs elegidos, no a los que se añadan después."
+          },
+          {
+            "id": "d",
+            "text": "Una comprobación manual de cada bucket durante la revisión del código",
+            "explanation": "Descartada: obliga a tocar cada bucket y no impide la síntesis."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-02",
+      "title": "Validación obligatoria de versionado en toda la aplicación",
+      "statement": "Una empresa exige que ninguna pila de su aplicación CDK pueda sintetizarse si contiene un bucket de S3 sin versionado, incluidos los buckets que otros equipos añadan más adelante a la misma pila, y que la regla se declare una sola vez, sin tocar cada bucket. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Aspects",
+        "addError"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El aspect se aplica antes de que existan las pilas; hay que repetirlo en cada recurso",
+            "explanation": "Descartada: los aspects se aplican durante la síntesis y no hay que repetirlos."
+          },
+          {
+            "id": "b",
+            "text": "Los aspects solo modifican recursos de nivel L1; hay que migrar la etapa a L1",
+            "explanation": "Descartada: los aspects visitan cualquier construct del ámbito."
+          },
+          {
+            "id": "c",
+            "text": "Los aspects dejan de funcionar con más de una pila; hay que unir las pilas en una",
+            "explanation": "Descartada: no tienen ese límite; la causa es la frontera de la etapa."
+          },
+          {
+            "id": "d",
+            "text": "Los aspects no cruzan la frontera de un Stage; hay que aplicar el aspect sobre la propia etapa",
+            "explanation": "Es la correcta: es el comportamiento documentado y mantiene un único aspect."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-03",
+      "title": "Un aspect que no llega a las pilas de la etapa",
+      "statement": "Una aplicación CDK organiza sus pilas en una etapa de producción (un Stage) y un aspect de etiquetado se aplicó a la aplicación completa; sin embargo, los recursos de la etapa de producción salen sin etiquetas. El equipo exige conservar un único aspect y no repetirlo recurso por recurso. ¿Qué es lo MÁS probable y adecuado?",
+      "concepts": [
+        "Stage",
+        "Aspects",
+        "frontera"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Solo una prueba de instantánea de la plantilla completa",
+            "explanation": "Descartada: depende de toda la plantilla, que cambia con las versiones del CDK."
+          },
+          {
+            "id": "b",
+            "text": "Desplegar la pila en una cuenta de pruebas y revisarla a mano en la consola",
+            "explanation": "Descartada: exige desplegar, algo que el enunciado excluye."
+          },
+          {
+            "id": "c",
+            "text": "Aserciones detalladas con Template.fromStack y hasResourceProperties para el cifrado y el versionado",
+            "explanation": "Es la correcta: comprueban propiedades concretas, sin desplegar y sin depender de toda la plantilla."
+          },
+          {
+            "id": "d",
+            "text": "Una prueba que cuente los recursos con resourceCountIs y nada más",
+            "explanation": "Descartada: cuenta recursos pero no comprueba el cifrado ni el versionado."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-04",
+      "title": "Pruebas que detecten regresiones al refactorizar",
+      "statement": "Un equipo refactoriza un construct de uso común y exige dos garantías: comprobar, en la integración continua y sin desplegar nada, que el bucket sigue cifrándose y versionándose tras cualquier cambio, y no depender únicamente de comparar la plantilla completa con una base, porque las actualizaciones del CDK la alteran. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "aserciones detalladas",
+        "instantánea"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Arrancar solo la cuenta de desarrollo, porque el arranque se hereda",
+            "explanation": "Descartada: cada entorno es independiente y debe arrancarse por separado."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutar cdk bootstrap en esa cuenta y región, que crea la pila CDKToolkit",
+            "explanation": "Es la correcta: prepara el bucket, el repositorio y los roles necesarios."
+          },
+          {
+            "id": "c",
+            "text": "Crear a mano un bucket de S3 con el nombre que el CDK espera",
+            "explanation": "Descartada: el enunciado excluye crear los recursos a mano."
+          },
+          {
+            "id": "d",
+            "text": "Ejecutar cdk synth en la cuenta nueva antes de cdk deploy",
+            "explanation": "Descartada: sintetiza la plantilla, pero no crea los recursos de arranque."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-05",
+      "title": "Una cuenta y una región nuevas para el CDK",
+      "statement": "Una organización añade una cuenta de producción en una región nueva y falla el primer cdk deploy de su aplicación CDK, que ya funciona en las cuentas de desarrollo. Exige no crear a mano los recursos que el CDK necesita para subir archivos y asumir permisos, y repetir el proceso en cada entorno nuevo. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "cdk bootstrap",
+        "CDKToolkit",
+        "entorno"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un construct propio que componga un bucket con esas propiedades, distribuido como biblioteca",
+            "explanation": "Es la correcta: se instancia donde se quiera y las mejoras llegan al actualizar."
+          },
+          {
+            "id": "b",
+            "text": "Un fragmento de código para copiar y pegar en cada pila",
+            "explanation": "Descartada: cada copia diverge y no recibe las mejoras."
+          },
+          {
+            "id": "c",
+            "text": "Una clase de pila base que cree un único bucket estándar para quien la herede",
+            "explanation": "Descartada: crea un bucket por pila, no tantos como cada equipo necesite."
+          },
+          {
+            "id": "d",
+            "text": "Un documento con el estándar para que cada equipo lo aplique a mano",
+            "explanation": "Descartada: no impide incumplirlo ni entrega mejoras al actualizar."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-06",
+      "title": "Un bucket seguro reutilizable para todos los equipos",
+      "statement": "El equipo de plataforma quiere que cada bucket de la empresa nazca cifrado, con acceso público bloqueado y versionado, y que cuando se mejore el estándar los demás equipos reciban el cambio al actualizar una dependencia, sin copiar código. Cada equipo debe poder crear tantos buckets como necesite en sus propias pilas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "composición",
+        "construct propio",
+        "biblioteca"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un aspect se aplica de inmediato al llamar a .with() sobre el construct",
+            "explanation": "No cumple: eso describe un mixin; el aspect se aplica durante la síntesis."
+          },
+          {
+            "id": "b",
+            "text": "Los aspects se propagan a los constructs de cualquier Stage contenido en el ámbito",
+            "explanation": "No cumple: no cruzan la frontera de un Stage."
+          },
+          {
+            "id": "c",
+            "text": "Un error de anotación añadido en visit hace fallar la síntesis e impide desplegar el ensamblado",
+            "explanation": "Cumple: así se bloquea el despliegue de una plantilla no conforme."
+          },
+          {
+            "id": "d",
+            "text": "Durante la preparación el CDK llama a visit del aspect para cada construct, de arriba abajo",
+            "explanation": "Cumple: es el patrón visitante descrito por la documentación."
+          },
+          {
+            "id": "e",
+            "text": "Un aspect solo puede validar y nunca modificar los constructs",
+            "explanation": "No cumple: también puede modificar, por ejemplo añadiendo etiquetas."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-07",
+      "title": "Dos hechos sobre cómo funcionan los aspects",
+      "statement": "Un equipo diseña la validación de cumplimiento de su aplicación CDK con aspects y revisa cuándo se ejecutan, qué recorren y qué ocurre cuando una validación falla, porque la regla debe impedir cualquier despliegue de plantillas no conformes. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Aspects",
+        "visit",
+        "Annotations"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Las pruebas de instantánea son las más usadas y detectan las regresiones mejor que las aserciones",
+            "explanation": "No cumple: las más usadas son las aserciones detalladas."
+          },
+          {
+            "id": "b",
+            "text": "Un L2 mapea un solo recurso de CloudFormation con valores por defecto sensatos y políticas seguras",
+            "explanation": "Cumple: es la abstracción curada, intermedia entre L1 y L3."
+          },
+          {
+            "id": "c",
+            "text": "Un L1 incluye valores por defecto seguros y métodos auxiliares para los permisos",
+            "explanation": "No cumple: un L1 no ofrece abstracción ni valores por defecto."
+          },
+          {
+            "id": "d",
+            "text": "Un L3 siempre corresponde a un único recurso de CloudFormation",
+            "explanation": "No cumple: un L3 agrupa varios recursos para una arquitectura."
+          },
+          {
+            "id": "e",
+            "text": "Una instantánea compara la plantilla sintetizada con una base y una actualización del CDK puede hacerla fallar sin que haya regresión",
+            "explanation": "Cumple: cambios de versión alteran la plantilla."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-2-quiz-08",
+      "title": "Dos hechos sobre los niveles de construct y las pruebas",
+      "statement": "Un equipo nuevo en el CDK decide cómo modelar sus recursos y cómo probarlos: necesita aprovechar valores por defecto seguros siempre que pueda y reservar el control total para casos concretos, y quiere saber qué esperar de cada tipo de prueba. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "L1",
+        "L2",
+        "instantánea"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-2-2-reflexion-01",
+      "title": "Reflexión: qué reglas de tu infraestructura convertirías en aspects y en pruebas",
+      "statement": "Piensa en una aplicación de infraestructura como código (la tuya o una conocida) y escribe un registro breve de decisión, en 5 a 7 líneas:\n\n1) Decisión: qué regla de seguridad o cumplimiento (cifrado, versionado, etiquetas) harías cumplir con un aspect, qué construct propio crearías y qué probarías con aserciones detalladas.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, revisarlo a mano en cada pull request, un solo test de instantánea o un mixin aplicado recurso por recurso) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (el aspect en cada Stage, la biblioteca de constructs, el arranque de cada entorno, la revisión de las instantáneas).\n\n4) Riesgo y comprobación: qué podría fallar (un aspect que no cruza una etapa, un aviso que no frena el despliegue) y cómo lo comprobarías antes de desplegar.\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la herramienta, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "Aspects",
+        "constructs",
+        "pruebas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cdk/v2/guide/home.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/aspects.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/testing.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping.html",
+        "https://docs.aws.amazon.com/cdk/v2/guide/cli.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
