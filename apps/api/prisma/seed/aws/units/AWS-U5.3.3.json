@@ -1,0 +1,1427 @@
+{
+  "code": "AWS-U5.3.3",
+  "lessons": [
+    {
+      "slug": "aws-u5-3-3-dr-automatizado-y-pruebas",
+      "title": "DR automatizado y pruebas de conmutación",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-dr-opciones",
+          "order": 0,
+          "note": "Estrategias de recuperación ante desastres en la nube."
+        },
+        {
+          "resourceSlug": "aws-dr-probar-la-recuperacion",
+          "order": 1,
+          "note": "Probar la recuperación y gestionar la deriva de configuración."
+        },
+        {
+          "resourceSlug": "aws-route53-comprobaciones-de-estado",
+          "order": 2,
+          "note": "Comprobaciones de estado de Route 53 y conmutación automática."
+        },
+        {
+          "resourceSlug": "aws-arc-controles-de-enrutamiento",
+          "order": 3,
+          "note": "Controles de enrutamiento de ARC: clústeres, paneles y comprobaciones."
+        },
+        {
+          "resourceSlug": "aws-arc-desplazamiento-zonal",
+          "order": 4,
+          "note": "Cambio zonal de ARC: mover el tráfico fuera de una zona."
+        },
+        {
+          "resourceSlug": "aws-arc-componentes-del-desplazamiento-zonal",
+          "order": 5,
+          "note": "Componentes del cambio zonal: tipos, estado y caducidad."
+        },
+        {
+          "resourceSlug": "aws-arc-autodesplazamiento-zonal",
+          "order": 6,
+          "note": "Cambio zonal automático y simulacros semanales."
+        },
+        {
+          "resourceSlug": "aws-drs-recuperacion-y-conmutacion-inversa",
+          "order": 7,
+          "note": "Elastic Disaster Recovery: recuperación, simulacro y conmutación inversa."
+        },
+        {
+          "resourceSlug": "aws-rds-promover-replica-de-lectura",
+          "order": 8,
+          "note": "Promover una réplica de lectura de RDS."
+        },
+        {
+          "resourceSlug": "aws-aurora-global-conmutacion",
+          "order": 9,
+          "note": "Switchover y failover en Aurora Global Database."
+        },
+        {
+          "resourceSlug": "aws-backup-copias-entre-regiones",
+          "order": 10,
+          "note": "Copias de AWS Backup entre regiones y cuentas."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-3",
+          "order": 11,
+          "note": "Guía de DOP-C02, dominio 3: tareas 3.1 a 3.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 12,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Un plan de recuperación que nunca se ha ensayado es una hipótesis. La recuperación ante desastres se decide con dos números, el RTO (cuánto tarda en volver) y el RPO (cuántos datos se pueden perder), y con una estrategia que los cumpla al menor coste: copia y restauración, luz piloto, espera tibia o activo-activo. Después hay que automatizar la conmutación con operaciones fiables del plano de datos y ensayarla con regularidad. En el examen DOP-C02, dominio 3, tarea 3.3, los enunciados mezclan RTO, RPO, coste, quién decide la conmutación (una persona o una comprobación) y qué servicio hace cada paso, y cada detalle descarta una opción. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las piezas frente a frente",
+          "items": [
+            "Estrategias: copia y restauración, luz piloto (no atiende sin actuar), espera tibia (atiende a capacidad reducida) y activo-activo (sin conmutación).",
+            "Plano de datos frente a plano de control: conmuta con el primero; los pesos de Route 53, los diales de Global Accelerator y Auto Scaling son del segundo.",
+            "Route 53: comprobaciones de estado para una conmutación automática; ARC añade controles de enrutamiento como interruptores manuales.",
+            "ARC, cambio zonal: temporal (1 minuto a 72 horas), por recurso activado; el automático lo inicia AWS y exige simulacros semanales.",
+            "Elastic Disaster Recovery: replicación a nivel de bloque, simulacros, recuperación y conmutación inversa; la conmutación la haces tú.",
+            "Aurora Global Database frente a una réplica de lectura de RDS: promoción en menos de un minuto frente a minutos con reinicio.",
+            "Pruebas: ensayar con regularidad, vigilar la deriva (AWS Config, CloudFormation) y copiar las copias a otra región y otra cuenta."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Elegir la estrategia: del RTO y el RPO al coste",
+          "text": "El libro blanco de DR ordena cuatro estrategias por coste y complejidad. Copia y restauración sirve contra pérdida o corrupción de datos y obliga a redesplegar todo, con infraestructura como código para no alargar el RTO. Luz piloto replica los datos y deja desplegada la infraestructura base, pero no puede procesar solicitudes sin encender y escalar antes. Espera tibia mantiene una copia reducida y funcional que atiende ya, así que solo hay que escalar. Multisitio activo-activo sirve desde todas las regiones, no tiene conmutación y reduce el RTO a casi cero, pero es la más cara; la espera caliente es el mismo despliegue completo con una sola región sirviendo. La replicación continua da el menor RPO, pero copia también la corrupción: necesita versionado o copias puntuales, y el intervalo de las copias fija el RPO alcanzable."
+        },
+        {
+          "type": "paragraph",
+          "title": "Conmutar: automática, manual y por zona",
+          "text": "La conmutación automática con comprobaciones de Route 53 es una operación del plano de datos, pero una falsa alarma también conmuta, por eso a menudo se prefiere la manual automatizada: con ARC, los controles de enrutamiento (interruptores en paneles de un clúster con puntos de enlace en cinco regiones) se asocian a comprobaciones de Route 53 y se cambian con su API. Cambiar pesos o diales es del plano de control; Auto Scaling también lo es, y depender de él en la reserva reduce la resiliencia, por lo que conviene escalar antes y revisar las cuotas. Dentro de una región, el cambio zonal de ARC aparta el tráfico de una zona dañada, de 1 minuto a 72 horas ampliables; el automático lo inicia AWS por telemetría y exige simulacros semanales de unos 30 minutos. Para datos, Aurora Global Database promueve un secundario en menos de un minuto; una réplica de RDS tarda minutos y reinicia."
+        },
+        {
+          "type": "paragraph",
+          "title": "Servidores, copias y pruebas",
+          "text": "Elastic Disaster Recovery replica de forma continua, a nivel de bloque, servidores locales, de otras nubes o de EC2 a una VPC de ensayo con recursos apagados (luz piloto). Recuperación lanza las instancias, un simulacro lo ensaya sin interrumpir ni el origen ni la réplica y la conmutación inversa devuelve la carga; la conmutación, es decir, redirigir el tráfico, se hace fuera del servicio. AWS Backup copia entre regiones y entre cuentas, y esto último protege frente a un compromiso de cuenta. Probar con regularidad es la única forma de saber si funciona: la capacidad o las cuotas del secundario pueden haber cambiado. Hay que gestionar la deriva de la región de reserva con AWS Config, que puede lanzar Systems Manager Automation, y con CloudFormation, y mantener pocas rutas de recuperación para poder ensayarlas."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una tienda con RTO de 10 minutos y RPO de 1 minuto",
+          "text": "Una tienda en eu-west-1 exige RTO de 10 minutos y RPO de 1 minuto. Paso 1: la estrategia es espera tibia en us-east-1: datos replicados (Aurora Global Database, tablas globales) y una copia reducida de la capa web ya en marcha. Paso 2: el tráfico se conmuta con controles de enrutamiento de ARC asociados a los registros de conmutación de Route 53; la decisión es humana, pero un solo comando. Paso 3: antes del desastre, la reserva se escala a la capacidad que atenderá la carga inicial y se suben las cuotas de servicio. Paso 4: se copian los puntos de recuperación de AWS Backup a otra región y a otra cuenta, para cubrir un borrado o un compromiso. Paso 5: cada trimestre se ensaya la conmutación y se revisa la deriva con AWS Config. Resultado: cada número de RTO y RPO tiene un mecanismo, un dueño y un ensayo."
+        },
+        {
+          "type": "code",
+          "title": "Estimar el RTO y el RPO de un plan (ilustrativo)",
+          "language": "typescript",
+          "code": "// El RTO es la suma de los pasos; el RPO depende de las copias o de la réplica\nexport function rto(pasos: number[]): number {\n  return pasos.reduce((a, b) => a + b, 0);\n}\n\n// Ante corrupción de datos, la réplica no ayuda: manda el intervalo de las copias\nexport function rpo(desastre: \"region\" | \"datos\", intervaloCopiaMin: number, retrasoReplicaMin: number): number {\n  return desastre === \"datos\" ? intervaloCopiaMin : retrasoReplicaMin;\n}"
+        },
+        {
+          "type": "mermaid",
+          "title": "Elegir la estrategia de recuperación según el RTO y el coste",
+          "code": "flowchart TD\n  A[\"RTO y RPO objetivo\"] --> Q{\"¿RTO de casi cero?\"}\n  Q -->|\"Sí\"| AA[\"Multisitio activo-activo: sin conmutación\"]\n  Q -->|\"No\"| W{\"¿Atender de inmediato a capacidad reducida?\"}\n  W -->|\"Sí\"| WS[\"Espera tibia: solo escalar\"]\n  W -->|\"No\"| P{\"¿Datos replicados y base apagada?\"}\n  P -->|\"Sí\"| PL[\"Luz piloto: encender y escalar\"]\n  P -->|\"No\"| BR[\"Copia y restauración\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la réplica continua no es una copia de seguridad",
+          "text": "El enunciado pide proteger los datos frente a un borrado accidental o malicioso en la región primaria. Las opciones ofrecen replicación continua entre regiones, que da un RPO casi cero. Recuerda: la réplica copia también la corrupción y los borrados; hacen falta versionado o copias con recuperación a un punto en el tiempo, y mejor en otra cuenta."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: conmutar con operaciones del plano de control",
+          "text": "Causa: cambiar pesos de DNS o depender del escalado automático justo en mitad del desastre. Consecuencia: esas operaciones tienen menos disponibilidad que el plano de datos y pueden fallar cuando más se necesitan. Solución: usa comprobaciones de Route 53 o controles de enrutamiento de ARC, y deja la reserva escalada de antemano."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: confundir recuperación y conmutación en Elastic Disaster Recovery",
+          "text": "Causa: esperar que el servicio redirija el tráfico a las instancias recuperadas. Consecuencia: las instancias se lanzan, pero los usuarios siguen yendo al origen caído. Solución: recuerda que el servicio recupera y hace la conmutación inversa; redirigir el tráfico lo haces tú, con Route 53 o tu solución de tráfico."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: no ensayar la conmutación",
+          "text": "Causa: dar por buena una región de reserva que se desplegó una vez y no se ha vuelto a probar. Consecuencia: cuotas, AMI o capacidad han cambiado y la recuperación falla el día del desastre. Solución: programa simulacros periódicos, vigila la deriva con AWS Config y CloudFormation y mantén pocas rutas de recuperación."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir una estrategia de recuperación ante desastres a partir del RTO y el RPO, automatizar su conmutación con operaciones del plano de datos y diseñar pruebas periódicas de recuperación. Esta unidad prepara el examen DOP-C02, dominio 3. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el mecanismo y el dato del enunciado que lo determina. Explica con tus palabras el diagrama «Elegir la estrategia de recuperación según el RTO y el coste». Después responde: ¿por qué la réplica continua no basta frente a un borrado accidental?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El desplazamiento zonal que se acepta siempre y sin comprobar la caducidad»: aplica las reglas por orden y calcula la caducidad. Criterio de paso: las pruebas visibles pasan y conservas la firma de la función."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el ejercicio «El veredicto de un plan de DR que ignora las copias y el plano de control» y audita el plan de recuperación. Decide qué se acepta y qué se corrige y justifícalo con las páginas oficiales. Criterio de paso: las pruebas pasan y marcas los defectos reales de la auditoría."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una conmutación falla o tarda más de lo previsto, comprueba primero si dependía del plano de control, si las cuotas y la capacidad de la reserva estaban al día, si hay copias puntuales además de la réplica y cuándo se ensayó por última vez. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: cuáles son las cuatro estrategias y en qué se distinguen luz piloto y espera tibia, qué es un control de enrutamiento de ARC, cuánto dura un cambio zonal y qué hace y qué no hace Elastic Disaster Recovery. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la aplicación tiene datos sujetos a retención legal y el equipo sufre un borrado malicioso. Decide qué cambia en la estrategia, las copias y la cuenta de recuperación. Pregunta de cierre: un compañero propone confiar el RTO a la réplica de lectura de RDS y a Auto Scaling; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Copia y restauración: se restaura todo tras el desastre (RTO y RPO más altos). Luz piloto: datos replicados e infraestructura base apagada; no atiende sin actuar antes. Espera tibia: copia reducida y funcional que atiende ya y solo hay que escalar. Multisitio activo-activo: sirve en todas las regiones, sin conmutación y con RTO casi cero; es la más cara."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-3-tarjeta-01",
+      "title": "Tarjeta: las cuatro estrategias de DR",
+      "statement": "¿Qué diferencia hay entre copia y restauración, luz piloto, espera tibia y multisitio?",
+      "concepts": [
+        "luz piloto",
+        "espera tibia",
+        "activo-activo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los planos de datos (entrega en tiempo real) tienen objetivos de disponibilidad mayores que los de control (configuración). Son del plano de datos las comprobaciones de estado de Route 53 y las llamadas a los controles de enrutamiento de ARC; son del plano de control cambiar pesos de registros, los diales de Global Accelerator o depender de Auto Scaling, y bajan la resiliencia."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-3-tarjeta-02",
+      "title": "Tarjeta: plano de datos y plano de control",
+      "statement": "¿Por qué conviene conmutar solo con operaciones del plano de datos?",
+      "concepts": [
+        "plano de datos",
+        "plano de control",
+        "ARC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Interruptores de encendido y apagado agrupados en paneles de control de un clúster (un plano de datos con puntos de enlace en cinco regiones). Cada uno se asocia a una comprobación de estado de Route 53 que no mide salud, sino que obedece al interruptor, y que se vincula a los registros de conmutación. Se cambian con la CLI o la API y se protegen con reglas de seguridad."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-3-tarjeta-03",
+      "title": "Tarjeta: controles de enrutamiento de ARC",
+      "statement": "¿Qué son los controles de enrutamiento y cómo se usan en una conmutación manual?",
+      "concepts": [
+        "controles de enrutamiento",
+        "clúster",
+        "reglas de seguridad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Sacan el tráfico de un recurso de una zona dañada hacia las sanas de la misma región. El zonal lo inicias tú, es temporal (de 1 minuto a 72 horas, ampliable) y se activa por recurso. El automático lo inicia AWS al detectar una zona dañada y exige simulacros semanales de unos 30 minutos. Escala antes la capacidad: no confíes en el escalado bajo demanda."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-3-tarjeta-04",
+      "title": "Tarjeta: cambio zonal y cambio automático de ARC",
+      "statement": "¿Qué hacen el cambio zonal y el cambio automático de ARC?",
+      "concepts": [
+        "cambio zonal",
+        "autoshift",
+        "simulacro"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Replica de forma continua, a nivel de bloque, servidores de cualquier origen a una VPC de ensayo (luz piloto). Recuperación lanza las instancias, un simulacro prueba sin interrumpir, y la conmutación inversa devuelve la carga al origen. La conmutación (redirigir el tráfico) la haces tú fuera del servicio, con Route 53 o similar. Un plan de recuperación ordena los grupos de servidores."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-3-tarjeta-05",
+      "title": "Tarjeta: Elastic Disaster Recovery",
+      "statement": "¿Qué hace y qué no hace Elastic Disaster Recovery en una recuperación?",
+      "concepts": [
+        "replicación a nivel de bloque",
+        "simulacro",
+        "conmutación inversa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Probar la conmutación con regularidad: la única recuperación que funciona es la que se ensaya, con pocas rutas posibles. Vigilar la deriva de configuración (AMI y cuotas de servicio actualizadas) con AWS Config, que puede lanzar Systems Manager Automation, y con CloudFormation. Copiar las copias de AWS Backup a otra región y otra cuenta frente a un compromiso de cuenta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-3-tarjeta-06",
+      "title": "Tarjeta: probar y mantener la región de reserva",
+      "statement": "¿Qué hay que probar y vigilar en una región de recuperación?",
+      "concepts": [
+        "pruebas periódicas",
+        "deriva",
+        "AWS Backup"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export type Tipo = \"ZONAL_SHIFT\" | \"ZONAL_AUTOSHIFT\" | \"PRACTICE_RUN\";\nexport interface Recurso {\n  activado: boolean;\n  activo: Tipo | null;\n}\nexport interface Solicitud {\n  tipo: Tipo;\n  minutos: number;\n}\nexport interface Resultado {\n  aceptado: boolean;\n  aplicado: Tipo | null;\n  caducaEnMin: number | null;\n  error: string | null;\n}\nexport function iniciarDesplazamiento(r: Recurso, s: Solicitud): Resultado {\n  return { aceptado: true, aplicado: s.tipo, caducaEnMin: s.minutos, error: null };\n}\n",
+      "solution": {
+        "code": "export type Tipo = \"ZONAL_SHIFT\" | \"ZONAL_AUTOSHIFT\" | \"PRACTICE_RUN\";\nexport interface Recurso {\n  activado: boolean;\n  activo: Tipo | null;\n}\nexport interface Solicitud {\n  tipo: Tipo;\n  minutos: number;\n}\nexport interface Resultado {\n  aceptado: boolean;\n  aplicado: Tipo | null;\n  caducaEnMin: number | null;\n  error: string | null;\n}\nexport function iniciarDesplazamiento(r: Recurso, s: Solicitud): Resultado {\n  const rechazo = (error: string): Resultado => ({ aceptado: false, aplicado: r.activo, caducaEnMin: null, error });\n  if (!r.activado) return rechazo(\"recurso-no-activado\");\n  if (s.tipo === \"ZONAL_SHIFT\" && (s.minutos < 1 || s.minutos > 4320)) return rechazo(\"duracion-invalida\");\n  if (r.activo !== null && !(s.tipo === \"ZONAL_SHIFT\" && r.activo !== \"ZONAL_SHIFT\")) return rechazo(\"ya-hay-desplazamiento\");\n  const caducaEnMin = s.tipo === \"ZONAL_SHIFT\" ? s.minutos : s.tipo === \"PRACTICE_RUN\" ? 30 : null;\n  return { aceptado: true, aplicado: s.tipo, caducaEnMin, error: null };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba un recurso sin activar: ¿qué devuelve ahora y qué debería?"
+        },
+        {
+          "level": 2,
+          "text": "Faltan las tres comprobaciones por orden (activado, duración, ya hay uno) y calcular la caducidad según el tipo."
+        },
+        {
+          "level": 3,
+          "text": "Define un rechazo que conserve el activo; comprueba cada regla en orden; permite sustituir solo cuando solicitas un ZONAL_SHIFT sobre un desplazamiento que no es ZONAL_SHIFT."
+        }
+      ],
+      "tests": [
+        {
+          "name": "un recurso sin activar rechaza el desplazamiento",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(iniciarDesplazamiento({ activado: false, activo: null }, { tipo: \"ZONAL_SHIFT\", minutos: 60 }), { aceptado: false, aplicado: null, caducaEnMin: null, error: \"recurso-no-activado\" });"
+          }
+        },
+        {
+          "name": "un desplazamiento zonal dura entre 1 minuto y 72 horas",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = { activado: true, activo: null };\nassert.strictEqual(iniciarDesplazamiento(r, { tipo: \"ZONAL_SHIFT\", minutos: 0 }).error, \"duracion-invalida\");\nassert.strictEqual(iniciarDesplazamiento(r, { tipo: \"ZONAL_SHIFT\", minutos: 4321 }).error, \"duracion-invalida\");\nassert.strictEqual(iniciarDesplazamiento(r, { tipo: \"ZONAL_SHIFT\", minutos: 4320 }).caducaEnMin, 4320);"
+          }
+        },
+        {
+          "name": "un simulacro caduca a los 30 minutos y un cambio automático no tiene caducidad fija",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = { activado: true, activo: null };\nassert.deepStrictEqual(iniciarDesplazamiento(r, { tipo: \"PRACTICE_RUN\", minutos: 90 }), { aceptado: true, aplicado: \"PRACTICE_RUN\", caducaEnMin: 30, error: null });\nassert.strictEqual(iniciarDesplazamiento(r, { tipo: \"ZONAL_AUTOSHIFT\", minutos: 90 }).caducaEnMin, null);"
+          }
+        },
+        {
+          "name": "el desplazamiento iniciado por ti sustituye al automático y al simulacro",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const a = iniciarDesplazamiento({ activado: true, activo: \"ZONAL_AUTOSHIFT\" }, { tipo: \"ZONAL_SHIFT\", minutos: 120 });\nassert.deepStrictEqual(a, { aceptado: true, aplicado: \"ZONAL_SHIFT\", caducaEnMin: 120, error: null });\nassert.strictEqual(iniciarDesplazamiento({ activado: true, activo: \"PRACTICE_RUN\" }, { tipo: \"ZONAL_SHIFT\", minutos: 10 }).aceptado, true);"
+          }
+        },
+        {
+          "name": "solo puede haber un desplazamiento activo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = iniciarDesplazamiento({ activado: true, activo: \"ZONAL_SHIFT\" }, { tipo: \"ZONAL_SHIFT\", minutos: 10 });\nassert.deepStrictEqual(r, { aceptado: false, aplicado: \"ZONAL_SHIFT\", caducaEnMin: null, error: \"ya-hay-desplazamiento\" });\nassert.strictEqual(iniciarDesplazamiento({ activado: true, activo: \"ZONAL_SHIFT\" }, { tipo: \"PRACTICE_RUN\", minutos: 30 }).error, \"ya-hay-desplazamiento\");\nassert.strictEqual(iniciarDesplazamiento({ activado: true, activo: \"ZONAL_AUTOSHIFT\" }, { tipo: \"PRACTICE_RUN\", minutos: 30 }).error, \"ya-hay-desplazamiento\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-3-3-debug-01",
+      "title": "El desplazamiento zonal que se acepta siempre y sin comprobar la caducidad",
+      "statement": "La función `iniciarDesplazamiento` simula el inicio de un desplazamiento de tráfico de ARC para un recurso. Recibe el estado del `Recurso` (si está `activado` y cuál es el desplazamiento `activo`, o `null`) y la `Solicitud` (`tipo` y `minutos`) y devuelve si se acepta, el tipo `aplicado`, `caducaEnMin` y un `error`. Reglas, por orden: (1) si el recurso no está activado, se rechaza con `recurso-no-activado`; (2) un `ZONAL_SHIFT` dura de 1 a 4320 minutos (72 horas): fuera de ese rango, se rechaza con `duracion-invalida`; (3) solo puede haber un desplazamiento activo: si ya hay uno, se rechaza con `ya-hay-desplazamiento`, salvo que la solicitud sea un `ZONAL_SHIFT` y el activo sea un `ZONAL_AUTOSHIFT` o un `PRACTICE_RUN`, que tiene precedencia y lo sustituye; (4) al aceptarse, `ZONAL_SHIFT` caduca en los `minutos` pedidos, `PRACTICE_RUN` en 30 minutos y `ZONAL_AUTOSHIFT` no tiene caducidad fija (`null`). En un rechazo, `aplicado` es el desplazamiento que ya estaba activo y `caducaEnMin` es `null`. Hoy acepta todo. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "cambio zonal",
+        "caducidad",
+        "precedencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Paso {\n  nombre: string;\n  minutos: number;\n  planoControl: boolean;\n}\nexport interface Plan {\n  estrategia: \"backup-restore\" | \"pilot-light\" | \"warm-standby\" | \"active-active\";\n  intervaloCopiaMin: number;\n  retrasoReplicaMin: number;\n  pasos: Paso[];\n}\nexport interface Objetivo {\n  rtoMin: number;\n  rpoMin: number;\n  desastre: \"region\" | \"datos\";\n}\nexport interface Veredicto {\n  rtoMin: number;\n  rpoMin: number;\n  cumple: boolean;\n  advertencias: string[];\n}\nexport function evaluarPlan(p: Plan, o: Objetivo): Veredicto {\n  const rtoMin = p.pasos.reduce((a, s) => a + s.minutos, 0);\n  const rpoMin = p.retrasoReplicaMin;\n  return { rtoMin, rpoMin, cumple: rtoMin <= o.rtoMin && rpoMin <= o.rpoMin, advertencias: [] };\n}\n",
+      "solution": {
+        "code": "export interface Paso {\n  nombre: string;\n  minutos: number;\n  planoControl: boolean;\n}\nexport interface Plan {\n  estrategia: \"backup-restore\" | \"pilot-light\" | \"warm-standby\" | \"active-active\";\n  intervaloCopiaMin: number;\n  retrasoReplicaMin: number;\n  pasos: Paso[];\n}\nexport interface Objetivo {\n  rtoMin: number;\n  rpoMin: number;\n  desastre: \"region\" | \"datos\";\n}\nexport interface Veredicto {\n  rtoMin: number;\n  rpoMin: number;\n  cumple: boolean;\n  advertencias: string[];\n}\nexport function evaluarPlan(p: Plan, o: Objetivo): Veredicto {\n  const activoActivo = p.estrategia === \"active-active\";\n  const advertencias: string[] = [];\n  if (o.desastre === \"region\" && !activoActivo) {\n    for (const s of p.pasos) if (s.planoControl) advertencias.push(\"plano-control:\" + s.nombre);\n  }\n  const suma = p.pasos.reduce((a, s) => a + s.minutos, 0);\n  const rtoMin = activoActivo && o.desastre === \"region\" ? 0 : suma;\n  let rpoMin: number;\n  if (o.desastre === \"datos\" || p.estrategia === \"backup-restore\") {\n    if (p.intervaloCopiaMin === 0) {\n      rpoMin = Infinity;\n      advertencias.push(\"sin-copias-puntuales\");\n    } else {\n      rpoMin = p.intervaloCopiaMin;\n    }\n  } else {\n    rpoMin = p.retrasoReplicaMin;\n  }\n  return { rtoMin, rpoMin, cumple: rtoMin <= o.rtoMin && rpoMin <= o.rpoMin, advertencias };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "los pasos que dependen del plano de control generan una advertencia ante un desastre de región",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const warm = { estrategia: \"warm-standby\" as const, intervaloCopiaMin: 60, retrasoReplicaMin: 1, pasos: [{ nombre: \"conmutar-dns\", minutos: 2, planoControl: false }, { nombre: \"escalar-grupo\", minutos: 8, planoControl: true }] };\nconst r = evaluarPlan(warm, { rtoMin: 15, rpoMin: 5, desastre: \"region\" });\nassert.deepStrictEqual(r, { rtoMin: 10, rpoMin: 1, cumple: true, advertencias: [\"plano-control:escalar-grupo\"] });"
+          }
+        },
+        {
+          "name": "ante un desastre de datos el RPO es el intervalo de las copias",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const warm = { estrategia: \"warm-standby\" as const, intervaloCopiaMin: 60, retrasoReplicaMin: 1, pasos: [{ nombre: \"conmutar-dns\", minutos: 2, planoControl: false }, { nombre: \"escalar-grupo\", minutos: 8, planoControl: true }] };\nconst r = evaluarPlan(warm, { rtoMin: 15, rpoMin: 5, desastre: \"datos\" });\nassert.strictEqual(r.rpoMin, 60);\nassert.strictEqual(r.cumple, false);\nassert.deepStrictEqual(r.advertencias, []);"
+          }
+        },
+        {
+          "name": "en activo-activo ante un desastre de región el RTO es 0 y no hay advertencias",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = { estrategia: \"active-active\" as const, intervaloCopiaMin: 30, retrasoReplicaMin: 0, pasos: [{ nombre: \"redirigir\", minutos: 5, planoControl: true }] };\nconst r = evaluarPlan(p, { rtoMin: 1, rpoMin: 1, desastre: \"region\" });\nassert.deepStrictEqual(r, { rtoMin: 0, rpoMin: 0, cumple: true, advertencias: [] });\nassert.strictEqual(evaluarPlan(p, { rtoMin: 1, rpoMin: 1, desastre: \"datos\" }).rtoMin, 5);"
+          }
+        },
+        {
+          "name": "copia y restauración usa el intervalo de copias también ante un desastre de región",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = { estrategia: \"backup-restore\" as const, intervaloCopiaMin: 240, retrasoReplicaMin: 0, pasos: [{ nombre: \"restaurar\", minutos: 120, planoControl: false }] };\nconst r = evaluarPlan(p, { rtoMin: 180, rpoMin: 60, desastre: \"region\" });\nassert.deepStrictEqual(r, { rtoMin: 120, rpoMin: 240, cumple: false, advertencias: [] });"
+          }
+        },
+        {
+          "name": "sin copias puntuales el RPO es infinito y se avisa al final",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const warm = { estrategia: \"warm-standby\" as const, intervaloCopiaMin: 60, retrasoReplicaMin: 1, pasos: [{ nombre: \"conmutar-dns\", minutos: 2, planoControl: false }, { nombre: \"escalar-grupo\", minutos: 8, planoControl: true }] };\nconst p = { ...warm, intervaloCopiaMin: 0 };\nconst r = evaluarPlan(p, { rtoMin: 15, rpoMin: 5, desastre: \"datos\" });\nassert.strictEqual(r.rpoMin, Infinity);\nassert.strictEqual(r.cumple, false);\nassert.deepStrictEqual(r.advertencias, [\"sin-copias-puntuales\"]);\nconst q = evaluarPlan({ ...p, estrategia: \"backup-restore\" }, { rtoMin: 15, rpoMin: 5, desastre: \"region\" });\nassert.deepStrictEqual(q.advertencias, [\"plano-control:escalar-grupo\", \"sin-copias-puntuales\"]);"
+          }
+        },
+        {
+          "name": "un plan que iguala exactamente el objetivo cumple",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const p = { estrategia: \"pilot-light\" as const, intervaloCopiaMin: 60, retrasoReplicaMin: 5, pasos: [{ nombre: \"encender\", minutos: 10, planoControl: false }] };\nassert.strictEqual(evaluarPlan(p, { rtoMin: 10, rpoMin: 5, desastre: \"region\" }).cumple, true);\nassert.strictEqual(evaluarPlan(p, { rtoMin: 9, rpoMin: 5, desastre: \"region\" }).cumple, false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-3-3-debug-02",
+      "title": "El veredicto de un plan de DR que ignora las copias y el plano de control",
+      "statement": "La función `evaluarPlan` valora un plan de recuperación ante desastres frente a un objetivo y devuelve el `rtoMin` y el `rpoMin` estimados, si `cumple` y las `advertencias`. Reglas: (1) el RTO es la suma de los minutos de los pasos, salvo en `active-active` ante un desastre de `region`, donde es 0; (2) el RPO es `intervaloCopiaMin` si el desastre es de `datos` (la réplica copia también la corrupción) o la estrategia es `backup-restore`; si en ese caso `intervaloCopiaMin` es 0 (no hay copias puntuales), el RPO es `Infinity`; en el resto, es `retrasoReplicaMin`; (3) cumple si el RTO y el RPO son menores o iguales que los del objetivo; (4) advertencias, por orden: `plano-control:<nombre>` por cada paso con `planoControl` verdadero, solo ante un desastre de `region` y en una estrategia distinta de `active-active`, y al final `sin-copias-puntuales` si el RPO es `Infinity`. Hoy usa siempre el retraso de la réplica y no emite advertencias. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "RTO",
+        "RPO",
+        "plano de control"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# plan-dr.txt (borrador generado por un asistente de IA)\napp: tienda | primaria: eu-west-1 | reserva: us-east-1 | objetivo: RTO de 10 minutos y RPO de 1 minuto\nEstrategia: luz piloto, porque la región de reserva atiende solicitudes de inmediato a capacidad reducida\nConmutación automática: registros de Route 53 con comprobaciones de estado, una operación del plano de datos\nConmutación manual: cambiar los pesos de los registros ponderados de Route 53 para mandar todo el tráfico a la reserva\nCapacidad: la reserva arranca con el mínimo y se confía en Auto Scaling, sin revisar las cuotas de servicio de la región\nDatos: replicación continua entre regiones como única protección, también frente a borrados o corrupción de datos\nCopias: AWS Backup copia los puntos de recuperación a otra región y a otra cuenta, por si se compromete la cuenta\nPruebas: simulacros periódicos de conmutación y revisión de la deriva de configuración con AWS Config\nServidores locales: Elastic Disaster Recovery inicia la conmutación redirigiendo el tráfico al terminar la recuperación"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Luz piloto con atención inmediata a capacidad reducida",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: lo que atiende solicitudes de inmediato a capacidad reducida es la espera tibia; la luz piloto no puede procesar solicitudes sin actuar antes (encender servidores y escalar)."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Conmutación automática con comprobaciones de Route 53",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: las comprobaciones de estado de Route 53 permiten una conmutación DNS automática, una operación del plano de datos muy fiable; se usa con cautela, porque una falsa alarma también provoca una conmutación."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Conmutación manual cambiando los pesos",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: cambiar pesos es una operación del plano de control, menos resiliente que el plano de datos; para una conmutación manual se prefieren los controles de enrutamiento de ARC, llamados mediante su API del plano de datos."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Confiar en Auto Scaling sin revisar las cuotas",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: hay que comprobar que las cuotas de servicio de la región de reserva permitan llegar a la capacidad de producción; además, depender de Auto Scaling, una actividad del plano de control, reduce la resiliencia de la recuperación."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Réplica continua como única protección de los datos",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la réplica continua copia también las corrupciones y los borrados; hace falta versionado o copias con recuperación a un punto en el tiempo para cubrir un desastre de datos."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Copias de AWS Backup a otra región y otra cuenta",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: AWS Backup copia entre regiones y entre cuentas, y la capacidad entre cuentas protege frente a amenazas internas o al compromiso de una cuenta."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Simulacros y revisión de la deriva con AWS Config",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: hay que probar la conmutación con regularidad y gestionar la deriva de configuración de la región de reserva; AWS Config puede detectarla y lanzar Systems Manager Automation para corregirla."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Elastic Disaster Recovery inicia la conmutación",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: el servicio gestiona la recuperación (lanzar las instancias) y la conmutación inversa; redirigir el tráfico, la conmutación, la haces tú fuera del servicio, por ejemplo con Route 53."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-3-3-auditoria-01",
+      "title": "Auditar un plan de recuperación ante desastres generado por IA",
+      "statement": "Un asistente de IA redactó este plan de recuperación ante desastres para una aplicación con una región primaria y una de reserva. Audítalo contra las páginas oficiales del libro blanco de DR, ARC, Elastic Disaster Recovery y AWS Backup: marca los defectos reales (estrategia, plano de control, protección de datos, cuotas, conmutación), deja sin marcar lo correcto aunque parezca raro y decide si el plan se acepta, se corrige o se descarta.",
+      "concepts": [
+        "estrategias de DR",
+        "plano de control",
+        "Elastic Disaster Recovery",
+        "AWS Backup"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Luz piloto con la infraestructura base apagada",
+            "explanation": "Descartada: no procesa solicitudes sin encender y escalar antes."
+          },
+          {
+            "id": "b",
+            "text": "Copia y restauración con copias de seguridad entre regiones",
+            "explanation": "Descartada: exige restaurar todo y no cumple un RTO de minutos."
+          },
+          {
+            "id": "c",
+            "text": "Multisitio activo-activo con ambas regiones al 100 %",
+            "explanation": "Descartada: cumple el RTO, pero cuesta una segunda región completa."
+          },
+          {
+            "id": "d",
+            "text": "Espera tibia: una copia reducida y funcional de la carga en la región de reserva",
+            "explanation": "Es la correcta: ya atiende solicitudes y solo hay que escalar."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-01",
+      "title": "Una región de reserva que ya atiende tráfico a capacidad reducida",
+      "statement": "Un equipo debe cubrir la pérdida de una región con un RTO de pocos minutos y un RPO de segundos, con una región de reserva que ya tenga la carga desplegada y pueda atender solicitudes de inmediato a capacidad reducida, y solo haya que escalarla. El presupuesto no admite pagar una segunda región completa sirviendo tráfico. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "espera tibia",
+        "RTO",
+        "coste"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Comprobaciones de estado de Route 53 que conmutan solas ante un fallo",
+            "explanation": "Descartada: la decisión sería automática, no humana."
+          },
+          {
+            "id": "b",
+            "text": "Cambiar los pesos de los registros ponderados desde la consola",
+            "explanation": "Descartada: es una operación del plano de control, menos resiliente."
+          },
+          {
+            "id": "c",
+            "text": "Controles de enrutamiento de ARC asociados a comprobaciones de Route 53, cambiados con su API",
+            "explanation": "Es la correcta: son interruptores manuales del plano de datos."
+          },
+          {
+            "id": "d",
+            "text": "Un grupo de Auto Scaling que sube la capacidad de la reserva cuando se pida",
+            "explanation": "Descartada: no redirige el tráfico y depende del plano de control."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-02",
+      "title": "Conmutar a mano con una herramienta que funcione aunque la región primaria falle",
+      "statement": "Un equipo quiere que la decisión de conmutar a la región de reserva la tome una persona, para evitar falsas alarmas, pero exige que la acción sea un solo paso automatizable que se apoye en operaciones del plano de datos de alta disponibilidad y siga funcionando aunque la región primaria esté degradada. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "controles de enrutamiento",
+        "plano de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Copias diarias de AWS Backup de los servidores locales",
+            "explanation": "Descartada: no replican de forma continua y alargan el RPO."
+          },
+          {
+            "id": "b",
+            "text": "AWS Elastic Disaster Recovery, con instancias de simulacro para ensayar",
+            "explanation": "Es la correcta: replica a nivel de bloque con recursos mínimos y ensaya sin interrumpir."
+          },
+          {
+            "id": "c",
+            "text": "Redesplegar la carga con CloudFormation tras el desastre",
+            "explanation": "Descartada: no copia los datos de los servidores locales."
+          },
+          {
+            "id": "d",
+            "text": "Replicación de S3 entre regiones de los archivos de las aplicaciones",
+            "explanation": "Descartada: copia objetos, no servidores ni bases de datos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-03",
+      "title": "Recuperar servidores locales en AWS y ensayar sin parar la réplica",
+      "statement": "Un grupo de servidores físicos de un centro de datos propio, con aplicaciones y bases de datos, debe poder recuperarse en una región de AWS. El equipo exige replicación continua a nivel de bloque, pagar poco hasta que ocurra el desastre y poder ensayar la recuperación sin interrumpir los servidores de origen ni la réplica. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Elastic Disaster Recovery",
+        "simulacro",
+        "replicación continua"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un cambio zonal de ARC sobre el recurso, con una caducidad de unas horas",
+            "explanation": "Es la correcta: mueve el tráfico a las zonas sanas y se cancela o caduca."
+          },
+          {
+            "id": "b",
+            "text": "Cambiar los registros de Route 53 para enviar todo a otra región",
+            "explanation": "Descartada: sale de la región, algo que el enunciado excluye."
+          },
+          {
+            "id": "c",
+            "text": "Terminar las instancias de la zona dañada y recrearlas luego",
+            "explanation": "Descartada: no es reversible de inmediato ni temporal."
+          },
+          {
+            "id": "d",
+            "text": "Apagar el balanceador de carga hasta que se recupere la zona",
+            "explanation": "Descartada: deja sin servicio a todas las zonas, también a las sanas."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-04",
+      "title": "Sacar el tráfico de una zona dañada sin cambiar la aplicación",
+      "statement": "Una aplicación detrás de un balanceador de carga, con capacidad ya escalada en todas las zonas, sufre errores en una zona de disponibilidad. El equipo exige apartar el tráfico de esa zona en pocos minutos, de forma reversible y temporal durante varias horas, sin cambiar la aplicación ni salir de la región. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "cambio zonal",
+        "caducidad",
+        "capacidad previa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar el cambio automático confiando en el escalado bajo demanda",
+            "explanation": "Descartada: recuperarse tardaría más porque el cambio no espera al escalado."
+          },
+          {
+            "id": "b",
+            "text": "Iniciar un cambio zonal manual cuando suene una alarma",
+            "explanation": "Descartada: lo inicia una persona, no AWS."
+          },
+          {
+            "id": "c",
+            "text": "Activar el cambio automático sin simulacros para evitar interrupciones",
+            "explanation": "Descartada: los simulacros son obligatorios y comprueban que es seguro."
+          },
+          {
+            "id": "d",
+            "text": "Activar el cambio zonal automático con simulacros semanales y capacidad ya escalada en todas las zonas",
+            "explanation": "Es la correcta: AWS lo inicia, los simulacros lo comprueban y no se espera al escalado."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-05",
+      "title": "Que AWS aparte el tráfico de una zona dañada y se compruebe cada semana",
+      "statement": "Un equipo quiere que AWS aparte por sí mismo el tráfico de una aplicación de una zona de disponibilidad cuando detecte que está dañada, sin esperar a una persona, y comprobar de forma continua que la aplicación aguanta sin una zona. Exige que la recuperación no dependa de que el escalado automático termine de añadir capacidad. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "cambio zonal automático",
+        "simulacros",
+        "capacidad previa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una réplica de lectura entre regiones de RDS promovida tras el desastre",
+            "explanation": "Descartada: su promoción tarda minutos y reinicia la instancia."
+          },
+          {
+            "id": "b",
+            "text": "Copias de seguridad entre regiones restauradas tras el desastre",
+            "explanation": "Descartada: restaurar tarda mucho más y el RPO sería el de la última copia."
+          },
+          {
+            "id": "c",
+            "text": "Aurora Global Database con una región secundaria",
+            "explanation": "Es la correcta: promueve un secundario en menos de un minuto con un retraso vigilable."
+          },
+          {
+            "id": "d",
+            "text": "Una instantánea manual cada hora copiada a la región secundaria",
+            "explanation": "Descartada: da un RPO de una hora, no de segundos."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-06",
+      "title": "Promover una región secundaria en menos de un minuto y con un RPO de segundos",
+      "statement": "Una aplicación necesita que la región secundaria asuma la escritura en menos de un minuto tras la pérdida total de la región primaria, con un RPO de segundos, y poder vigilar el retraso de réplica de las regiones secundarias. El equipo puede elegir el motor de base de datos relacional y no quiere procesos largos con reinicios. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Aurora Global Database",
+        "promoción",
+        "RPO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La espera tibia puede atender tráfico de inmediato a capacidad reducida, y la luz piloto no sin actuar antes",
+            "explanation": "Cumple: es la distinción documentada entre ambas."
+          },
+          {
+            "id": "b",
+            "text": "Con luz piloto, la infraestructura base de la región de reserva está encendida al 100 %",
+            "explanation": "No cumple: está apagada o reducida; eso describe la espera caliente."
+          },
+          {
+            "id": "c",
+            "text": "Depender de Auto Scaling para la conmutación es una operación del plano de datos",
+            "explanation": "No cumple: es una actividad del plano de control y reduce la resiliencia."
+          },
+          {
+            "id": "d",
+            "text": "La réplica continua de datos protege frente a la corrupción o el borrado de datos",
+            "explanation": "No cumple: la réplica copia también esos daños; hacen falta copias puntuales."
+          },
+          {
+            "id": "e",
+            "text": "En multisitio activo-activo no existe una conmutación como tal, porque todas las regiones sirven tráfico",
+            "explanation": "Cumple: se trata de cómo reacciona la carga a perder una región."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-07",
+      "title": "Dos hechos sobre las estrategias de recuperación ante desastres",
+      "statement": "Un equipo compara estrategias de recuperación ante desastres para una aplicación crítica y debe decidir con qué estrategia y con qué operaciones de conmutación diseña el plan, teniendo en cuenta su coste y su dependencia del plano de control, antes de presentar una propuesta de recuperación a su dirección. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "luz piloto",
+        "espera tibia",
+        "plano de control"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un simulacro de Elastic Disaster Recovery detiene la réplica de los servidores de origen",
+            "explanation": "No cumple: no los afecta ni a la réplica."
+          },
+          {
+            "id": "b",
+            "text": "AWS Config puede detectar la deriva de la región de reserva y lanzar Systems Manager Automation para corregirla",
+            "explanation": "Cumple: así lo describe el libro blanco de DR."
+          },
+          {
+            "id": "c",
+            "text": "ARC inspecciona el estado de cada recurso antes de iniciar un cambio automático",
+            "explanation": "No cumple: no lo hace: se basa en la telemetría de AWS sobre la zona."
+          },
+          {
+            "id": "d",
+            "text": "Redirigir el tráfico a las instancias recuperadas lo haces tú, fuera de Elastic Disaster Recovery",
+            "explanation": "Cumple: el servicio recupera y devuelve la carga, pero no conmuta."
+          },
+          {
+            "id": "e",
+            "text": "Un cambio zonal de ARC permanece activo hasta que lo canceles",
+            "explanation": "No cumple: es temporal: caduca, hasta 72 horas ampliables."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-3-quiz-08",
+      "title": "Dos hechos sobre probar la recuperación y Elastic Disaster Recovery",
+      "statement": "Un equipo prepara el calendario de pruebas de su recuperación ante desastres, que incluye simulacros en la región de reserva, la revisión de su configuración y la recuperación de servidores con Elastic Disaster Recovery, y necesita conocer qué cubre cada herramienta antes de comprometerse con su regulador. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "pruebas",
+        "deriva",
+        "conmutación inversa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-3-3-reflexion-01",
+      "title": "Reflexión: cómo recuperarías una aplicación si cayera su región",
+      "statement": "Elige una aplicación importante (la tuya o una conocida) y escribe un registro breve de decisión, en 5 a 7 líneas:\n\n1) Decisión: qué estrategia usarías (copia y restauración, luz piloto, espera tibia o activo-activo) según el RTO y el RPO, y cómo conmutarías (comprobaciones de Route 53, controles de enrutamiento de ARC o cambio zonal).\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, la réplica continua como única protección, cambiar pesos a mano o depender del escalado automático en la región de reserva) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (los simulacros, las copias entre regiones y cuentas, la deriva de configuración, las cuotas de la región de reserva, el coste de la espera).\n\n4) Riesgo y comprobación: qué podría fallar (una falsa alarma que conmuta sin necesidad, una cuota insuficiente, una ruta de recuperación que nunca se ha ensayado) y cómo lo comprobarías antes de que ocurra un desastre.\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la herramienta, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "RTO",
+        "RPO",
+        "conmutación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/introduction-components.html",
+        "https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.Promote.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-backup/latest/devguide/cross-region-backup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
