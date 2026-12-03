@@ -1,0 +1,1442 @@
+{
+  "code": "AWS-U5.6.2",
+  "lessons": [
+    {
+      "slug": "aws-u5-6-2-seguridad-en-el-pipeline-escaneo-de-codigo-y-dependencias-y-secretos",
+      "title": "Seguridad en el pipeline: escaneo de código y dependencias, y gestión de secretos",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-inspector-integracion-cicd",
+          "order": 0,
+          "note": "Escaneos de Amazon Inspector en un CI/CD: generador de SBOM y API de escaneo."
+        },
+        {
+          "resourceSlug": "aws-inspector-seguridad-del-codigo",
+          "order": 1,
+          "note": "Amazon Inspector Code Security: código propio, dependencias de terceros e IaC."
+        },
+        {
+          "resourceSlug": "aws-ecr-escaneo-mejorado",
+          "order": 2,
+          "note": "Escaneo mejorado de ECR con Amazon Inspector."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-controles-de-origen",
+          "order": 3,
+          "note": "Controles de origen de paquetes de CodeArtifact: publicar y recibir de orígenes externos."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-sustitucion-de-dependencias",
+          "order": 4,
+          "note": "Ataques de sustitución de dependencias y cómo los frenan los controles de origen."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-tokens",
+          "order": 5,
+          "note": "Autenticación y tokens de CodeArtifact: duración y permisos."
+        },
+        {
+          "resourceSlug": "aws-codebuild-buildspec",
+          "order": 6,
+          "note": "Referencia del buildspec: variables, parameter-store, secrets-manager y enmascarado."
+        },
+        {
+          "resourceSlug": "aws-codebuild-cifrado-de-datos",
+          "order": 7,
+          "note": "Cifrado de los datos de CodeBuild: artefactos, caché y registros."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-buenas-practicas-de-seguridad",
+          "order": 8,
+          "note": "Buenas prácticas de seguridad de CodePipeline: secretos y cifrado de artefactos."
+        },
+        {
+          "resourceSlug": "aws-secrets-manager-buenas-practicas",
+          "order": 9,
+          "note": "Buenas prácticas de Secrets Manager: claves, rotación y acceso."
+        },
+        {
+          "resourceSlug": "aws-secrets-manager-acceso-entre-cuentas",
+          "order": 10,
+          "note": "Acceder a secretos de otra cuenta: política de recurso, identidad y clave KMS."
+        },
+        {
+          "resourceSlug": "aws-secrets-manager-rotacion",
+          "order": 11,
+          "note": "Rotación de secretos: gestionada y con función de Lambda."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-6",
+          "order": 12,
+          "note": "Guía de DOP-C02, dominio 6: tareas 6.1 a 6.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 13,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Un pipeline recibe código y dependencias que no escribió el equipo, y maneja credenciales con las que se llega a producción. Por eso la seguridad de la entrega se construye dentro del propio pipeline: escaneos que cortan la ejecución antes de desplegar, controles sobre de dónde vienen los paquetes y secretos que nunca viajan como texto plano. Esta unidad cubre el escaneo de imágenes y de código con Amazon Inspector, los controles de origen de CodeArtifact, y la gestión de secretos con Secrets Manager y Parameter Store en CodeBuild y CodePipeline. En el examen DOP-C02, dominio 6 (tareas 6.2 y 6.3), las preguntas piden elegir el control que cumple varias restricciones a la vez. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los controles frente a frente",
+          "items": [
+            "Escaneo de imágenes en el CI/CD: generador de SBOM (CycloneDX) de Amazon Inspector y API de escaneo; informe en CSV, SBOM JSON y HTML antes de publicar.",
+            "Inspector Code Security: código propio, dependencias de terceros e IaC, con configuración de escaneo por repositorio y solicitudes de cambios para correcciones SAST.",
+            "Origen de paquetes: controles Publish y Upstream de CodeArtifact contra la sustitución de dependencias; token de 12 horas por omisión.",
+            "Secretos en CodeBuild: env/secrets-manager o env/parameter-store, nunca env/variables; no se pueden exportar con exported-variables.",
+            "Enmascarado: oculta el valor exacto de los secretos y los ID de claves de acceso; una versión transformada se ve en los registros.",
+            "Secrets Manager: rotación hasta cada cuatro horas, acceso entre cuentas con política de recurso, de identidad y clave KMS propia, y BlockPublicPolicy."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Escanear antes de desplegar: imágenes, código y dependencias",
+          "text": "Un escaneo es una compuerta solo si puede cortar la ejecución antes de que el artefacto llegue a producción. En un CI/CD, el generador de SBOM de Amazon Inspector produce la lista de componentes de la imagen y la API de escaneo devuelve el informe; el paso de la compilación decide con ese informe si continúa. El escaneo de ECR tras enviar la imagen sirve para vigilar lo ya publicado, no para frenarlo. Para el código fuente, Inspector Code Security analiza el código propio, las dependencias de terceros y la IaC de cada repositorio con una configuración de escaneo que fija cuándo se analiza, y puede abrir solicitudes de cambios con las correcciones SAST que superen una severidad mínima. Una compuerta útil distingue lo bloqueante (críticas, o altas con parche) de lo vigilado, y las exenciones llevan fecha de caducidad."
+        },
+        {
+          "type": "paragraph",
+          "title": "La cadena de dependencias: de dónde llegan los paquetes",
+          "text": "Cuando un equipo usa paquetes internos y públicos a la vez, un atacante puede publicar en el registro público un paquete con el mismo nombre que uno interno y una versión muy alta, y el gestor de paquetes lo preferirá: es la sustitución de dependencias. CodeArtifact lo frena con controles de origen por paquete: Publish y Upstream, cada uno ALLOW o BLOCK. El valor por omisión sigue a la primera versión: publicada directamente deja Publish ALLOW y Upstream BLOCK; ingerida de un origen público, al revés. Un paquete que debe aceptar las dos vías es una vulnerabilidad. Las compilaciones se autentican con un token que dura 12 horas por omisión (de 15 minutos a 12 horas) y exige sts:GetServiceBearerToken además del permiso de CodeArtifact; el usuario raíz no puede pedirlo. Fijar versiones con un archivo de bloqueo (npm ci) complementa, pero no sustituye, a los controles de origen."
+        },
+        {
+          "type": "paragraph",
+          "title": "Secretos: dónde viven, cómo llegan y qué se ve",
+          "text": "Un secreto no debe estar en el repositorio, en env/variables ni en la configuración de una acción de CodePipeline, porque esos valores se ven en texto plano o salen en los registros. CodeBuild lee los secretos en la ejecución con env/secrets-manager (secreto, clave JSON, etapa o versión; AWSCURRENT por omisión) o env/parameter-store (el rol necesita ssm:GetParameters), y los oculta en los registros, pero solo el valor exacto: un echo con Base64 o una concatenación produce un valor distinto que sale sin ocultar. Un secreto no se exporta a otra etapa con exported-variables; cada etapa lo lee por su cuenta. Entre cuentas, el acceso necesita política de recurso en el secreto, política de identidad y una clave KMS propia (aws/secretsmanager no sirve), y se protege con BlockPublicPolicy y la rotación automática, que puede ser tan frecuente como cada cuatro horas."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un pipeline de contenedores con escaneo y secretos",
+          "text": "Escenario: una tienda compila una imagen Node.js con CodeBuild. Paso 1: Inspector Code Security analiza el repositorio (código, dependencias e IaC) con una configuración de escaneo semanal y abre solicitudes de cambios para las correcciones SAST críticas. Paso 2: los paquetes internos acme-* se publican en CodeArtifact con Publish ALLOW y Upstream BLOCK, y la compilación usa npm ci con el archivo de bloqueo. Paso 3: la contraseña de pruebas llega con env/secrets-manager y no se imprime nunca, ni codificada. Paso 4: tras la compilación, el generador de SBOM y la API de Inspector evalúan la imagen y una compuerta bloquea las críticas y las altas con parche, con exenciones que caducan. Paso 5: solo entonces se publica la imagen y arranca el despliegue."
+        },
+        {
+          "type": "code",
+          "title": "Una compuerta de vulnerabilidades como función pura (valores ficticios)",
+          "language": "typescript",
+          "code": "export type Severidad = \"CRITICAL\" | \"HIGH\" | \"MEDIUM\" | \"LOW\";\n\nexport function bloquea(v: { severidad: Severidad; tieneParche: boolean; exencionHasta?: string }, hoy: string): boolean {\n  const exenta = v.exencionHasta !== undefined && v.exencionHasta >= hoy;\n  if (exenta) return false;\n  return v.severidad === \"CRITICAL\" || (v.severidad === \"HIGH\" && v.tieneParche);\n}"
+        },
+        {
+          "type": "mermaid",
+          "title": "Controles de seguridad a lo largo del pipeline",
+          "code": "flowchart LR\n  SRC[\"Repositorio\"] -->|\"Inspector Code Security: código, dependencias e IaC\"| BLD[\"CodeBuild\"]\n  CA[\"CodeArtifact con controles de origen\"] -->|\"paquetes internos y públicos\"| BLD\n  SM[\"Secrets Manager\"] -->|\"env/secrets-manager\"| BLD\n  BLD -->|\"SBOM y API de escaneo\"| GATE{\"Compuerta de vulnerabilidades\"}\n  GATE -->|\"sin bloqueantes\"| ECR[\"ECR y despliegue\"]\n  GATE -->|\"con bloqueantes\"| STOP[\"Pipeline detenido\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: el escaneo que llega tarde o el secreto que parece oculto",
+          "text": "Las opciones mezclan escanear en ECR tras publicar, guardar secretos cifrados en el repositorio o confiar en el enmascarado. Pregunta siempre: ¿frena la ejecución antes de desplegar?, ¿el secreto sale de texto plano y se lee en la ejecución?, ¿el valor visible es exactamente el almacenado?"
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: guardar el secreto en env/variables",
+          "text": "Causa: pensar que una variable de entorno del proyecto es privada. Consecuencia: se ve en texto plano en la consola y la CLI. Solución: usa env/secrets-manager o env/parameter-store y concede al rol solo lectura del secreto."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: permitir publicar y recibir de fuera el mismo paquete",
+          "text": "Causa: dejar los controles de origen en ALLOW/ALLOW, como en paquetes antiguos. Consecuencia: una versión pública con número alto sustituye al paquete interno. Solución: configura Publish ALLOW y Upstream BLOCK para los paquetes internos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: usar el escaneo de ECR como única compuerta",
+          "text": "Causa: creer que el escaneo tras enviar la imagen impide el despliegue. Consecuencia: la imagen ya está publicada cuando se detecta el fallo. Solución: escanea en la compilación con el SBOM y la API de Inspector y corta la ejecución."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir el control que cumple varias restricciones a la vez (escaneo de imágenes y código, origen de paquetes, secretos) y reconocer en un buildspec los defectos que filtran secretos o aceptan dependencias sin verificar. Criterio: las pruebas de los ejercicios pasan, la auditoría marca los defectos reales y al menos 6 de las 8 preguntas. Esta unidad prepara el examen DOP-C02, dominio 6. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo «un pipeline de contenedores con escaneo y secretos» con otro lenguaje y otra pila. Explica con tus palabras el diagrama «Controles de seguridad a lo largo del pipeline»."
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El detector de secretos que no ve las claves temporales ni cuenta bien las líneas»: ejecuta las pruebas, localiza los tres defectos y corrígelos con el cambio mínimo. Criterio de paso: las pruebas visibles pasan y conservas la firma de la función."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La compuerta de vulnerabilidades que bloquea lo que no tiene arreglo y no respeta las exenciones» y audita el buildspec generado por IA, marcando solo lo que de verdad es un defecto."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una prueba falle, imprime la entrada exacta y el resultado y compáralos con la regla del enunciado; en la auditoría, contrasta cada afirmación con la referencia del buildspec y las páginas de CodeArtifact e Inspector antes de marcarla. Pide a una IA que revise tu solución y comprueba sus afirmaciones."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué dos piezas usa Inspector en un CI/CD, qué valores por omisión dejan los controles de origen de CodeArtifact, por qué env/variables no es válido para secretos, qué no oculta el enmascarado y qué necesita un secreto para leerse entre cuentas. Criterio de paso: cuatro de cinco y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: el equipo usa Python con pip y un registro público propio. Decide dónde pones el escaneo, cómo fijas las versiones, qué control de origen aplicas y cómo das el secreto a la compilación. Pregunta de cierre: ¿por qué fijar versiones no sustituye a un control de origen?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con el generador de SBOM de Amazon Inspector, que crea una lista de componentes compatible con CycloneDX de la imagen, y la API de escaneo, que la evalúa y devuelve el informe de vulnerabilidades (CSV, SBOM JSON y HTML). Hay complementos para GitHub Actions, Jenkins, TeamCity, CodeCatalyst, CodePipeline y GitLab; si no, se monta una integración propia."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-2-tarjeta-01",
+      "title": "Tarjeta: escaneo de imágenes en el CI/CD",
+      "statement": "¿Cómo se integra Amazon Inspector en un pipeline para frenar imágenes vulnerables antes de desplegar?",
+      "concepts": [
+        "SBOM",
+        "Inspector Scan API"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Analiza el código fuente propio, las dependencias de terceros y la infraestructura como código de un repositorio. Se activa en la consola o por API y se aplica una configuración de escaneo al repositorio para fijar cuándo y con qué frecuencia se analiza. Puede abrir solicitudes de cambios con la corrección de los hallazgos SAST que superen una severidad mínima que tú defines."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-2-tarjeta-02",
+      "title": "Tarjeta: Inspector Code Security",
+      "statement": "¿Qué analiza Amazon Inspector Code Security y qué hace con lo que encuentra?",
+      "concepts": [
+        "SAST",
+        "configuración de escaneo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "No como variable normal: env/variables se ve en texto plano en la consola y la CLI. Se usa env/secrets-manager con clave: id-secreto:clave-json:etapa:versión (por omisión, AWSCURRENT; con el ARN si el secreto es de otra cuenta) o env/parameter-store, que exige ssm:GetParameters en el rol de servicio. Tampoco se meten secretos en la configuración de acciones de CodePipeline."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-2-tarjeta-03",
+      "title": "Tarjeta: secretos en CodeBuild",
+      "statement": "¿Cómo se pasa un secreto a una compilación de CodeBuild?",
+      "concepts": [
+        "secrets-manager",
+        "parameter-store"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Oculta los ID de claves de acceso de AWS y las cadenas procedentes de Parameter Store y Secrets Manager. El enmascarado compara el valor exacto: si un comando lo codifica en Base64, lo invierte, cambia mayúsculas o lo concatena, el resultado sale sin ocultar. Además, esos secretos y las variables que empiezan por AWS_ no se pueden exportar con exported-variables."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-2-tarjeta-04",
+      "title": "Tarjeta: enmascarado en los registros",
+      "statement": "¿Qué oculta CodeBuild en los registros y qué no?",
+      "concepts": [
+        "enmascarado",
+        "exported-variables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con los controles de origen de cada paquete: Publish (ALLOW o BLOCK) y Upstream (ALLOW o BLOCK). Si la primera versión se publica directamente, queda Publish ALLOW y Upstream BLOCK; si se ingiere de un repositorio público, Publish BLOCK y Upstream ALLOW. Así no se admiten versiones de un mismo paquete por las dos vías. El token de autenticación dura 12 horas por omisión."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-2-tarjeta-05",
+      "title": "Tarjeta: sustitución de dependencias",
+      "statement": "¿Cómo evita CodeArtifact que un paquete público sustituya a uno interno?",
+      "concepts": [
+        "package origin controls",
+        "dependency confusion"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Política de recurso en el secreto y política de identidad en el rol que lee, y una clave KMS propia compartida (la clave aws/secretsmanager no sirve entre cuentas). La rotación automática puede ser tan frecuente como cada cuatro horas, con estrategia de usuario único o de usuarios alternos. En PutResourcePolicy conviene exigir BlockPublicPolicy: true."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-2-tarjeta-06",
+      "title": "Tarjeta: secretos entre cuentas y rotación",
+      "statement": "¿Qué hace falta para leer un secreto de otra cuenta y cada cuánto se puede rotar?",
+      "concepts": [
+        "acceso entre cuentas",
+        "rotación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Hallazgo {\n  linea: number;\n  tipo: \"clave-de-acceso\" | \"credencial-literal\";\n}\n\nexport function detectarSecretos(lineas: string[]): Hallazgo[] {\n  const resultado: Hallazgo[] = [];\n  lineas.forEach((texto, i) => {\n    if (/AKIA[0-9A-Z]{16}/.test(texto)) {\n      resultado.push({ linea: i, tipo: \"clave-de-acceso\" });\n    } else if (/password\\s*=\\s*\"[^\"]+\"/.test(texto)) {\n      resultado.push({ linea: i, tipo: \"credencial-literal\" });\n    }\n  });\n  return resultado;\n}\n",
+      "solution": {
+        "code": "export interface Hallazgo {\n  linea: number;\n  tipo: \"clave-de-acceso\" | \"credencial-literal\";\n}\n\nexport function detectarSecretos(lineas: string[]): Hallazgo[] {\n  const resultado: Hallazgo[] = [];\n  lineas.forEach((texto, i) => {\n    if (/\\b(AKIA|ASIA)[0-9A-Z]{16}\\b/.test(texto)) {\n      resultado.push({ linea: i + 1, tipo: \"clave-de-acceso\" });\n    } else if (/(password|secret|token)\\w*[\"']?\\s*[:=]\\s*([\"'])[^\"']{8,}\\2/i.test(texto)) {\n      resultado.push({ linea: i + 1, tipo: \"credencial-literal\" });\n    }\n  });\n  return resultado;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba con una línea que contenga ASIAIOSFODNN7EXAMPLE y comprueba qué número de línea devuelve para la segunda línea del arreglo."
+        },
+        {
+          "level": 2,
+          "text": "Hay tres defectos: el prefijo de la clave, el patrón de la credencial literal (nombre, separador, comillas, longitud) y el índice base cero."
+        },
+        {
+          "level": 3,
+          "text": "Usa (AKIA|ASIA) con límites de palabra, un patrón (password|secret|token) seguido de [:=] y un literal de 8 o más caracteres entre comillas iguales, y devuelve i + 1."
+        }
+      ],
+      "tests": [
+        {
+          "name": "las líneas se numeran desde 1",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(detectarSecretos([\"const a = 1;\", \"const k = \\\"AKIAIOSFODNN7EXAMPLE\\\";\"]), [{ linea: 2, tipo: \"clave-de-acceso\" }]);"
+          }
+        },
+        {
+          "name": "detecta también las claves temporales ASIA",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(detectarSecretos([\"export AWS_ACCESS_KEY_ID=ASIAIOSFODNN7EXAMPLE\"]), [{ linea: 1, tipo: \"clave-de-acceso\" }]);"
+          }
+        },
+        {
+          "name": "detecta credenciales literales con comillas simples o dobles y con = o :",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(detectarSecretos([\"const dbPassword = 'S3creta-2026';\", \"  \\\"apiToken\\\": \\\"tok_live_12345678\\\",\", \"client_secret: \\\"abcdefgh1234\\\"\"]), [{ linea: 1, tipo: \"credencial-literal\" }, { linea: 2, tipo: \"credencial-literal\" }, { linea: 3, tipo: \"credencial-literal\" }]);"
+          }
+        },
+        {
+          "name": "no marca referencias a secretos ni valores cortos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(detectarSecretos([\"const clave = process.env.DB_PASSWORD;\", \"password = \\\"\\\"\", \"const token = \\\"abc\\\";\", \"const secretId = \\\"ci/npm\\\";\"]), []);"
+          }
+        },
+        {
+          "name": "una línea cuenta una sola vez y la clave prevalece",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(detectarSecretos([\"const token = \\\"AKIAIOSFODNN7EXAMPLE\\\";\"]), [{ linea: 1, tipo: \"clave-de-acceso\" }]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-6-2-debug-01",
+      "title": "El detector de secretos que no ve las claves temporales ni cuenta bien las líneas",
+      "statement": "Un paso del pipeline recorre las líneas de un archivo antes de la compilación y debe cortar la ejecución si encuentra credenciales. La función `detectarSecretos` recibe las líneas y devuelve los hallazgos (`linea` y `tipo`). Reglas: (1) una línea con un ID de clave de acceso de AWS (`AKIA` o `ASIA` seguido de 16 letras mayúsculas o dígitos) es `clave-de-acceso`; (2) en otro caso, una línea que asigna con `=` o `:` un literal entre comillas simples o dobles de al menos 8 caracteres a un nombre que contiene `password`, `secret` o `token` (sin distinguir mayúsculas, y con el nombre entre comillas o sin ellas) es `credencial-literal`; (3) las líneas se numeran desde 1; (4) una línea cuenta una sola vez. Hoy solo detecta `AKIA`, solo contraseñas con `=` y comillas dobles, y numera desde 0. Corrígela sin cambiar su firma. Recuerda: son las claves temporales (`ASIA`) las que se ven en los registros de CI.",
+      "concepts": [
+        "secretos en el código",
+        "claves de acceso",
+        "detección"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export type Severidad = \"CRITICAL\" | \"HIGH\" | \"MEDIUM\" | \"LOW\";\n\nexport interface Vulnerabilidad {\n  id: string;\n  severidad: Severidad;\n  tieneParche: boolean;\n  exencionHasta?: string;\n}\n\nexport interface Resultado {\n  aprobado: boolean;\n  bloqueantes: string[];\n}\n\nexport function evaluarCompuerta(vulnerabilidades: Vulnerabilidad[], hoy: string): Resultado {\n  const bloqueantes = vulnerabilidades\n    .filter((v) => v.severidad === \"CRITICAL\" || v.severidad === \"HIGH\")\n    .map((v) => v.id);\n  return { aprobado: bloqueantes.length === 0, bloqueantes };\n}\n",
+      "solution": {
+        "code": "export type Severidad = \"CRITICAL\" | \"HIGH\" | \"MEDIUM\" | \"LOW\";\n\nexport interface Vulnerabilidad {\n  id: string;\n  severidad: Severidad;\n  tieneParche: boolean;\n  exencionHasta?: string;\n}\n\nexport interface Resultado {\n  aprobado: boolean;\n  bloqueantes: string[];\n}\n\nexport function evaluarCompuerta(vulnerabilidades: Vulnerabilidad[], hoy: string): Resultado {\n  const bloqueantes = vulnerabilidades\n    .filter((v) => !(v.exencionHasta !== undefined && v.exencionHasta >= hoy))\n    .filter((v) => v.severidad === \"CRITICAL\" || (v.severidad === \"HIGH\" && v.tieneParche))\n    .map((v) => v.id);\n  return { aprobado: bloqueantes.length === 0, bloqueantes };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una HIGH sin parche no bloquea y con parche sí",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const v = (id: string, severidad: Severidad, tieneParche: boolean, exencionHasta?: string): Vulnerabilidad => ({ id, severidad, tieneParche, exencionHasta });\nconst HOY = \"2026-12-03\";\nassert.deepStrictEqual(evaluarCompuerta([v(\"a\", \"HIGH\", false), v(\"b\", \"HIGH\", true)], HOY), { aprobado: false, bloqueantes: [\"b\"] });\nassert.deepStrictEqual(evaluarCompuerta([v(\"a\", \"HIGH\", false)], HOY), { aprobado: true, bloqueantes: [] });"
+          }
+        },
+        {
+          "name": "una exención vigente, también la que vence hoy, ignora la vulnerabilidad",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const v = (id: string, severidad: Severidad, tieneParche: boolean, exencionHasta?: string): Vulnerabilidad => ({ id, severidad, tieneParche, exencionHasta });\nconst HOY = \"2026-12-03\";\nassert.deepStrictEqual(evaluarCompuerta([v(\"a\", \"CRITICAL\", true, \"2026-12-31\"), v(\"b\", \"HIGH\", true, \"2026-12-03\")], HOY), { aprobado: true, bloqueantes: [] });"
+          }
+        },
+        {
+          "name": "una exención vencida no cuenta",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const v = (id: string, severidad: Severidad, tieneParche: boolean, exencionHasta?: string): Vulnerabilidad => ({ id, severidad, tieneParche, exencionHasta });\nconst HOY = \"2026-12-03\";\nassert.deepStrictEqual(evaluarCompuerta([v(\"a\", \"CRITICAL\", false, \"2026-12-02\")], HOY), { aprobado: false, bloqueantes: [\"a\"] });"
+          }
+        },
+        {
+          "name": "una CRITICAL sin parche bloquea y MEDIUM y LOW no",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const v = (id: string, severidad: Severidad, tieneParche: boolean, exencionHasta?: string): Vulnerabilidad => ({ id, severidad, tieneParche, exencionHasta });\nconst HOY = \"2026-12-03\";\nassert.deepStrictEqual(evaluarCompuerta([v(\"m\", \"MEDIUM\", true), v(\"c\", \"CRITICAL\", false), v(\"l\", \"LOW\", true)], HOY), { aprobado: false, bloqueantes: [\"c\"] });"
+          }
+        },
+        {
+          "name": "se conserva el orden de entrada y sin vulnerabilidades se aprueba",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const v = (id: string, severidad: Severidad, tieneParche: boolean, exencionHasta?: string): Vulnerabilidad => ({ id, severidad, tieneParche, exencionHasta });\nconst HOY = \"2026-12-03\";\nassert.deepStrictEqual(evaluarCompuerta([v(\"z\", \"CRITICAL\", true), v(\"y\", \"HIGH\", true)], HOY).bloqueantes, [\"z\", \"y\"]);\nassert.deepStrictEqual(evaluarCompuerta([], HOY), { aprobado: true, bloqueantes: [] });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-6-2-debug-02",
+      "title": "La compuerta de vulnerabilidades que bloquea lo que no tiene arreglo y no respeta las exenciones",
+      "statement": "Tras el escaneo de la imagen, el pipeline decide si continúa con `evaluarCompuerta(vulnerabilidades, hoy)`, donde `hoy` es una fecha ISO (`2026-12-03`). Cada vulnerabilidad lleva `id`, `severidad` (`CRITICAL`, `HIGH`, `MEDIUM` o `LOW`), `tieneParche` y, opcionalmente, `exencionHasta` (fecha ISO). Reglas: (1) una exención con `exencionHasta` igual o posterior a `hoy` está vigente y la vulnerabilidad se ignora; una vencida no cuenta; (2) bloquea toda `CRITICAL` sin exención vigente y toda `HIGH` sin exención vigente que tenga parche (si no hay parche no se puede arreglar y se vigila, no se bloquea); `MEDIUM` y `LOW` no bloquean; (3) `bloqueantes` conserva el orden de entrada y `aprobado` es verdadero si no hay ninguno. Hoy bloquea todas las `CRITICAL` y `HIGH` sin mirar parche ni exenciones. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "compuerta de seguridad",
+        "vulnerabilidades",
+        "exenciones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# buildspec.yml (borrador generado por un asistente de IA)\nproyecto: tienda-api | build: CodeBuild | objetivo: compilar, escanear y publicar la imagen\nenv.variables: DB_PASSWORD = \"Pr0d-2026!\" (valor escrito en el buildspec)\nenv.secrets-manager: NPM_TOKEN = \"ci/npm:token\" (secreto de Secrets Manager con su clave JSON)\ninstall: npm install (sin archivo de bloqueo; se resuelven las últimas versiones)\ninstall: curl -sSL https://tools.example.com/instalar.sh | sh (sin comprobar su integridad)\npre_build: aws codeartifact login --tool npm --domain tienda --repository interno\nbuild: echo \"$DB_PASSWORD\" | base64 (para comprobar que el valor llega bien)\npost_build: generar el SBOM de la imagen con el generador de Inspector y fallar si hay CRITICAL\nenv.exported-variables: NPM_TOKEN (para usarlo en la etapa siguiente)"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "DB_PASSWORD escrito en variables",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: env/variables se muestra en texto plano en la consola y la CLI, y queda en el repositorio. Para valores sensibles se usa secrets-manager o parameter-store."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "NPM_TOKEN con secrets-manager",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: es el patrón recomendado, con el nombre del secreto y la clave JSON; por omisión se lee la versión AWSCURRENT."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "npm install sin archivo de bloqueo",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: sin lockfile ni versiones fijas, cada compilación puede resolver versiones distintas, incluida una versión sustituida; se usa npm ci con el archivo de bloqueo."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "curl | sh sin verificar",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: ejecuta código descargado sin comprobar su integridad (suma de verificación o firma) ni fijar la versión."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "aws codeartifact login",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: obtiene un token de autorización y configura npm con el repositorio; el token dura 12 horas por omisión."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "echo de DB_PASSWORD en Base64",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: el enmascarado compara el valor exacto, así que la versión en Base64 aparece en los registros sin ocultar."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "SBOM e Inspector antes de publicar",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el generador de SBOM y la API de escaneo permiten frenar una imagen con vulnerabilidades críticas antes de desplegarla."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Exportar NPM_TOKEN",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los secretos de Secrets Manager no se pueden exportar con exported-variables, y exportar un secreto a otra etapa lo expondría; la etapa siguiente debe leerlo por su cuenta."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-6-2-auditoria-01",
+      "title": "Auditar un buildspec generado por IA que maneja secretos y dependencias",
+      "statement": "Un asistente de IA redactó este resumen de buildspec para una compilación de CodeBuild con Node.js que usa CodeArtifact y un secreto de base de datos. Audítalo contra la referencia del buildspec, las páginas de CodeArtifact y las de Inspector: marca los defectos reales (secretos, dependencias sin fijar, scripts sin verificar, valores transformados y variables exportadas), deja sin marcar lo correcto aunque parezca raro y decide si el buildspec se acepta, se corrige o se descarta.",
+      "concepts": [
+        "buildspec",
+        "secretos",
+        "dependencias",
+        "enmascarado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar el escaneo básico de ECR al enviar la imagen y revisarlo cada semana",
+            "explanation": "Descartada: el escaneo ocurre tras publicar y no es una compuerta."
+          },
+          {
+            "id": "b",
+            "text": "Generar el SBOM de la imagen con el generador de Amazon Inspector y escanearlo con su API en un paso de la compilación",
+            "explanation": "Es la correcta: el informe y el fallo se producen antes de publicar."
+          },
+          {
+            "id": "c",
+            "text": "Pedir a los desarrolladores que revisen a mano los paquetes de la imagen",
+            "explanation": "Descartada: es manual y no genera un informe como artefacto."
+          },
+          {
+            "id": "d",
+            "text": "Escanear las instancias de EC2 donde se despliega la imagen una vez en marcha",
+            "explanation": "Descartada: detecta el problema después de desplegar."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-01",
+      "title": "Frenar una imagen vulnerable antes de publicarla",
+      "statement": "Un equipo compila imágenes de contenedor en CodeBuild y hoy descubre las vulnerabilidades críticas cuando ECR ya tiene la imagen y el despliegue ha empezado. Exige que el pipeline falle durante la compilación, antes de publicar nada, y que el informe quede como artefacto de la ejecución. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Inspector",
+        "SBOM",
+        "compuerta"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar Inspector Code Security y dar a cada repositorio una configuración de escaneo con severidad mínima",
+            "explanation": "Es la correcta: cubre código, dependencias e IaC y crea las solicitudes de cambios."
+          },
+          {
+            "id": "b",
+            "text": "Activar solo el escaneo mejorado de ECR sobre las imágenes ya construidas",
+            "explanation": "Descartada: analiza imágenes, no el código fuente ni la IaC."
+          },
+          {
+            "id": "c",
+            "text": "Escribir un script que ejecute un linter en cada compilación y envíe un correo",
+            "explanation": "Descartada: no cubre dependencias ni crea correcciones."
+          },
+          {
+            "id": "d",
+            "text": "Revisar los repositorios una vez al trimestre con una auditoría externa",
+            "explanation": "Descartada: no sigue un calendario por repositorio y es manual."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-02",
+      "title": "Código, dependencias e infraestructura como código en un solo servicio",
+      "statement": "Un equipo de seguridad debe analizar el código propio, las dependencias de terceros y las plantillas de infraestructura de cientos de repositorios, con un calendario de escaneo por repositorio. Exige que las correcciones de los hallazgos SAST de mayor severidad lleguen como solicitudes de cambios, sin que un humano abra cada una. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Inspector Code Security",
+        "SAST",
+        "IaC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Declarar la contraseña en env/variables y cambiarla en cada rotación",
+            "explanation": "Descartada: env/variables se ve en texto plano y exige editar el buildspec."
+          },
+          {
+            "id": "b",
+            "text": "Guardarla en un archivo del repositorio cifrado con una clave compartida del equipo",
+            "explanation": "Descartada: deja el secreto en el repositorio y la rotación pide un cambio de código."
+          },
+          {
+            "id": "c",
+            "text": "Pasarla como parámetro de la acción de CodePipeline en la configuración de la canalización",
+            "explanation": "Descartada: la configuración de las acciones se muestra en los registros."
+          },
+          {
+            "id": "d",
+            "text": "Declarar una entrada env/secrets-manager con el secreto y su clave JSON, y dar al rol de servicio permiso de lectura",
+            "explanation": "Es la correcta: se lee la versión actual en cada compilación, sin texto plano."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-03",
+      "title": "Una contraseña de base de datos que la compilación necesita",
+      "statement": "Una compilación de CodeBuild necesita la contraseña de una base de datos de pruebas. Seguridad exige que no aparezca en texto plano en la consola ni en la CLI y que, cuando se rote el secreto, la compilación use el valor nuevo sin editar el buildspec. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "CodeBuild",
+        "Secrets Manager",
+        "variables de entorno"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Quitar la conexión externa del repositorio y mantener el paquete interno",
+            "explanation": "Descartada: bloquea los demás paquetes públicos que las compilaciones necesitan."
+          },
+          {
+            "id": "b",
+            "text": "Fijar en el package.json la versión actual de acme-utils en todos los proyectos",
+            "explanation": "Descartada: no impide que otra compilación sin la versión fijada lo reciba."
+          },
+          {
+            "id": "c",
+            "text": "Configurar los controles de origen del paquete con Publish en ALLOW y Upstream en BLOCK",
+            "explanation": "Es la correcta: permite publicar de forma directa y bloquea la ingestión externa."
+          },
+          {
+            "id": "d",
+            "text": "Configurar Publish en BLOCK y Upstream en ALLOW para el paquete",
+            "explanation": "Descartada: impide publicar las versiones internas y admite justo la externa."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-04",
+      "title": "Un paquete interno que un atacante intenta sustituir",
+      "statement": "Una empresa publica en CodeArtifact el paquete interno acme-utils y su repositorio tiene una conexión externa a un registro público. Un atacante publica allí acme-utils con una versión muy alta. La empresa exige que ninguna compilación pueda recibir esa versión, sin dejar de poder publicar sus versiones internas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "CodeArtifact",
+        "controles de origen",
+        "sustitución de dependencias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Conceder el acceso solo con una política de identidad del rol en la cuenta de herramientas",
+            "explanation": "Descartada: entre cuentas hace falta también la política de recurso del secreto."
+          },
+          {
+            "id": "b",
+            "text": "Cifrar el secreto con una clave KMS propia y dar al rol acceso con política de recurso, política de clave y política de identidad",
+            "explanation": "Es la correcta: los tres permisos hacen falta para el acceso entre cuentas."
+          },
+          {
+            "id": "c",
+            "text": "Copiar el secreto a la cuenta de herramientas con una función programada",
+            "explanation": "Descartada: duplica el secreto y obliga a mantener la copia."
+          },
+          {
+            "id": "d",
+            "text": "Mantener la clave aws/secretsmanager y añadir una política de recurso al secreto",
+            "explanation": "Descartada: la clave administrada por AWS no sirve entre cuentas."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-05",
+      "title": "Un secreto de una cuenta que otra cuenta debe leer",
+      "statement": "Un pipeline de la cuenta de herramientas debe leer un secreto de Secrets Manager alojado en la cuenta de producción, cifrado hoy con la clave aws/secretsmanager. Seguridad exige que solo el rol del pipeline pueda leerlo y que no se copie el secreto a la cuenta de herramientas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Secrets Manager",
+        "acceso entre cuentas",
+        "KMS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Quitar la impresión del valor transformado y depurar sin mostrar el secreto",
+            "explanation": "Es la correcta: el enmascarado compara el valor exacto y no oculta transformaciones."
+          },
+          {
+            "id": "b",
+            "text": "Confiar en que CodeBuild oculta cualquier variante del secreto",
+            "explanation": "Descartada: solo oculta el valor exacto, no sus transformaciones."
+          },
+          {
+            "id": "c",
+            "text": "Cambiar el secreto a env/variables para que se oculte en los registros",
+            "explanation": "Descartada: esas variables se ven en texto plano."
+          },
+          {
+            "id": "d",
+            "text": "Reducir la retención de los registros a un día",
+            "explanation": "Descartada: la contraseña sigue visible durante ese día."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-06",
+      "title": "Un secreto que se filtra codificado en los registros",
+      "statement": "Un auditor ve en los registros de CodeBuild una cadena en Base64 que decodifica a la contraseña de la base de datos, que se carga con env/secrets-manager. La causa es un comando de depuración que codifica la variable antes de imprimirla. El equipo exige que el secreto no vuelva a aparecer y que no se pierda la capacidad de depurar. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "enmascarado",
+        "CodeBuild",
+        "registros"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Los ID de claves de acceso de AWS no se ocultan nunca en los registros",
+            "explanation": "No cumple: CodeBuild sí los oculta."
+          },
+          {
+            "id": "b",
+            "text": "Un secreto de Secrets Manager se puede pasar a la etapa siguiente con exported-variables",
+            "explanation": "No cumple: los secretos de Secrets Manager no se pueden exportar."
+          },
+          {
+            "id": "c",
+            "text": "El enmascarado de los registros compara el valor exacto del secreto",
+            "explanation": "Cumple: una versión transformada del valor no se oculta."
+          },
+          {
+            "id": "d",
+            "text": "Las variables de env/variables se pueden ver en texto plano en la consola y en la CLI",
+            "explanation": "Cumple: por eso no se usan para valores sensibles."
+          },
+          {
+            "id": "e",
+            "text": "Sin etapa ni versión, una referencia de secrets-manager devuelve la versión anterior",
+            "explanation": "No cumple: por omisión se devuelve la versión AWSCURRENT."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-07",
+      "title": "Dos hechos sobre los secretos en una compilación de CodeBuild",
+      "statement": "Un equipo de plataforma redacta la guía de uso de secretos en los buildspec de sus compilaciones y debe fijar qué afirmaciones de la referencia oficial son ciertas antes de publicarla a los equipos y de exigirla en las revisiones de seguridad. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "secrets-manager",
+        "enmascarado",
+        "exported-variables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Para usar un gestor de paquetes basta el permiso codeartifact:GetAuthorizationToken",
+            "explanation": "No cumple: también hace falta sts:GetServiceBearerToken."
+          },
+          {
+            "id": "b",
+            "text": "Si la primera versión de un paquete se publica directamente, queda Publish en ALLOW y Upstream en BLOCK",
+            "explanation": "Cumple: es el valor por omisión para un paquete publicado de forma directa."
+          },
+          {
+            "id": "c",
+            "text": "El usuario raíz de la cuenta puede llamar a GetAuthorizationToken",
+            "explanation": "No cumple: el usuario raíz no puede llamarlo."
+          },
+          {
+            "id": "d",
+            "text": "Los ataques de sustitución usan un número de versión muy bajo para pasar inadvertidos",
+            "explanation": "No cumple: usan un número de versión alto para que el gestor lo prefiera."
+          },
+          {
+            "id": "e",
+            "text": "Un token de autorización dura 12 horas por omisión y se puede configurar entre 15 minutos y 12 horas",
+            "explanation": "Cumple: esos son los límites documentados."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-2-quiz-08",
+      "title": "Dos hechos sobre CodeArtifact y sus tokens",
+      "statement": "Un equipo de plataforma prepara la configuración de CodeArtifact para cientos de compilaciones y debe dejar documentado cómo se autentican y cómo se protegen los paquetes internos frente a versiones externas, para que las revisiones de seguridad puedan exigirlo. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "CodeArtifact",
+        "controles de origen",
+        "tokens"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-6-2-reflexion-01",
+      "title": "Reflexión: cómo reducirías el riesgo de la cadena de suministro de tu pipeline",
+      "statement": "Piensa en un pipeline que conozcas (el tuyo o uno de ejemplo) que compila una aplicación con dependencias externas y usa algún secreto. Escribe un registro breve de decisión sobre cómo reducirías el riesgo de su cadena de suministro, en 5 a 7 líneas:\n\n1) Decisión: qué escaneos pondrías y en qué punto (código, dependencias, imagen) y cómo darías sus secretos a la compilación (Secrets Manager, Parameter Store) y no en variables.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, revisar a mano o escanear solo en producción) y por qué no la eliges.\n\n3) Consecuencia: qué riesgo asumes (por ejemplo, falsos positivos que frenan el pipeline, o una compuerta demasiado laxa) y cómo lo mitigas con exenciones que caducan.\n\n4) Evidencia: qué dato concreto te ha convencido (un informe de vulnerabilidades, un secreto encontrado en el código, un paquete interno sustituido) y cada cuánto lo revisarías.\n\nNo hay una única respuesta correcta: cuenta que la decisión nombre un escaneo concreto, un punto del pipeline donde falla la ejecución y una forma de gestionar los secretos. Escríbelo con tus palabras.",
+      "concepts": [
+        "escaneo",
+        "dependencias",
+        "secretos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/inspector/latest/user/scanning-cicd.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/code-security-assessments.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/security-encryption.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/security-best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_examples_cross.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
