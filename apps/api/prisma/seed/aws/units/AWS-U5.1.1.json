@@ -1,0 +1,1400 @@
+{
+  "code": "AWS-U5.1.1",
+  "lessons": [
+    {
+      "slug": "aws-u5-1-1-pipelines-multi-etapa-y-multi-cuenta-con-codepipeline",
+      "title": "Pipelines multi-etapa y multi-cuenta con CodePipeline",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-codepipeline-conceptos",
+          "order": 0,
+          "note": "Conceptos de CodePipeline: etapas, acciones y artefactos."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-como-funcionan-las-ejecuciones",
+          "order": 1,
+          "note": "Cómo se inician, procesan y detienen las ejecuciones: SUPERSEDED, QUEUED y PARALLEL."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-modo-de-ejecucion",
+          "order": 2,
+          "note": "Cómo cambiar el modo de ejecución y qué ocurre con las ejecuciones activas."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-tipos-de-canalizacion",
+          "order": 3,
+          "note": "Tipos V1 y V2: qué función exige cada uno."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-cuentas-cruzadas",
+          "order": 4,
+          "note": "Canalización con recursos de otra cuenta: clave de KMS, bucket de artefactos y roles."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-acciones-entre-regiones",
+          "order": 5,
+          "note": "Acciones entre Regiones: un bucket de artefactos por Región."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-aprobacion-manual",
+          "order": 6,
+          "note": "Acción de aprobación manual: SNS, URL de revisión y límite de siete días."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-condiciones-de-etapa",
+          "order": 7,
+          "note": "Condiciones de etapa: Entry, On Failure y On Success con sus reglas."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-reversion-de-etapa",
+          "order": 8,
+          "note": "Reversión de etapa, manual o automática, y sus condiciones."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-filtros-de-disparo",
+          "order": 9,
+          "note": "Disparadores con filtros de ramas, rutas, etiquetas y pull requests."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-accion-cloudformation",
+          "order": 10,
+          "note": "Acción de CloudFormation: modos CHANGE_SET_REPLACE y CHANGE_SET_EXECUTE."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-1",
+          "order": 11,
+          "note": "Dominio 1 de la guía de DOP-C02."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 12,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una canalización de entrega continua es un contrato: cada cambio atraviesa las mismas etapas, en el mismo orden, y solo avanza si la etapa anterior lo aprueba. Lo difícil aparece cuando el contrato cruza fronteras: varias cuentas para separar herramientas, pruebas y producción, varias Regiones, varias ramas confirmando a la vez y aprobaciones humanas en medio. En el examen DOP-C02, dominio 1, tarea 1.1 (implementar canalizaciones de CI/CD), el enunciado describe esas restricciones y tú eliges el tipo de canalización, el modo de ejecución y la configuración de cuentas que las cumple. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Modos de ejecución: SUPERSEDED (predeterminado, una ejecución nueva puede adelantar a una antigua), QUEUED (en orden, V2) y PARALLEL (independientes, V2).",
+            "Tipo V2: variables de canalización, QUEUED y PARALLEL, reversión y condiciones de etapa, disparadores con filtros y reintento automático.",
+            "Varias cuentas: una acción solo consume artefactos de la cuenta de la canalización o de su propia cuenta; clave de KMS administrada por el cliente por ID o ARN.",
+            "Varias Regiones: un bucket de artefactos y una clave por Región, en la cuenta de la canalización; no valen acciones de origen, de terceros ni personalizadas.",
+            "Aprobación manual: SNS en la misma Región, URL de revisión y comentarios; rechazo o siete días sin respuesta cuentan como fallo.",
+            "Condiciones de etapa: Entry (Fail o Skip), On Failure (Rollback) y On Success (Rollback o Fail), con reglas como CloudWatchAlarm y LambdaInvoke.",
+            "Reversión de etapa: no se aplica al origen, no vuelve a una ejecución de reversión y no existe en PARALLEL."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Modos de ejecución y tipos de canalización",
+          "text": "CodePipeline sigue cada ejecución desde que se inicia, por un cambio en el origen, a mano o por una regla programada. El modo decide cómo conviven varias ejecuciones. En SUPERSEDED, el predeterminado, cada etapa procesa una ejecución a la vez y una ejecución posterior puede adelantar a una anterior, así que un cambio intermedio puede no desplegarse nunca. En QUEUED las ejecuciones esperan a la entrada de las etapas bloqueadas y se procesan en el orden de llegada; sirve para un entorno compartido donde cada cambio debe probarse. En PARALLEL las ejecuciones son independientes y no esperan unas a otras; encaja con una rama de función por desarrollador y destinos que nadie más usa. QUEUED y PARALLEL exigen el tipo V2, que además trae variables de canalización, reversión y condiciones de etapa y disparadores con filtros por rama, ruta o etiqueta. Cambiar de modo cancela las ejecuciones activas y pendientes al terminar sus acciones en curso, y PARALLEL no tiene estado de canalización."
+        },
+        {
+          "type": "paragraph",
+          "title": "Varias cuentas y varias Regiones",
+          "text": "Separar herramientas, pruebas y producción en cuentas distintas reduce el radio de una incidencia, pero impone reglas. La canalización vive en una cuenta (A) y sus acciones asumen un rol de la otra cuenta (B). Para ello A usa una clave de KMS administrada por el cliente en la Región de la canalización, concede a B el uso de la clave y del bucket de artefactos, y adjunta al rol de servicio una política que le permite asumir el rol de B; B, a su vez, crea un rol cuya relación de confianza admite el rol de servicio de A. La clave se identifica por ID o ARN, porque un alias solo se reconoce en la cuenta que la creó. Una acción solo consume un artefacto si está en la cuenta de la canalización, si el artefacto se creó en ella o si lo produjo una acción de su misma cuenta: no hay paso de artefactos entre dos cuentas ajenas a la canalización. Para una acción en otra Región, la canalización necesita un bucket de artefactos y una clave en esa Región, en su misma cuenta, y CodePipeline replica los artefactos de entrada de la acción."
+        },
+        {
+          "type": "paragraph",
+          "title": "Aprobaciones, condiciones y reversión",
+          "text": "Una acción de aprobación manual detiene la ejecución hasta que alguien con permisos la aprueba o la rechaza; el rechazo o siete días sin respuesta equivalen a un fallo. Puede avisar por un tema de SNS de la misma Región, con una URL de revisión y comentarios. Para controles automáticos, las condiciones de etapa V2 ejecutan reglas: Entry comprueba antes de entrar (resultado Fail o Skip), On Failure actúa cuando la etapa falla (Rollback) y On Success comprueba después de un éxito (Rollback o Fail). Las reglas pueden leer una alarma de CloudWatch, invocar una función de Lambda, ejecutar comandos o limitar la ventana de despliegue. La reversión devuelve una etapa a una ejecución anterior exitosa, como una ejecución nueva que toma de ella las revisiones y variables; no se puede revertir la etapa de origen ni volver a una ejecución que ya era una reversión, y en PARALLEL no está disponible."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una canalización de herramientas que despliega en dos cuentas",
+          "text": "Un equipo tiene una API y tres cuentas: herramientas (A), pruebas (B) y producción (C). Paso 1: crea la canalización V2 en A, en modo QUEUED porque pruebas es un entorno compartido. Paso 2: crea una clave de KMS administrada por el cliente, da permisos a B y C, y reconfigura la canalización para usarla por ARN. Paso 3: en B y C crea un rol de despliegue cuya confianza admite el rol de servicio de A. Paso 4: pone una aprobación manual con SNS antes de C y una condición On Success con la regla CloudWatchAlarm y resultado Rollback en la etapa de producción. Paso 5: como el despliegue de C consume el artefacto de la compilación de A, está permitido. Resultado: un solo contrato, aprobado por una persona y con reversión automática, y cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Una canalización V2 como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const canalizacion = {\n  name: \"api-entrega\",\n  pipelineType: \"V2\",\n  executionMode: \"QUEUED\",\n  artifactStores: {\n    \"us-east-1\": { type: \"S3\", location: \"artefactos-herramientas-us-east-1\", encryptionKey: \"arn:aws:kms:us-east-1:111111111111:key/ejemplo\" },\n    \"eu-west-1\": { type: \"S3\", location: \"artefactos-herramientas-eu-west-1\", encryptionKey: \"arn:aws:kms:eu-west-1:111111111111:key/ejemplo\" },\n  },\n  stages: [\n    { name: \"Origen\" },\n    { name: \"Compilar\" },\n    { name: \"Pruebas\", cuenta: \"B\" },\n    { name: \"Aprobar\", accion: \"Manual\" },\n    { name: \"Produccion\", cuenta: \"C\", onSuccess: { regla: \"CloudWatchAlarm\", resultado: \"Rollback\" } },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Una canalización en la cuenta A que despliega en B y C",
+          "code": "flowchart LR\n  S[\"Origen\"] --> B[\"Compilar en la cuenta A\"]\n  B --> T[\"Pruebas: rol de la cuenta B\"]\n  T --> M{\"Aprobación manual con SNS\"}\n  M -->|\"Aprobada\"| P[\"Producción: rol de la cuenta C\"]\n  M -->|\"Rechazada o 7 días\"| X[\"Fallo de la ejecución\"]\n  P --> C{\"On Success: alarma de CloudWatch\"}\n  C -->|\"En ALARM\"| R[\"Reversión de la etapa\"]\n  K[\"Clave de KMS por ARN y bucket de A\"] -.-> T\n  K -.-> P"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: PARALLEL con reversión automática",
+          "text": "El enunciado pide ejecuciones simultáneas por rama y, a la vez, reversión automática de la etapa de producción. Las opciones combinan ambas cosas en modo PARALLEL. Comprueba qué admite el modo: en PARALLEL no hay reversión de etapa ni condiciones de fallo con resultado de reversión, así que el diseño correcto separa las canalizaciones de ramas de la de producción."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: alias de KMS en una acción entre cuentas",
+          "text": "Causa: identificar la clave de cifrado de los artefactos con un alias. Consecuencia: la otra cuenta no reconoce el alias, no descifra los artefactos y la acción falla. Solución: usa una clave de KMS administrada por el cliente identificada por su ID o su ARN y concede su uso a la otra cuenta."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: pasar artefactos entre dos cuentas ajenas",
+          "text": "Causa: hacer que una acción de la cuenta C consuma el artefacto que produjo una acción de la cuenta B. Consecuencia: la canalización no puede entregar el artefacto, porque ninguna de las dos es la cuenta de la canalización. Solución: produce el artefacto en la cuenta de la canalización o encadena en cada cuenta solo acciones propias."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: dejar el modo SUPERSEDED en un entorno compartido",
+          "text": "Causa: no cambiar el modo cuando cada confirmación debe probarse. Consecuencia: una ejecución posterior adelanta a la anterior y un cambio puede saltarse las pruebas. Solución: pasa a una canalización V2 en modo QUEUED para procesar las ejecuciones en orden."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar una canalización de CodePipeline que elija tipo y modo de ejecución, despliegue en varias cuentas y Regiones con la clave y los roles correctos, y proteja producción con una aprobación y una condición de etapa. Esta unidad prepara el examen DOP-C02, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la cuenta, el modo o la regla que lo determina. Explica con tus palabras el diagrama «Una canalización en la cuenta A que despliega en B y C». Después responde: ¿qué modos exigen V2 y cuál no tiene reversión de etapa?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La validación que deja pasar combinaciones imposibles de V1»: la función solo detecta QUEUED con V1. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El despliegue entre cuentas que se bloquea de más». Decide cuándo una acción puede consumir un artefacto. Criterio de paso: las pruebas pasan y justificas la regla con la página de canalizaciones con recursos de otra cuenta."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de canalizaciones multicuenta. Audítala en «Auditar una guía de canalizaciones multicuenta generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué diferencia hay entre SUPERSEDED, QUEUED y PARALLEL, qué exige una acción entre cuentas, qué se necesita para una acción en otra Región y qué resultados admite cada tipo de condición. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una empresa quiere desplegar en seis cuentas y dos Regiones, y las ejecuciones de la rama principal no pueden saltarse. Decide qué modo y qué tipo usas, qué claves y buckets necesitas y cómo organizas los roles. Pregunta de cierre: un compañero propone pasar el artefacto de la cuenta de pruebas a la de producción sin pasar por la cuenta de la canalización; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "SUPERSEDED es el predeterminado: una ejecución más reciente puede adelantar a una anterior. QUEUED procesa las ejecuciones una a una en orden y exige una canalización V2. PARALLEL ejecuta todas a la vez, de forma independiente, y también exige V2; es útil con una rama de función por desarrollador y destinos no compartidos. En PARALLEL no hay reversión de etapa."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-1-tarjeta-01",
+      "title": "Tarjeta: modos de ejecución",
+      "statement": "¿En qué se diferencian SUPERSEDED, QUEUED y PARALLEL?",
+      "concepts": [
+        "SUPERSEDED",
+        "QUEUED",
+        "PARALLEL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Variables a nivel de canalización, modos QUEUED y PARALLEL, reversión de etapa, condiciones de etapa, anulación de la revisión de origen, disparadores con filtros (etiquetas de Git, pull requests, ramas y rutas), la acción Commands y el reintento automático de una etapa. Las variables a nivel de acción existen en ambos tipos. V1 mantiene la estructura básica con precio distinto."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-1-tarjeta-02",
+      "title": "Tarjeta: V1 frente a V2",
+      "statement": "¿Qué solo ofrece una canalización de tipo V2?",
+      "concepts": [
+        "V1",
+        "V2",
+        "disparadores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una acción solo consume un artefacto si está en la cuenta de la canalización, o si el artefacto se creó en esa cuenta, o si lo produjo una acción previa de su misma cuenta. No se pasa un artefacto entre dos cuentas si ninguna es la de la canalización. Hace falta una clave de KMS administrada por el cliente, identificada por ID o ARN (no por alias), y no admite acciones de Jenkins."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-1-tarjeta-03",
+      "title": "Tarjeta: varias cuentas",
+      "statement": "¿Qué limita a las acciones de una canalización entre cuentas?",
+      "concepts": [
+        "cuenta cruzada",
+        "KMS",
+        "artefactos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un bucket de artefactos y una clave de cifrado en la Región de cada acción, en la misma cuenta que la canalización. Con la consola, CodePipeline crea los buckets; con la CLI, CloudFormation o un SDK los indicas tú en artifactStores. CodePipeline copia solo los artefactos de entrada de la acción. No se admiten acciones de origen, de terceros ni personalizadas entre Regiones."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-1-tarjeta-04",
+      "title": "Tarjeta: varias Regiones",
+      "statement": "¿Qué se necesita para una acción en otra Región?",
+      "concepts": [
+        "entre Regiones",
+        "artifactStores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Detiene la ejecución hasta que alguien con permisos de IAM aprueba o rechaza. Si se rechaza, o si pasan siete días sin respuesta, cuenta como un fallo y la ejecución no continúa. Puede publicar en un tema de SNS (de la misma Región que la canalización), incluir una URL de revisión y comentarios para los aprobadores."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-1-tarjeta-05",
+      "title": "Tarjeta: aprobación manual",
+      "statement": "¿Cómo funciona la acción de aprobación manual?",
+      "concepts": [
+        "aprobación",
+        "SNS",
+        "siete días"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Entry (resultado Fail o Skip), On Failure (Rollback) y On Success (Rollback o Fail). Las reglas incluyen CloudWatchAlarm, LambdaInvoke, Commands y DeploymentWindow. La reversión necesita V2, no se aplica a la etapa de origen, solo vuelve a una ejecución que no sea ya de reversión y no existe en modo PARALLEL."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-1-tarjeta-06",
+      "title": "Tarjeta: condiciones y reversión",
+      "statement": "¿Qué condiciones de etapa existen y cuándo se puede revertir?",
+      "concepts": [
+        "condiciones",
+        "reversión de etapa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Canalizacion { tipo: \"V1\" | \"V2\"; modo: \"SUPERSEDED\" | \"QUEUED\" | \"PARALLEL\"; reversionDeEtapa: boolean; condiciones: boolean }\nexport function problemasDeCanalizacion(c: Canalizacion): string[] {\n  const problemas: string[] = [];\n  if (c.tipo === \"V1\" && c.modo === \"QUEUED\") problemas.push(\"modo-requiere-v2\");\n  return problemas;\n}\n",
+      "solution": {
+        "code": "export interface Canalizacion { tipo: \"V1\" | \"V2\"; modo: \"SUPERSEDED\" | \"QUEUED\" | \"PARALLEL\"; reversionDeEtapa: boolean; condiciones: boolean }\nexport function problemasDeCanalizacion(c: Canalizacion): string[] {\n  const problemas: string[] = [];\n  if (c.tipo === \"V1\" && c.modo !== \"SUPERSEDED\") problemas.push(\"modo-requiere-v2\");\n  if (c.tipo === \"V1\" && c.reversionDeEtapa) problemas.push(\"reversion-requiere-v2\");\n  if (c.tipo === \"V1\" && c.condiciones) problemas.push(\"condiciones-requiere-v2\");\n  if (c.reversionDeEtapa && c.modo === \"PARALLEL\") problemas.push(\"reversion-no-en-parallel\");\n  return problemas;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Compara los modos que menciona el enunciado con el que revisa el código. ¿Qué modo se le escapa a V1?"
+        },
+        {
+          "level": 2,
+          "text": "QUEUED y PARALLEL exigen V2; el código solo comprueba QUEUED. Además faltan las reglas de reversión y de condiciones."
+        },
+        {
+          "level": 3,
+          "text": "Cualquier modo distinto de SUPERSEDED con V1 es un problema; añade las otras tres reglas en el orden indicado."
+        }
+      ],
+      "tests": [
+        {
+          "name": "PARALLEL con V1 no es posible",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeCanalizacion({ tipo: \"V1\", modo: \"PARALLEL\", reversionDeEtapa: false, condiciones: false }), [\"modo-requiere-v2\"]);"
+          }
+        },
+        {
+          "name": "la reversión de etapa no existe en modo PARALLEL",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeCanalizacion({ tipo: \"V2\", modo: \"PARALLEL\", reversionDeEtapa: true, condiciones: false }), [\"reversion-no-en-parallel\"]);"
+          }
+        },
+        {
+          "name": "con V1 la reversión y las condiciones exigen V2",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeCanalizacion({ tipo: \"V1\", modo: \"SUPERSEDED\", reversionDeEtapa: true, condiciones: true }), [\"reversion-requiere-v2\", \"condiciones-requiere-v2\"]);"
+          }
+        },
+        {
+          "name": "los problemas salen en el orden indicado",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeCanalizacion({ tipo: \"V1\", modo: \"QUEUED\", reversionDeEtapa: true, condiciones: false }), [\"modo-requiere-v2\", \"reversion-requiere-v2\"]);"
+          }
+        },
+        {
+          "name": "una definición V2 válida no da problemas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeCanalizacion({ tipo: \"V2\", modo: \"QUEUED\", reversionDeEtapa: true, condiciones: true }), []);\nassert.deepStrictEqual(problemasDeCanalizacion({ tipo: \"V1\", modo: \"SUPERSEDED\", reversionDeEtapa: false, condiciones: false }), []);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-1-debug-01",
+      "title": "La validación que deja pasar combinaciones imposibles de V1",
+      "statement": "La función `problemasDeCanalizacion` revisa la definición de una canalización y devuelve la lista de problemas, en este orden: `modo-requiere-v2` si el modo es QUEUED o PARALLEL y el tipo es V1; `reversion-requiere-v2` si la reversión de etapa está activa y el tipo es V1; `condiciones-requiere-v2` si hay condiciones de etapa y el tipo es V1; y `reversion-no-en-parallel` si la reversión de etapa está activa y el modo es PARALLEL. Una definición sin problemas devuelve una lista vacía. Es una simulación simplificada de las páginas de tipos de canalización y de modos de ejecución. Hoy solo detecta QUEUED con V1. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "V1",
+        "V2",
+        "PARALLEL",
+        "reversión de etapa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Accion { nombre: string; cuenta: string; consume?: string }\nexport function accionesBloqueadas(acciones: Accion[], cuentaCanalizacion: string): string[] {\n  const porNombre = new Map(acciones.map((a) => [a.nombre, a]));\n  return acciones\n    .filter((a) => {\n      if (!a.consume) return false;\n      const productora = porNombre.get(a.consume);\n      if (!productora) return true;\n      return productora.cuenta !== a.cuenta;\n    })\n    .map((a) => a.nombre);\n}\n",
+      "solution": {
+        "code": "export interface Accion { nombre: string; cuenta: string; consume?: string }\nexport function accionesBloqueadas(acciones: Accion[], cuentaCanalizacion: string): string[] {\n  const porNombre = new Map(acciones.map((a) => [a.nombre, a]));\n  return acciones\n    .filter((a) => {\n      if (!a.consume) return false;\n      const productora = porNombre.get(a.consume);\n      if (!productora) return true;\n      const permitido = a.cuenta === cuentaCanalizacion || productora.cuenta === cuentaCanalizacion || productora.cuenta === a.cuenta;\n      return !permitido;\n    })\n    .map((a) => a.nombre);\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una acción de otra cuenta puede consumir lo que produjo la cuenta de la canalización",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const acc = [{ nombre: \"build\", cuenta: \"A\" }, { nombre: \"deployB\", cuenta: \"B\", consume: \"build\" }];\nassert.deepStrictEqual(accionesBloqueadas(acc, \"A\"), []);"
+          }
+        },
+        {
+          "name": "dos cuentas ajenas a la canalización no se pasan artefactos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const acc = [{ nombre: \"buildB\", cuenta: \"B\" }, { nombre: \"deployC\", cuenta: \"C\", consume: \"buildB\" }];\nassert.deepStrictEqual(accionesBloqueadas(acc, \"A\"), [\"deployC\"]);"
+          }
+        },
+        {
+          "name": "una acción de la cuenta de la canalización consume de cualquiera",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const acc = [{ nombre: \"buildC\", cuenta: \"C\" }, { nombre: \"testA\", cuenta: \"A\", consume: \"buildC\" }];\nassert.deepStrictEqual(accionesBloqueadas(acc, \"A\"), []);"
+          }
+        },
+        {
+          "name": "dentro de una misma cuenta ajena se puede consumir",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const acc = [{ nombre: \"buildB\", cuenta: \"B\" }, { nombre: \"deployB\", cuenta: \"B\", consume: \"buildB\" }];\nassert.deepStrictEqual(accionesBloqueadas(acc, \"A\"), []);"
+          }
+        },
+        {
+          "name": "un productor inexistente bloquea y el orden se conserva",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const acc = [{ nombre: \"x\", cuenta: \"A\", consume: \"nada\" }, { nombre: \"buildB\", cuenta: \"B\" }, { nombre: \"deployC\", cuenta: \"C\", consume: \"buildB\" }];\nassert.deepStrictEqual(accionesBloqueadas(acc, \"A\"), [\"x\", \"deployC\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-1-debug-02",
+      "title": "El despliegue entre cuentas que se bloquea de más",
+      "statement": "La función `accionesBloqueadas` simula la regla de artefactos de una canalización con acciones en varias cuentas. Recibe `acciones` (cada una con `nombre`, `cuenta` y, si consume un artefacto, `consume` con el nombre de la acción que lo produjo) y `cuentaCanalizacion`. Una acción puede consumir el artefacto si está en la cuenta de la canalización, o si el artefacto lo produjo una acción de la cuenta de la canalización, o si lo produjo una acción de su misma cuenta. En otro caso queda bloqueada. Si `consume` nombra una acción que no existe, también queda bloqueada. Devuelve los nombres de las acciones bloqueadas en el orden de entrada. Hoy bloquea cualquier consumo entre cuentas distintas, incluso el permitido. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "cuenta cruzada",
+        "artefactos",
+        "cuenta de la canalización"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de canalizaciones multicuenta con CodePipeline (borrador generado por un asistente)\nEscenario: una canalización en la cuenta de herramientas (A) que despliega en las cuentas de pruebas (B) y producción (C), en dos Regiones.\n1. En modo SUPERSEDED, que es el predeterminado, una ejecución más reciente puede adelantar a una anterior.\n2. El modo QUEUED está disponible tanto en canalizaciones V1 como en V2.\n3. Una aprobación manual que nadie responde en siete días se trata igual que un fallo.\n4. Una acción de la cuenta C puede consumir un artefacto producido en la cuenta B, siempre que la canalización esté en la cuenta A.\n5. Para acciones entre cuentas, la clave de KMS puede identificarse con un alias.\n6. Para una acción en otra Región hace falta un bucket de artefactos y una clave de cifrado en esa Región, en la cuenta de la canalización.\n7. La reversión de etapa también está disponible en las canalizaciones en modo PARALLEL."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Modo SUPERSEDED",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: SUPERSEDED es el modo predeterminado y una ejecución más reciente puede adelantar a una anterior."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "QUEUED en V1",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: los modos QUEUED y PARALLEL exigen una canalización de tipo V2."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Aprobación sin respuesta",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: si nadie aprueba ni rechaza en siete días, el resultado es el mismo que un fallo de la acción."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Artefacto entre B y C",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: no se puede pasar un artefacto de una cuenta a otra si ninguna de las dos es la de la canalización."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Alias de la clave de KMS",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: en las acciones entre cuentas la clave solo se identifica por su ID o su ARN, porque los alias solo se reconocen en la cuenta que creó la clave."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Bucket y clave por Región",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: cada Región con acciones necesita su bucket y su clave, en la misma cuenta que la canalización."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Reversión en PARALLEL",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: en modo PARALLEL no hay reversión de etapa ni condiciones de fallo con resultado de reversión."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-1-1-auditoria-01",
+      "title": "Auditar una guía de canalizaciones multicuenta generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre canalizaciones de CodePipeline con varias cuentas y Regiones. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "modos de ejecución",
+        "cuenta cruzada",
+        "reversión de etapa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La clave predeterminada de S3 del bucket de artefactos, con un rol de B que asuma el rol de servicio",
+            "explanation": "Descartada: esa clave no puede compartirse con B, así que no descifra los artefactos."
+          },
+          {
+            "id": "b",
+            "text": "Un usuario de IAM de la cuenta B con claves de acceso guardadas como variables de la canalización",
+            "explanation": "Descartada: usa credenciales de larga duración, que el enunciado prohíbe."
+          },
+          {
+            "id": "c",
+            "text": "Una clave de KMS administrada por el cliente, política del bucket para B y un rol de B que asuma el rol de servicio",
+            "explanation": "Es la correcta: B descifra los artefactos y la canalización usa credenciales temporales."
+          },
+          {
+            "id": "d",
+            "text": "Un bucket de artefactos en B y una canalización copia en B alimentada a mano desde A",
+            "explanation": "Descartada: duplica la canalización en lugar de ejecutar la de la cuenta A."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-01",
+      "title": "Desplegar desde la cuenta de herramientas en la de producción con artefactos cifrados",
+      "statement": "Una canalización de CodePipeline vive en la cuenta A de herramientas y debe desplegar con CodeDeploy en la cuenta B de producción. Los artefactos del bucket de la cuenta A deben cifrarse con una clave que B también pueda usar, y la canalización no puede guardar claves de acceso de larga duración de B. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "cuenta cruzada",
+        "KMS",
+        "rol"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una canalización en modo SUPERSEDED, el predeterminado",
+            "explanation": "Descartada: una ejecución posterior puede adelantar a una anterior y saltársela."
+          },
+          {
+            "id": "b",
+            "text": "Una canalización V2 en modo QUEUED",
+            "explanation": "Es la correcta: procesa las ejecuciones una a una, en orden y sin saltarse ninguna."
+          },
+          {
+            "id": "c",
+            "text": "Una canalización V2 en modo PARALLEL",
+            "explanation": "Descartada: ejecuta todas a la vez y habría despliegues simultáneos en el entorno."
+          },
+          {
+            "id": "d",
+            "text": "Una canalización V1 en modo QUEUED",
+            "explanation": "Descartada: QUEUED no está disponible en V1, que no admite ese modo."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-02",
+      "title": "Cada confirmación debe desplegarse en orden en un entorno compartido",
+      "statement": "Un equipo confirma cambios cada pocos minutos en una rama. La canalización despliega en un entorno de pruebas compartido por varios equipos. Se exige que cada confirmación se despliegue y se pruebe, sin saltarse ninguna, en el orden de llegada, y que no haya dos despliegues a la vez en ese entorno. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "QUEUED",
+        "modos de ejecución"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una canalización V2 en modo PARALLEL con un disparador de push sobre las ramas",
+            "explanation": "Es la correcta: las ejecuciones corren a la vez, sin esperar ni cancelarse."
+          },
+          {
+            "id": "b",
+            "text": "Una canalización V2 en modo QUEUED con un disparador de push",
+            "explanation": "Descartada: cada ejecución esperaría a las anteriores en una cola."
+          },
+          {
+            "id": "c",
+            "text": "Una canalización V2 en modo SUPERSEDED con un disparador de push",
+            "explanation": "Descartada: un push nuevo puede adelantar y descartar la ejecución anterior."
+          },
+          {
+            "id": "d",
+            "text": "Una canalización V1 en modo PARALLEL con un disparador de push",
+            "explanation": "Descartada: PARALLEL y los filtros de disparador no existen en V1."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-03",
+      "title": "Una rama por desarrollador con entornos independientes",
+      "statement": "Cada desarrollador trabaja en su propia rama y la canalización despliega cada rama en una pila efímera que nadie más usa. Las ejecuciones de ramas distintas no deben esperarse entre sí ni cancelarse, y la canalización debe iniciarse con un push a cualquier rama. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "PARALLEL",
+        "disparadores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una condición Entry con la regla CloudWatchAlarm y el resultado Rollback",
+            "explanation": "Descartada: Entry solo admite Fail o Skip como resultado, no Rollback."
+          },
+          {
+            "id": "b",
+            "text": "Una acción de aprobación manual después del despliegue que revise la alarma",
+            "explanation": "Descartada: requiere intervención humana, que el enunciado excluye."
+          },
+          {
+            "id": "c",
+            "text": "Una regla LambdaInvoke que consulte la alarma y notifique al equipo",
+            "explanation": "Descartada: añade una función de Lambda y solo notifica, sin revertir."
+          },
+          {
+            "id": "d",
+            "text": "Una condición On Success con la regla CloudWatchAlarm y el resultado Rollback",
+            "explanation": "Es la correcta: comprueba la alarma tras el éxito y revierte la etapa sola."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-04",
+      "title": "Revertir la etapa de producción si salta una alarma tras el despliegue",
+      "statement": "Una canalización V2 en modo QUEUED despliega en producción. El equipo exige que, tras un despliegue correcto de la etapa, se compruebe una alarma de CloudWatch y, si está en ALARM, la etapa vuelva sola a la última ejecución exitosa. No se admite añadir una función de Lambda ni intervención humana. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "condición de etapa",
+        "CloudWatchAlarm",
+        "reversión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una acción de aprobación manual con un tema de SNS creado en otra Región",
+            "explanation": "Descartada: el tema debe estar en la misma Región que la canalización."
+          },
+          {
+            "id": "b",
+            "text": "Una función de Lambda que apruebe sola si nadie responde en 24 horas",
+            "explanation": "Descartada: continuaría sin respuesta, lo que el enunciado prohíbe."
+          },
+          {
+            "id": "c",
+            "text": "Una acción de aprobación manual con un tema de SNS de us-east-2, la URL de revisión y comentarios",
+            "explanation": "Es la correcta: avisa por correo, enlaza el entorno y falla si nadie responde."
+          },
+          {
+            "id": "d",
+            "text": "Una condición DeploymentWindow que limite el horario de despliegue",
+            "explanation": "Descartada: restringe el horario, pero no envía correos ni pide aprobación."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-05",
+      "title": "Aprobación de un responsable antes de producción con aviso por correo",
+      "statement": "Antes de desplegar en producción, un responsable de versiones debe aprobar la entrega tras probar el entorno de preparación. Debe recibir un correo con el enlace de ese entorno, y si nadie responde la ejecución no puede continuar. La canalización está en us-east-2. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "aprobación manual",
+        "SNS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Solo el bucket de us-east-1 en artifactStores, a la espera de que CodePipeline lo replique",
+            "explanation": "Descartada: con la CLI debes indicar un bucket por cada Región con acciones."
+          },
+          {
+            "id": "b",
+            "text": "Una acción con Region eu-west-1 y un bucket de artefactos y una clave de eu-west-1 declarados en artifactStores",
+            "explanation": "Es la correcta: la acción tiene su bucket regional en la misma cuenta."
+          },
+          {
+            "id": "c",
+            "text": "Un bucket de artefactos de eu-west-1 que pertenezca a otra cuenta de la organización",
+            "explanation": "Descartada: el bucket debe estar en la misma cuenta que la canalización."
+          },
+          {
+            "id": "d",
+            "text": "Una acción de origen situada en eu-west-1 que alimente la pila regional",
+            "explanation": "Descartada: las acciones de origen no pueden ser entre Regiones."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-06",
+      "title": "Una acción de CloudFormation en otra Región dentro de la misma canalización",
+      "statement": "Una canalización de us-east-1 creada con la CLI debe desplegar una pila de CloudFormation en eu-west-1 como una acción más de la misma canalización, sin crear una segunda. Los artefactos deben permanecer en la cuenta de la canalización. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "acciones entre Regiones",
+        "artifactStores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El modo SUPERSEDED exige una canalización de tipo V2",
+            "explanation": "No cumple: es el modo predeterminado y funciona con V1 y V2."
+          },
+          {
+            "id": "b",
+            "text": "Los modos QUEUED y PARALLEL exigen una canalización de tipo V2",
+            "explanation": "Cumple: el tipo V1 solo admite el modo SUPERSEDED."
+          },
+          {
+            "id": "c",
+            "text": "Las condiciones de etapa están disponibles también en las canalizaciones V1",
+            "explanation": "No cumple: las condiciones de etapa son una función exclusiva de V2."
+          },
+          {
+            "id": "d",
+            "text": "En modo PARALLEL las ejecuciones se ponen en cola y esperan a las anteriores",
+            "explanation": "No cumple: en PARALLEL no hay colas: cada ejecución es independiente."
+          },
+          {
+            "id": "e",
+            "text": "En modo PARALLEL no está disponible la reversión de etapa",
+            "explanation": "Cumple: los fallos con resultado de reversión no se admiten ahí."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-07",
+      "title": "Dos hechos sobre tipos y modos de canalización",
+      "statement": "Un equipo migra canalizaciones V1 a V2 para ejecutar varias ramas a la vez, revertir etapas y usar condiciones. Revisa la documentación para decidir qué configurar en cada modo y qué pierde si activa PARALLEL en producción. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "V2",
+        "PARALLEL",
+        "tipos de canalización"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una acción no puede consumir un artefacto de otra cuenta si ninguna de las dos es la de la canalización",
+            "explanation": "Cumple: esa es la limitación general de los artefactos entre cuentas."
+          },
+          {
+            "id": "b",
+            "text": "La cuenta B no necesita rol alguno porque la canalización usa su propio rol",
+            "explanation": "No cumple: B debe configurar un rol que el rol de servicio de A pueda asumir."
+          },
+          {
+            "id": "c",
+            "text": "Se puede identificar la clave de KMS con un alias en cualquier cuenta",
+            "explanation": "No cumple: un alias solo lo reconoce la cuenta que creó la clave."
+          },
+          {
+            "id": "d",
+            "text": "Las acciones de compilación de Jenkins funcionan entre cuentas sin restricción",
+            "explanation": "No cumple: las acciones de Jenkins no admiten el uso entre cuentas."
+          },
+          {
+            "id": "e",
+            "text": "En las acciones entre cuentas la clave de KMS se identifica solo con su ID o su ARN",
+            "explanation": "Cumple: los alias solo se reconocen en la cuenta que creó la clave."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-1-quiz-08",
+      "title": "Dos hechos sobre canalizaciones entre cuentas",
+      "statement": "Una empresa mueve el despliegue de una canalización a las cuentas B y C de una organización, con la canalización en la cuenta A. El equipo de seguridad revisa los límites de las acciones entre cuentas antes de aprobarlo. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "cuenta cruzada",
+        "KMS",
+        "Jenkins"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-1-1-reflexion-01",
+      "title": "Reflexión: cuántas cuentas, qué modo de ejecución y quién aprueba",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una API con entornos de pruebas y producción) y escribe un registro breve de decisión sobre cómo organizarías su canalización de CodePipeline, en 5 a 7 líneas:\n\n1) Decisión: en qué cuenta vivirá la canalización, qué cuentas y Regiones recibirán despliegues, qué modo de ejecución usarás y dónde pondrás una aprobación manual o una condición de etapa.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, una canalización por cuenta) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (la clave de KMS y su política, los roles entre cuentas, los buckets por Región, los tipos V2 y su coste).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Excelencia operativa o Seguridad) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, la decisión y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "multicuenta",
+        "modo de ejecución",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/execution-modes.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipeline-types-planning.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/actions-create-cross-region.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/concepts-how-it-works-conditions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/stage-rollback.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-filter.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CloudFormation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
