@@ -1,0 +1,1409 @@
+{
+  "code": "AWS-U6.2.1",
+  "lessons": [
+    {
+      "slug": "aws-u6-2-1-microservicios-y-eventos-a-escala",
+      "title": "Microservicios y arquitecturas orientadas a eventos a escala",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-sqs-fifo",
+          "order": 0,
+          "note": "Colas FIFO: orden, grupos de mensajes y entrega única."
+        },
+        {
+          "resourceSlug": "aws-sqs-procesamiento-exactamente-una-vez",
+          "order": 1,
+          "note": "Procesamiento exactamente una vez: intervalo de deduplicación de 5 minutos."
+        },
+        {
+          "resourceSlug": "aws-sqs-fifo-alto-rendimiento",
+          "order": 2,
+          "note": "Alto rendimiento en FIFO: más grupos de mensajes, más capacidad."
+        },
+        {
+          "resourceSlug": "aws-sqs-cuotas-de-mensajes",
+          "order": 3,
+          "note": "Cuotas de mensajes: tamaño, retención y rendimiento de FIFO por Región."
+        },
+        {
+          "resourceSlug": "aws-sns-temas-fifo",
+          "order": 4,
+          "note": "Temas FIFO de SNS: orden y deduplicación con colas FIFO."
+        },
+        {
+          "resourceSlug": "aws-kinesis-data-streams-conceptos",
+          "order": 5,
+          "note": "Kinesis: fragmentos, claves de partición y consumidores."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-reintentos",
+          "order": 6,
+          "note": "Reintentos de EventBridge: 24 horas, 185 intentos y DLQ."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-eventos-entre-cuentas",
+          "order": 7,
+          "note": "Eventos entre cuentas: permisos del bus y reglas emisoras."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-eventos-entre-regiones",
+          "order": 8,
+          "note": "Eventos entre Regiones: reglas con un bus de otra Región como destino."
+        },
+        {
+          "resourceSlug": "aws-lambda-escalado-de-sqs",
+          "order": 9,
+          "note": "Escalado de Lambda con SQS: concurrencia máxima y modo provisionado."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-dominio-1",
+          "order": 10,
+          "note": "Guía de SAP-C03, dominio 1: tarea 1.1 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-guia-de-examen",
+          "order": 11,
+          "note": "Guía de SAP-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Un arquitecto profesional no elige «cola o flujo» por costumbre: parte de lo que el negocio no puede perder (orden, duplicados, eventos) y de lo que no puede dejar de hacer (escalar, aislar fallos, operar con poco), y acepta la compensación. En una arquitectura de microservicios, los eventos son el contrato entre equipos; si el orden se rompe, un pedido se cancela antes de crearse, y si todo se serializa, el sistema no soporta el pico. En el examen SAP-C03, dominio 1, tarea 1.1 (diseñar arquitecturas nativas de la nube), cada enunciado fija restricciones de orden, de escala y de operación, y cada opción incumple al menos una. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "SQS FIFO: orden dentro de cada grupo de mensajes, sin duplicados en 5 minutos; el paralelismo depende del número de grupos.",
+            "Alto rendimiento de FIFO: sube el techo de transacciones según la Región (de 2400 a 70 000 TPS sin lotes en las Regiones mayores); sin él, 300 TPS por partición.",
+            "SNS FIFO con colas FIFO: fan-out con orden por grupo y deduplicación garantizados por el servicio; el tema estándar no los garantiza.",
+            "Kinesis: la clave de partición decide el fragmento (MD5); un fragmento se lee con una instancia a la vez, lo que conserva el orden; una clave constante crea un fragmento caliente.",
+            "Lambda con SQS: la concurrencia máxima protege al sistema aguas abajo; el modo provisionado compra velocidad (hasta 100 000 invocaciones) y cuesta más; no se combinan.",
+            "EventBridge: entrega con reintentos de 24 horas y 185 intentos por defecto; una DLQ conserva lo que no se entregó; las reglas enrutan entre cuentas y Regiones sin código."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Orden, duplicados y paralelismo: la fuerza que no se puede tener entera",
+          "text": "El orden estricto global y el paralelismo masivo son fuerzas opuestas. Una cola FIFO ofrece orden dentro de cada grupo de mensajes: el identificador del grupo es la decisión de diseño. Si todos los mensajes comparten grupo, el sistema queda serializado y no pasa de un consumidor; si cada mensaje tiene su grupo, se pierde el orden que importaba. El patrón profesional es elegir la entidad cuyo orden importa (cliente, pedido, dispositivo) como grupo o clave de partición y repartir el resto. Lo mismo vale en Kinesis: la clave de partición decide el fragmento y, por tanto, el orden y el reparto, y una clave constante concentra todo en un fragmento con 1000 registros y 1 MB por segundo de escritura."
+        },
+        {
+          "type": "paragraph",
+          "title": "Escala con control: proteger lo que está aguas abajo",
+          "text": "Lambda escala sola con una cola estándar: empieza con 5 lotes y suma hasta 300 invocaciones por minuto, con un tope de 1250 por mapeo. Eso es una virtud hasta que la base de datos tiene 50 conexiones. La concurrencia máxima del mapeo (de 2 a 1000, sin coste y independiente de la reservada) limita el paralelismo y deja los mensajes en la cola; el modo provisionado, que cuesta más, hace lo contrario: reserva sondeadores para escalar más rápido, hasta 100 000 invocaciones. En una cola FIFO manda el menor entre los grupos y la concurrencia máxima, de modo que un solo grupo equivale a una sola invocación."
+        },
+        {
+          "type": "paragraph",
+          "title": "Entrega, fallos y enrutamiento entre fronteras",
+          "text": "EventBridge reintenta durante 24 horas y hasta 185 veces con retroceso exponencial y jitter; si se agotan, descarta el evento salvo que haya una cola de mensajes fallidos. Alargar la ventana no cabe si el destino puede estar caído más tiempo: se diseña para la recuperación, con una DLQ y reproceso. Para centralizar, el bus receptor concede el permiso a las cuentas emisoras y cada una crea una regla con ese bus como destino; entre Regiones, la regla apunta a un bus de otra Región, y se puede permitir o denegar por Región, regla o fuente. Es enrutamiento declarativo: sin código que mantener, pero con las compensaciones de cada servicio."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: pedidos de una tienda con millones de clientes",
+          "text": "La tienda necesita orden por cliente, sin duplicados y a más de 40 000 mensajes por segundo. Paso 1: el productor publica en una cola FIFO en modo de alto rendimiento con el identificador del cliente como grupo; así el orden por cliente se conserva y el paralelismo crece con los clientes. Paso 2: para tres consumidores, un tema FIFO de SNS reparte a una cola FIFO por consumidor. Paso 3: una función de Lambda consume cada cola con una concurrencia máxima de 40, porque la base de datos admite 50 conexiones. Paso 4: los eventos de otras Regiones llegan al bus central con una regla por origen y una DLQ para los fallos de entrega. Compensación aceptada: el orden es por cliente y no global, y el modo de alto rendimiento y los lotes añaden complejidad y coste. Cada elección salió de una restricción del enunciado."
+        },
+        {
+          "type": "code",
+          "title": "Dos reglas del bus central como valores (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const reglas = {\n  europa: {\n    source: [\"tienda.pedidos\"],\n    \"detail-type\": [\"PedidoCreado\"],\n    detail: { region: [{ prefix: \"eu-\" }], total: [{ numeric: [\">\", 100, \"<=\", 10000] }] },\n  },\n  anulaciones: {\n    source: [\"tienda.pedidos\"],\n    \"detail-type\": [\"PedidoCancelado\", \"PedidoDevuelto\"],\n    detail: { motivo: [{ exists: true }], canal: [{ \"anything-but\": [\"interno\"] }] },\n  },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Del productor al consumidor, con orden por cliente y freno aguas abajo",
+          "code": "flowchart LR\n  P[\"Productor de pedidos\"] -->|\"Grupo = cliente\"| T[\"Tema FIFO de SNS\"]\n  T --> Q1[\"Cola FIFO: facturación\"]\n  T --> Q2[\"Cola FIFO: inventario\"]\n  Q1 -->|\"Concurrencia máxima 40\"| L[\"Lambda\"]\n  L --> D[(\"Base de datos: 50 conexiones\")]\n  B[\"Bus de EventBridge\"] -->|\"Regla por Región\"| C[\"Bus central\"]\n  B -.->|\"Entrega fallida\"| X[\"DLQ\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: alargar los reintentos cuando el destino puede estar caído más que la ventana",
+          "text": "El enunciado describe un destino caído durante días y la exigencia de no perder eventos. Una opción propone ampliar la antigüedad máxima del evento a 3 días, que parece lógico. Comprueba el límite: la antigüedad máxima es de 86 400 segundos y, al agotarse, el evento se descarta. Lo que conserva los eventos es una cola de mensajes fallidos con reproceso."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: un único grupo de mensajes en una cola FIFO",
+          "text": "Causa: poner el mismo identificador de grupo a todos los mensajes «para estar seguros del orden». Consecuencia: serializa la cola y los consumidores quedan limitados a una invocación a la vez, por lo que el pico no se drena. Solución: usa como grupo la entidad cuyo orden importa (cliente, pedido) y reparte el resto."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: dejar que Lambda escale sin freno hacia una base de datos limitada",
+          "text": "Causa: confiar en el escalado por defecto del mapeo de SQS. Consecuencia: las invocaciones simultáneas agotan las conexiones y los fallos devuelven los mensajes a la cola. Solución: configura la concurrencia máxima del mapeo por debajo del límite aguas abajo y no la confundas con la reservada."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: una clave de partición constante o aleatoria en Kinesis",
+          "text": "Causa: usar una clave fija por comodidad o una aleatoria para repartir. Consecuencia: la fija crea un fragmento caliente que supera 1000 registros por segundo; la aleatoria rompe el orden por entidad. Solución: usa el identificador de la entidad con orden relevante como clave y vigila la distribución entre fragmentos."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar el flujo de eventos entre microservicios: elegir la mensajería según orden, duplicados y escala, limitar a los consumidores, enrutar entre cuentas y Regiones, y defender por escrito la compensación aceptada. Esta unidad prepara el examen SAP-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el servicio, la restricción que lo justifica y la compensación. Explica con tus palabras el diagrama «Del productor al consumidor». Después responde: ¿por qué un único grupo de mensajes en una cola FIFO no soporta un pico?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La regla de facturación que nunca recibe los pedidos de empresa» y después el laboratorio guiado «Enviar a antifraude solo los pedidos grandes no revisados»: usa el arnés para validar el patrón y probar los eventos de ejemplo. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Dos reglas del bus central». Decide qué operadores necesita cada regla y por qué. Criterio de paso: las pruebas pasan y justificas cada condición con las páginas oficiales de EventBridge."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una regla no recibe un evento, compara la estructura del patrón con la del evento nivel a nivel y comprueba los valores con el arnés. Cuando un consumidor se satura, revisa los límites de concurrencia y de la base de datos. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué ordena una cola FIFO, qué intervalo de deduplicación tiene, qué diferencia hay entre concurrencia máxima y modo provisionado, y qué decide la clave de partición en Kinesis. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: el socio exige orden global estricto entre todos los pedidos. Decide qué cambia (un único grupo y su techo de capacidad) y qué cedes. Pregunta de cierre: un compañero propone una cola estándar con consumidores idempotentes; ¿qué ganas, qué pierdes y en qué caso la aceptas en tu ADR?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El orden se conserva dentro de cada grupo de mensajes (MessageGroupId, obligatorio en FIFO); no hay cuota de grupos por cola. No introduce duplicados: reintentar SendMessage dentro de 5 minutos no duplica, con un ID de deduplicación explícito o con deduplicación por contenido (hash SHA-256 del cuerpo, sin los atributos)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-1-tarjeta-01",
+      "title": "Tarjeta: orden y deduplicación en SQS FIFO",
+      "statement": "¿Qué garantiza una cola FIFO y dónde está su orden?",
+      "concepts": [
+        "FIFO",
+        "grupo de mensajes",
+        "deduplicación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Sin alto rendimiento, cada partición admite 300 transacciones por segundo por acción (3000 mensajes por segundo con lotes de 10). El modo de alto rendimiento sube el techo según la Región (hasta 70 000 TPS en N. Virginia, Oregón e Irlanda; 2400 por defecto en otras). Repartir los mensajes entre muchos grupos da más paralelismo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-1-tarjeta-02",
+      "title": "Tarjeta: rendimiento de SQS FIFO",
+      "statement": "¿Cómo se escala una cola FIFO sin perder el orden?",
+      "concepts": [
+        "alto rendimiento",
+        "grupos",
+        "lotes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cuando varios consumidores deben recibir los mensajes con orden estricto y sin duplicados: el tema FIFO se integra con colas FIFO de SQS y respeta los grupos de mensajes. Un tema estándar con colas estándar no garantiza el orden ni la entrega única; cada consumidor tendría que resolverlo por su cuenta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-1-tarjeta-03",
+      "title": "Tarjeta: SNS FIFO y fan-out ordenado",
+      "statement": "¿Cuándo se usa un tema FIFO de SNS?",
+      "concepts": [
+        "SNS FIFO",
+        "fan-out",
+        "orden"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En colas estándar empieza con 5 lotes y suma hasta 300 invocaciones por minuto, con tope de 1250 por mapeo. La concurrencia máxima (2 a 1000) limita al mapeo y es independiente de la reservada; no se combina con el modo provisionado, que llega a 100 000 invocaciones y cuesta más. En FIFO manda el menor entre grupos y concurrencia máxima."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-1-tarjeta-04",
+      "title": "Tarjeta: Lambda y SQS, escalado",
+      "statement": "¿Cómo se escala y se limita Lambda al consumir una cola de SQS?",
+      "concepts": [
+        "concurrencia máxima",
+        "modo provisionado",
+        "FIFO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El MD5 de la clave de partición decide el fragmento; cada fragmento admite hasta 1000 registros y 1 MB por segundo de escritura y 2 MB de lectura, y solo una instancia de consumidor lo lee a la vez, lo que conserva el orden. Una clave constante crea un fragmento caliente; una aleatoria reparte, pero pierde el orden por entidad."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-1-tarjeta-05",
+      "title": "Tarjeta: Kinesis, claves de partición",
+      "statement": "¿Cómo se reparte y se ordena un flujo de Kinesis?",
+      "concepts": [
+        "fragmento",
+        "clave de partición",
+        "orden"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Reintenta por defecto durante 24 horas y hasta 185 veces, con retroceso exponencial y jitter; los ajustes se fijan en cada destino. Si se agotan, descarta el evento. Para no perderlo se configura una cola de mensajes fallidos que reciba los eventos no entregados y se reprocesan cuando el destino se recupere."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-1-tarjeta-06",
+      "title": "Tarjeta: entrega de EventBridge y DLQ",
+      "statement": "¿Qué hace EventBridge cuando un destino no responde?",
+      "concepts": [
+        "reintentos",
+        "DLQ",
+        "destino"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Entre cuentas, el bus receptor concede el permiso y cada emisora crea una regla con ese bus como destino. Entre Regiones, la regla de origen apunta a un bus de otra Región, y se puede permitir o denegar por Región, regla o fuente. Es enrutamiento por reglas sin código; un archivo solo reproduce hacia su bus de origen."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-1-tarjeta-07",
+      "title": "Tarjeta: enrutar eventos entre cuentas y Regiones",
+      "statement": "¿Cómo se centralizan eventos de otras cuentas o Regiones?",
+      "concepts": [
+        "bus",
+        "entre Regiones",
+        "regla"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla de facturación: pedidos creados por empresas.\nexport const patron = {\n  source: [\"tienda.pedidos\"],\n  \"detail-type\": [\"PedidoCreado\"],\n  detail: {\n    cliente: [\"empresa\"],\n  },\n};\n",
+      "solution": {
+        "code": "// Regla de facturación: pedidos creados por empresas.\nexport const patron = {\n  source: [\"tienda.pedidos\"],\n  \"detail-type\": [\"PedidoCreado\"],\n  detail: {\n    cliente: { tipo: [\"empresa\"] },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "El arnés dice que el patrón es válido, así que el defecto no está en su forma. Prueba con aws.events.matches el evento de la empresa y compara el patrón con el evento nivel a nivel."
+        },
+        {
+          "level": 2,
+          "text": "En el evento, cliente es un objeto con la clave tipo; en el patrón, cliente es una lista de valores. La estructura debe coincidir con el anidamiento del evento."
+        },
+        {
+          "level": 3,
+          "text": "Escribe cliente como un objeto con tipo: [\"empresa\"] y no toques el resto del patrón."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe el pedido de una empresa",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  empresa: ped(\"PedidoCreado\", { total: 800, cliente: { tipo: \"empresa\" } }),\n  particular: ped(\"PedidoCreado\", { total: 800, cliente: { tipo: \"particular\" } }),\n  otroOrigen: ped(\"PedidoCreado\", { total: 800, cliente: { tipo: \"empresa\" } }, \"tienda.catalogo\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.empresa), true, \"El patrón no recibe el pedido de la empresa\");"
+          }
+        },
+        {
+          "name": "no recibe pedidos de particulares ni de otro origen",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  empresa: ped(\"PedidoCreado\", { total: 800, cliente: { tipo: \"empresa\" } }),\n  particular: ped(\"PedidoCreado\", { total: 800, cliente: { tipo: \"particular\" } }),\n  otroOrigen: ped(\"PedidoCreado\", { total: 800, cliente: { tipo: \"empresa\" } }, \"tienda.catalogo\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.particular), false);\nassert.strictEqual(aws.events.matches(patron, eventos.otroOrigen), false);"
+          }
+        },
+        {
+          "name": "conserva el origen y el tipo de detalle",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(patron.source, [\"tienda.pedidos\"]);\nassert.deepStrictEqual(patron[\"detail-type\"], [\"PedidoCreado\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u6-2-1-debug-01",
+      "title": "La regla de facturación que nunca recibe los pedidos de empresa",
+      "statement": "El microservicio de facturación se suscribe a un bus central con una regla que solo debe recibir los pedidos creados por clientes de tipo empresa: no los de particulares ni los de otro origen. El evento de ejemplo tiene origen `tienda.pedidos`, tipo `PedidoCreado` y un `detail` con `total` y un objeto `cliente` que contiene `tipo` (`empresa` o `particular`). El código inicial exporta el patrón (`export const patron = {...}`): el arnés lo da por válido, pero la regla no recibe el evento de ejemplo de una empresa. Localiza el defecto contrastando la estructura del patrón con la del evento y corrígelo con el cambio mínimo, sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.events.matches`. Recuerda: el patrón es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "patrón de eventos",
+        "anidamiento",
+        "microservicio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla de antifraude: pedidos grandes y sin revisar.\nexport const patron = {\n  source: [\"tienda.pedidos\"],\n  detail: {\n    total: [{ numeric: [\">\", \"1000\"] }],\n  },\n};\n",
+      "solution": {
+        "code": "// Regla de antifraude: pedidos grandes y sin revisar.\nexport const patron = {\n  source: [\"tienda.pedidos\"],\n  \"detail-type\": [\"PedidoCreado\"],\n  detail: {\n    total: [{ numeric: [\">\", 1000] }],\n    canal: [{ \"anything-but\": [\"interno\"] }],\n    revisado: [{ exists: false }],\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.events.validatePattern(patron) y prueba con aws.events.matches cada evento de ejemplo del enunciado; fíjate en cuáles no deberían coincidir."
+        },
+        {
+          "level": 2,
+          "text": "Hay tres defectos: numeric necesita números y no cadenas, nada distingue el tipo de detalle y faltan las condiciones sobre el canal y sobre el campo revisado."
+        },
+        {
+          "level": 3,
+          "text": "Usa [\">\", 1000], añade detail-type, canal con anything-but [\"interno\"] y revisado con { exists: false }."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe los pedidos grandes y sin revisar de cualquier canal que no sea interno",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  altoWeb: ped(\"PedidoCreado\", { total: 1500, canal: \"web\" }),\n  altoMovil: ped(\"PedidoCreado\", { total: 5000, canal: \"movil\" }),\n  bajo: ped(\"PedidoCreado\", { total: 300, canal: \"web\" }),\n  altoInterno: ped(\"PedidoCreado\", { total: 2000, canal: \"interno\" }),\n  yaRevisado: ped(\"PedidoCreado\", { total: 3000, canal: \"web\", revisado: true }),\n  cancelado: ped(\"PedidoCancelado\", { total: 2000, canal: \"web\" }),\n  otroOrigen: ped(\"PedidoCreado\", { total: 2000, canal: \"web\" }, \"tienda.catalogo\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.altoWeb), true, \"Falta el pedido grande web\");\nassert.strictEqual(aws.events.matches(patron, eventos.altoMovil), true, \"Falta el pedido grande móvil\");"
+          }
+        },
+        {
+          "name": "no recibe pedidos pequeños ni internos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  altoWeb: ped(\"PedidoCreado\", { total: 1500, canal: \"web\" }),\n  altoMovil: ped(\"PedidoCreado\", { total: 5000, canal: \"movil\" }),\n  bajo: ped(\"PedidoCreado\", { total: 300, canal: \"web\" }),\n  altoInterno: ped(\"PedidoCreado\", { total: 2000, canal: \"interno\" }),\n  yaRevisado: ped(\"PedidoCreado\", { total: 3000, canal: \"web\", revisado: true }),\n  cancelado: ped(\"PedidoCancelado\", { total: 2000, canal: \"web\" }),\n  otroOrigen: ped(\"PedidoCreado\", { total: 2000, canal: \"web\" }, \"tienda.catalogo\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.bajo), false);\nassert.strictEqual(aws.events.matches(patron, eventos.altoInterno), false);"
+          }
+        },
+        {
+          "name": "no recibe pedidos ya revisados",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  altoWeb: ped(\"PedidoCreado\", { total: 1500, canal: \"web\" }),\n  altoMovil: ped(\"PedidoCreado\", { total: 5000, canal: \"movil\" }),\n  bajo: ped(\"PedidoCreado\", { total: 300, canal: \"web\" }),\n  altoInterno: ped(\"PedidoCreado\", { total: 2000, canal: \"interno\" }),\n  yaRevisado: ped(\"PedidoCreado\", { total: 3000, canal: \"web\", revisado: true }),\n  cancelado: ped(\"PedidoCancelado\", { total: 2000, canal: \"web\" }),\n  otroOrigen: ped(\"PedidoCreado\", { total: 2000, canal: \"web\" }, \"tienda.catalogo\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.yaRevisado), false);"
+          }
+        },
+        {
+          "name": "no recibe otros tipos de evento ni otros orígenes",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  altoWeb: ped(\"PedidoCreado\", { total: 1500, canal: \"web\" }),\n  altoMovil: ped(\"PedidoCreado\", { total: 5000, canal: \"movil\" }),\n  bajo: ped(\"PedidoCreado\", { total: 300, canal: \"web\" }),\n  altoInterno: ped(\"PedidoCreado\", { total: 2000, canal: \"interno\" }),\n  yaRevisado: ped(\"PedidoCreado\", { total: 3000, canal: \"web\", revisado: true }),\n  cancelado: ped(\"PedidoCancelado\", { total: 2000, canal: \"web\" }),\n  otroOrigen: ped(\"PedidoCreado\", { total: 2000, canal: \"web\" }, \"tienda.catalogo\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.cancelado), false);\nassert.strictEqual(aws.events.matches(patron, eventos.otroOrigen), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u6-2-1-lab-guiado-01",
+      "title": "Enviar a antifraude solo los pedidos grandes no revisados",
+      "statement": "Un microservicio de antifraude debe recibir los pedidos creados (origen `tienda.pedidos`, tipo `PedidoCreado`) cuyo `detail.total` supere 1000, que no vengan del canal `interno` y que todavía no tengan el campo `revisado`. No debe recibir pedidos pequeños, internos, ya revisados, de otro tipo (`PedidoCancelado`) ni de otro origen. El código inicial exporta un patrón con defectos: corrígelo con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado (`export const patron = { … }`). Recuerda: la forma del patrón (numeric, anything-but, exists) es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "numeric",
+        "anything-but",
+        "exists"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Reglas del bus central.\nexport const reglas = {\n  europa: {\n    source: [\"tienda.pedidos\"],\n    \"detail-type\": [\"PedidoCreado\"],\n    detail: {\n      region: [\"eu-\"],\n      total: [{ numeric: [\">\", 100] }],\n    },\n  },\n  anulaciones: {\n    source: [\"tienda.pedidos\"],\n    \"detail-type\": [\"PedidoCancelado\"],\n  },\n};\n",
+      "solution": {
+        "code": "// Reglas del bus central.\nexport const reglas = {\n  europa: {\n    source: [\"tienda.pedidos\"],\n    \"detail-type\": [\"PedidoCreado\"],\n    detail: {\n      region: [{ prefix: \"eu-\" }],\n      total: [{ numeric: [\">\", 100, \"<=\", 10000] }],\n    },\n  },\n  anulaciones: {\n    source: [\"tienda.pedidos\"],\n    \"detail-type\": [\"PedidoCancelado\", \"PedidoDevuelto\"],\n    detail: {\n      motivo: [{ exists: true }],\n      canal: [{ \"anything-but\": [\"interno\"] }],\n    },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "las dos reglas son válidas para el arnés",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(reglas.europa), []);\nassert.deepStrictEqual(aws.events.validatePattern(reglas.anulaciones), []);"
+          }
+        },
+        {
+          "name": "la regla europa recibe los pedidos europeos dentro del rango",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  euCreado: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 500 }),\n  euCaro: ped(\"PedidoCreado\", { region: \"eu-central-1\", total: 10000 }),\n  euBarato: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 100 }),\n  euMuyCaro: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 12000 }),\n  usCreado: ped(\"PedidoCreado\", { region: \"us-east-1\", total: 500 }),\n  cancelado: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\", motivo: \"duplicado\" }),\n  devuelto: ped(\"PedidoDevuelto\", { region: \"eu-west-1\", canal: \"movil\", motivo: \"defecto\" }),\n  canceladoInterno: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"interno\", motivo: \"prueba\" }),\n  canceladoSinMotivo: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\" }),\n  enviado: ped(\"PedidoEnviado\", { region: \"us-east-1\", canal: \"web\", motivo: \"n/a\" }),\n};\nassert.strictEqual(aws.events.matches(reglas.europa, eventos.euCreado), true, \"Falta el pedido europeo normal\");\nassert.strictEqual(aws.events.matches(reglas.europa, eventos.euCaro), true, \"Falta el pedido de 10000\");"
+          }
+        },
+        {
+          "name": "la regla europa no recibe otras Regiones",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  euCreado: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 500 }),\n  euCaro: ped(\"PedidoCreado\", { region: \"eu-central-1\", total: 10000 }),\n  euBarato: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 100 }),\n  euMuyCaro: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 12000 }),\n  usCreado: ped(\"PedidoCreado\", { region: \"us-east-1\", total: 500 }),\n  cancelado: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\", motivo: \"duplicado\" }),\n  devuelto: ped(\"PedidoDevuelto\", { region: \"eu-west-1\", canal: \"movil\", motivo: \"defecto\" }),\n  canceladoInterno: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"interno\", motivo: \"prueba\" }),\n  canceladoSinMotivo: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\" }),\n  enviado: ped(\"PedidoEnviado\", { region: \"us-east-1\", canal: \"web\", motivo: \"n/a\" }),\n};\nassert.strictEqual(aws.events.matches(reglas.europa, eventos.usCreado), false);"
+          }
+        },
+        {
+          "name": "la regla europa no recibe importes fuera del rango",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  euCreado: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 500 }),\n  euCaro: ped(\"PedidoCreado\", { region: \"eu-central-1\", total: 10000 }),\n  euBarato: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 100 }),\n  euMuyCaro: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 12000 }),\n  usCreado: ped(\"PedidoCreado\", { region: \"us-east-1\", total: 500 }),\n  cancelado: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\", motivo: \"duplicado\" }),\n  devuelto: ped(\"PedidoDevuelto\", { region: \"eu-west-1\", canal: \"movil\", motivo: \"defecto\" }),\n  canceladoInterno: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"interno\", motivo: \"prueba\" }),\n  canceladoSinMotivo: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\" }),\n  enviado: ped(\"PedidoEnviado\", { region: \"us-east-1\", canal: \"web\", motivo: \"n/a\" }),\n};\nassert.strictEqual(aws.events.matches(reglas.europa, eventos.euBarato), false, \"100 no es mayor que 100\");\nassert.strictEqual(aws.events.matches(reglas.europa, eventos.euMuyCaro), false);"
+          }
+        },
+        {
+          "name": "la regla anulaciones recibe cancelaciones y devoluciones con motivo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  euCreado: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 500 }),\n  euCaro: ped(\"PedidoCreado\", { region: \"eu-central-1\", total: 10000 }),\n  euBarato: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 100 }),\n  euMuyCaro: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 12000 }),\n  usCreado: ped(\"PedidoCreado\", { region: \"us-east-1\", total: 500 }),\n  cancelado: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\", motivo: \"duplicado\" }),\n  devuelto: ped(\"PedidoDevuelto\", { region: \"eu-west-1\", canal: \"movil\", motivo: \"defecto\" }),\n  canceladoInterno: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"interno\", motivo: \"prueba\" }),\n  canceladoSinMotivo: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\" }),\n  enviado: ped(\"PedidoEnviado\", { region: \"us-east-1\", canal: \"web\", motivo: \"n/a\" }),\n};\nassert.strictEqual(aws.events.matches(reglas.anulaciones, eventos.cancelado), true, \"Falta la cancelación\");\nassert.strictEqual(aws.events.matches(reglas.anulaciones, eventos.devuelto), true, \"Falta la devolución\");"
+          }
+        },
+        {
+          "name": "la regla anulaciones no recibe internos, sin motivo ni otros tipos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ped = (tipo, d, origen = \"tienda.pedidos\") => ({ source: origen, \"detail-type\": tipo, detail: { pedidoId: \"p-1\", ...d } });\nconst eventos = {\n  euCreado: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 500 }),\n  euCaro: ped(\"PedidoCreado\", { region: \"eu-central-1\", total: 10000 }),\n  euBarato: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 100 }),\n  euMuyCaro: ped(\"PedidoCreado\", { region: \"eu-west-1\", total: 12000 }),\n  usCreado: ped(\"PedidoCreado\", { region: \"us-east-1\", total: 500 }),\n  cancelado: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\", motivo: \"duplicado\" }),\n  devuelto: ped(\"PedidoDevuelto\", { region: \"eu-west-1\", canal: \"movil\", motivo: \"defecto\" }),\n  canceladoInterno: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"interno\", motivo: \"prueba\" }),\n  canceladoSinMotivo: ped(\"PedidoCancelado\", { region: \"us-east-1\", canal: \"web\" }),\n  enviado: ped(\"PedidoEnviado\", { region: \"us-east-1\", canal: \"web\", motivo: \"n/a\" }),\n};\nassert.strictEqual(aws.events.matches(reglas.anulaciones, eventos.canceladoInterno), false);\nassert.strictEqual(aws.events.matches(reglas.anulaciones, eventos.canceladoSinMotivo), false);\nassert.strictEqual(aws.events.matches(reglas.anulaciones, eventos.enviado), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u6-2-1-lab-autonomo-01",
+      "title": "Dos reglas del bus central: pedidos europeos acotados y anulaciones con motivo",
+      "statement": "El bus central de una tienda recibe eventos de varias Regiones y define dos reglas, que el código inicial exporta como `export const reglas = { europa: {…}, anulaciones: {…} }` con defectos. (1) La regla `europa` recibe los pedidos creados (origen `tienda.pedidos`, tipo `PedidoCreado`) cuya `detail.region` empiece por `eu-` y cuyo `detail.total` sea mayor que 100 y como máximo 10000; no debe recibir los de otras Regiones ni los de importe fuera de ese rango. (2) La regla `anulaciones` recibe los eventos de tipo `PedidoCancelado` o `PedidoDevuelto` que traigan el campo `detail.motivo` y cuyo `detail.canal` no sea `interno`; no debe recibir los de otros tipos, ni los internos, ni los que no tengan motivo. Corrige las dos reglas con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado ni la forma de objeto con esas dos claves. Recuerda: la forma del patrón es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "prefix",
+        "numeric",
+        "exists"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una cola FIFO con un único grupo de mensajes para todos los pedidos",
+            "explanation": "Descartada: serializa todo el tráfico y no soporta 40 000 mensajes por segundo."
+          },
+          {
+            "id": "b",
+            "text": "Una cola FIFO en modo de alto rendimiento con el identificador del cliente como grupo de mensajes",
+            "explanation": "Es la correcta: ordena por cliente y escala con el número de grupos."
+          },
+          {
+            "id": "c",
+            "text": "Una cola estándar y reordenar por marca de tiempo en el consumidor",
+            "explanation": "Descartada: obliga a reordenar en el consumidor, que se quiso evitar."
+          },
+          {
+            "id": "d",
+            "text": "Un flujo de Kinesis con una clave de partición fija",
+            "explanation": "Descartada: concentra todo en un fragmento y obliga a gestionar fragmentos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-01",
+      "title": "Orden por cliente a más de 40 000 mensajes por segundo",
+      "statement": "Una tienda emite eventos de pedido que deben procesarse en orden para cada cliente y sin duplicados. El tráfico supera los 40 000 mensajes por segundo repartidos entre millones de clientes, en US East (N. Virginia). El equipo no quiere gestionar fragmentos ni reordenar mensajes en el consumidor. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "SQS FIFO",
+        "grupos de mensajes",
+        "alto rendimiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Fijar la concurrencia máxima del mapeo de SQS en 40",
+            "explanation": "Es la correcta: limita las invocaciones y los mensajes esperan en la cola."
+          },
+          {
+            "id": "b",
+            "text": "Dejar el escalado por defecto del mapeo, que llega a 1250 invocaciones",
+            "explanation": "Descartada: superaría con mucho las 50 conexiones de la base de datos."
+          },
+          {
+            "id": "c",
+            "text": "Activar el modo provisionado con un mínimo de 100 sondeadores",
+            "explanation": "Descartada: escala hasta 100 000 invocaciones y agota las conexiones."
+          },
+          {
+            "id": "d",
+            "text": "Cambiar a una cola FIFO con un único grupo de mensajes",
+            "explanation": "Descartada: procesa los mensajes uno a uno, no en paralelo."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-02",
+      "title": "Proteger una base de datos de las avalanchas de una cola",
+      "statement": "Una función de Lambda consume una cola estándar de SQS y escribe en una base de datos que admite 50 conexiones. Un pico deja 200 000 mensajes en la cola, que no deben perderse y deben procesarse en paralelo, no uno a uno. El equipo no quiere añadir código de limitación. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Lambda",
+        "SQS",
+        "concurrencia máxima"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una función de Lambda programada que lea cada bus y copie los eventos",
+            "explanation": "Descartada: añade código propio y no es en tiempo casi real."
+          },
+          {
+            "id": "b",
+            "text": "Un archivo en cada Región reproducido hacia el bus central",
+            "explanation": "Descartada: los archivos solo se reproducen hacia su bus de origen."
+          },
+          {
+            "id": "c",
+            "text": "Copiar cada hora los eventos a S3 con replicación entre Regiones",
+            "explanation": "Descartada: es una copia por lotes, no tiempo casi real."
+          },
+          {
+            "id": "d",
+            "text": "Una regla en cada bus de origen con el bus central de la otra Región como destino",
+            "explanation": "Es la correcta: enruta por reglas, sin código y en tiempo casi real."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-03",
+      "title": "Enviar los eventos de pedidos de dos Regiones a un bus central",
+      "statement": "Los pedidos se publican en buses de EventBridge de eu-west-1 y us-east-1, y un equipo de análisis necesita recibir los de ambas en un bus de otra Región casi en tiempo real. La solución no debe incluir código propio ni depender de copias por lotes de datos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "EventBridge",
+        "entre Regiones",
+        "reglas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un tema estándar de SNS con una cola estándar por consumidor",
+            "explanation": "Descartada: no garantiza orden ni entrega única."
+          },
+          {
+            "id": "b",
+            "text": "Un tema estándar y que cada consumidor ordene por marca de tiempo",
+            "explanation": "Descartada: traslada el orden al código de cada consumidor."
+          },
+          {
+            "id": "c",
+            "text": "Un tema FIFO de SNS con una cola FIFO de SQS por consumidor y el producto como grupo de mensajes",
+            "explanation": "Es la correcta: los servicios garantizan orden y deduplicación por grupo."
+          },
+          {
+            "id": "d",
+            "text": "Un bus de EventBridge con una regla hacia cada consumidor",
+            "explanation": "Descartada: no tiene grupos de mensajes que garanticen el orden por producto."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-04",
+      "title": "Tres consumidores que reciben los mismos mensajes en orden y sin duplicados",
+      "statement": "Tres microservicios deben recibir todos los mensajes de un servicio de inventario con el mismo orden por producto y sin duplicados. El orden y la deduplicación deben garantizarlos los servicios de AWS, no el código de cada consumidor. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "SNS FIFO",
+        "SQS FIFO",
+        "fan-out"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Usar una clave de partición constante para todos los registros",
+            "explanation": "Descartada: concentra todo en un fragmento y supera 1000 registros por segundo."
+          },
+          {
+            "id": "b",
+            "text": "Usar el identificador del sensor como clave de partición en un flujo con varios fragmentos",
+            "explanation": "Es la correcta: reparte la carga y conserva el orden de cada sensor."
+          },
+          {
+            "id": "c",
+            "text": "Usar una clave de partición aleatoria en cada registro",
+            "explanation": "Descartada: reparte, pero rompe el orden por sensor."
+          },
+          {
+            "id": "d",
+            "text": "Usar la marca de tiempo como clave de partición",
+            "explanation": "Descartada: no agrupa los registros de un mismo sensor, y se pierde su orden."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-05",
+      "title": "Telemetría de 5000 dispositivos ordenada por dispositivo",
+      "statement": "Cinco mil sensores envían telemetría a un flujo de Kinesis Data Streams, con un total de 4000 registros por segundo. Los registros de cada sensor deben leerse en orden, y ningún fragmento puede superar su límite de escritura de 1000 registros por segundo. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Kinesis",
+        "clave de partición",
+        "fragmentos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Configurar una cola de mensajes fallidos en el destino y reprocesar sus eventos tras la recuperación",
+            "explanation": "Es la correcta: conserva lo que la política de reintentos no consigue entregar."
+          },
+          {
+            "id": "b",
+            "text": "Dejar la política por defecto, que reintenta durante 24 horas",
+            "explanation": "Descartada: al agotarse, EventBridge descarta los eventos y se perderían."
+          },
+          {
+            "id": "c",
+            "text": "Fijar el reintento en 3 días de antigüedad máxima del evento",
+            "explanation": "Descartada: la antigüedad máxima permitida es de 86 400 segundos."
+          },
+          {
+            "id": "d",
+            "text": "Pedir al productor que reenvíe los eventos al terminar la migración",
+            "explanation": "Descartada: exige código de reenvío en el productor."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-06",
+      "title": "Un destino que puede quedar caído tres días sin perder eventos",
+      "statement": "Una regla de EventBridge entrega eventos de facturación a un sistema externo que puede quedar caído hasta 3 días en una migración. No debe perderse ningún evento, y el equipo quiere reprocesarlos cuando el sistema se recupere, sin escribir código de reenvío en el productor. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "EventBridge",
+        "reintentos",
+        "DLQ"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La deduplicación por contenido incluye los atributos del mensaje en el hash",
+            "explanation": "No cumple: el hash SHA-256 se calcula solo con el cuerpo."
+          },
+          {
+            "id": "b",
+            "text": "El orden estricto se conserva entre todos los mensajes de la cola, de cualquier grupo",
+            "explanation": "No cumple: el orden se conserva solo dentro de cada grupo."
+          },
+          {
+            "id": "c",
+            "text": "Para aumentar la capacidad en modo de alto rendimiento conviene usar más grupos de mensajes",
+            "explanation": "Cumple: los grupos permiten procesar en paralelo."
+          },
+          {
+            "id": "d",
+            "text": "Reenviar un mensaje con el mismo ID de deduplicación dentro de 5 minutos no lo duplica",
+            "explanation": "Cumple: es el intervalo de deduplicación documentado."
+          },
+          {
+            "id": "e",
+            "text": "Una cola FIFO admite como máximo 100 grupos de mensajes",
+            "explanation": "No cumple: no hay cuota al número de grupos."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-07",
+      "title": "Dos hechos sobre colas FIFO de SQS",
+      "statement": "Un equipo compara colas estándar y FIFO de SQS para un servicio de pagos y debe conocer las garantías y los límites exactos de las colas FIFO antes de fijar el diseño ante el arquitecto de la plataforma. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "SQS FIFO",
+        "deduplicación",
+        "grupos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un mapeo de una cola estándar escala por defecto hasta 100 000 invocaciones",
+            "explanation": "No cumple: el tope por defecto es de 1250 invocaciones."
+          },
+          {
+            "id": "b",
+            "text": "La concurrencia máxima y el modo provisionado no pueden usarse a la vez en el mismo mapeo",
+            "explanation": "Cumple: son opciones mutuamente excluyentes."
+          },
+          {
+            "id": "c",
+            "text": "La concurrencia máxima sustituye a la concurrencia reservada de la función",
+            "explanation": "No cumple: son dos ajustes independientes."
+          },
+          {
+            "id": "d",
+            "text": "Configurar la concurrencia máxima tiene un cargo adicional",
+            "explanation": "No cumple: no tiene cargo; el modo provisionado sí cuesta más."
+          },
+          {
+            "id": "e",
+            "text": "En una cola FIFO, las invocaciones concurrentes se limitan por el menor entre los grupos y la concurrencia máxima",
+            "explanation": "Cumple: con seis grupos y máximo 10, solo hay seis."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-1-quiz-08",
+      "title": "Dos hechos sobre Lambda consumiendo colas de SQS",
+      "statement": "Un equipo configura el mapeo de origen de eventos entre una cola de SQS y una función de Lambda para una carga con picos, y debe conocer cómo se combinan los ajustes de escalado antes de presentar el diseño al responsable de plataforma. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Lambda",
+        "concurrencia máxima",
+        "modo provisionado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u6-2-1-reflexion-01",
+      "title": "Reflexión (ADR): orden estricto frente a rendimiento en un sistema de pedidos",
+      "statement": "Elige una carga que conozcas (por ejemplo, pedidos, pagos o telemetría) y escribe un registro de decisión de arquitectura (ADR) breve, en 6 a 8 líneas, sobre cómo moverías sus eventos entre microservicios. El conflicto de requisitos es este: orden estricto y entrega única frente a rendimiento, escala y simplicidad operativa.\n\n1) Contexto y decisión: qué mensajería eliges (cola FIFO con grupos, flujo con claves de partición, cola estándar con consumidores idempotentes) y qué dato del evento usas como grupo o clave.\n\n2) Alternativa descartada: otra opción que parecía válida (por ejemplo, un único grupo o una clave constante, o una cola estándar sin orden) y la restricción del enunciado que incumplía.\n\n3) Compensación explícita: qué cedes a cambio de lo que ganas (por ejemplo, orden solo por cliente y no global, más coste o cuota por el modo de alto rendimiento, riesgo de fragmento caliente).\n\n4) Consecuencias y riesgo: qué deberá vigilar tu equipo (concurrencia máxima frente a la base de datos, DLQ, cuotas por Región) y qué métrica o prueba te avisaría de que la decisión deja de ser válida.\n\n5) Evidencia: qué página oficial usarías para comprobar los límites citados.\n\nNo hay una única respuesta correcta: cuenta que el ADR nombre las dos fuerzas en conflicto, la compensación y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "ADR",
+        "compensación",
+        "orden y escala"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/high-throughput-fifo.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html",
+        "https://docs.aws.amazon.com/streams/latest/dev/key-concepts.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
