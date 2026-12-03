@@ -1,0 +1,1513 @@
+{
+  "code": "AWS-U5.3.2",
+  "lessons": [
+    {
+      "slug": "aws-u5-3-2-escalado-y-autorrecuperacion",
+      "title": "Escalado y autorrecuperación: Auto Scaling, escalado de servicios ECS y comprobaciones de estado",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-asg-comprobaciones-de-estado",
+          "order": 0,
+          "note": "Comprobaciones de estado de un grupo de Auto Scaling y sus orígenes."
+        },
+        {
+          "resourceSlug": "aws-asg-periodo-de-gracia",
+          "order": 1,
+          "note": "Periodo de gracia de la comprobación de estado."
+        },
+        {
+          "resourceSlug": "aws-asg-seguimiento-de-objetivos",
+          "order": 2,
+          "note": "Políticas de seguimiento de objetivos de EC2 Auto Scaling."
+        },
+        {
+          "resourceSlug": "aws-asg-ganchos-de-ciclo-de-vida",
+          "order": 3,
+          "note": "Ganchos de ciclo de vida: estados de espera y tiempos."
+        },
+        {
+          "resourceSlug": "aws-asg-grupos-calientes",
+          "order": 4,
+          "note": "Grupos calientes para arranques largos."
+        },
+        {
+          "resourceSlug": "aws-asg-actualizacion-de-instancias",
+          "order": 5,
+          "note": "Actualización de instancias: porcentajes de salud y puntos de control."
+        },
+        {
+          "resourceSlug": "aws-ecs-escalado-automatico-del-servicio",
+          "order": 6,
+          "note": "Escalado automático de un servicio de Amazon ECS."
+        },
+        {
+          "resourceSlug": "aws-ecs-escalado-seguimiento-de-objetivos",
+          "order": 7,
+          "note": "Seguimiento de objetivos en servicios de ECS."
+        },
+        {
+          "resourceSlug": "aws-elb-comprobaciones-de-estado-de-alb",
+          "order": 8,
+          "note": "Comprobaciones de estado de los grupos de destino de un ALB."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-3",
+          "order": 9,
+          "note": "Guía de DOP-C02, dominio 3: tareas 3.1 a 3.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 10,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una aplicación resiliente no solo sobrevive a un fallo: reacciona a la carga y se repara sola. En AWS eso se reparte entre tres capas: las comprobaciones de estado deciden qué está sano (balanceador, EC2, comprobaciones personalizadas), los grupos de Auto Scaling sustituyen lo que no lo está y las políticas de escalado ajustan la capacidad, tanto de instancias de EC2 como de tareas de ECS con Application Auto Scaling. En el examen DOP-C02, dominio 3, tareas 3.2 y 3.3, los enunciados se deciden por detalles: el periodo de gracia frente al arranque, la métrica que refleja de verdad la carga, el estado de un grupo caliente o lo que el balanceador hace cuando fallan todos los destinos. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las piezas frente a frente",
+          "items": [
+            "Comprobaciones de estado del grupo: EC2, ELB, VPC Lattice, EBS o personalizadas; las opcionales se activan en el grupo.",
+            "Periodo de gracia: tiempo mínimo en servicio de una instancia nueva; 300 s en la consola y 0 s con la CLI.",
+            "Seguimiento de objetivos: una métrica y un valor; varias políticas con métricas distintas (escala si una lo pide, reduce si todas).",
+            "Ganchos de ciclo de vida y grupo caliente: espera para preparar (una hora por defecto) y instancias detenidas o hibernadas.",
+            "Actualización de instancias: reemplazo por lotes con porcentajes de salud, puntos de control y tiempo de espera final.",
+            "ECS: Application Auto Scaling (seguimiento, pasos, programado, predictivo, SQS); sin reducción durante los despliegues.",
+            "ALB: umbrales de destinos sanos (5) y no sanos (2), un acierto para el primer estado sano y fallo en abierto."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Salud: quién decide que una instancia debe sustituirse",
+          "text": "Un grupo de Auto Scaling da por sana cada instancia hasta que recibe una notificación de no sana: de EC2 (comprobaciones de estado), de Elastic Load Balancing, de VPC Lattice, de EBS o de una comprobación personalizada; las opcionales hay que activarlas en el grupo. Si una instancia en servicio se declara no sana, el grupo lanza otra con la configuración actual de la plantilla. El periodo de gracia es el tiempo mínimo que una instancia nueva sigue en servicio antes de poder terminarse por no estar sana: vale 300 s por defecto en la consola y 0 s con la CLI o un SDK, y un valor muy alto resta eficacia. Con un gancho de ciclo de vida de lanzamiento, que retiene la instancia hasta acabar el arranque, puede ser 0. Si la instancia deja de estar en ejecución, se sustituye al instante, también durante la gracia."
+        },
+        {
+          "type": "paragraph",
+          "title": "Escalar: la métrica que refleja la carga",
+          "text": "El seguimiento de objetivos funciona como un termostato: eliges una métrica y un valor y el servicio gestiona las alarmas. En EC2 las métricas predefinidas son la CPU media, la red de entrada y de salida y ALBRequestCountPerTarget; con varias políticas (cada una con una métrica distinta) se escala si cualquiera lo pide y se reduce solo si todas lo permiten. En ECS se usa Application Auto Scaling: seguimiento, pasos, programado, predictivo y trabajos pendientes en SQS con una métrica personalizada de trabajo por tarea; con capacidad mínima 0 baja a cero. Durante un despliegue de ECS se desactiva la reducción (no el aumento) y ALBRequestCountPerTarget no se admite en azul/verde. Para arranques muy largos, un grupo caliente (instancias detenidas o hibernadas) acelera el escalado, y una actualización de instancias renueva el grupo por lotes."
+        },
+        {
+          "type": "paragraph",
+          "title": "Balanceador: a quién llegan las solicitudes",
+          "text": "El balanceador envía solicitudes solo a los destinos sanos de las zonas habilitadas. Cada destino registrado debe pasar una comprobación para considerarse sano; luego, un número de fallos consecutivos (UnhealthyThresholdCount, 2 por defecto) lo saca de servicio y un número de aciertos (HealthyThresholdCount, 5 por defecto) lo devuelve. El intervalo por defecto es de 30 s y el tiempo de espera de 5 s para instancias; el código de éxito por defecto es 200. Si todos los destinos fallan a la vez, el balanceador falla en abierto y enruta a todos ellos sin tener en cuenta su estado; la baja de un destino no cuenta como no sano. Las comprobaciones no admiten WebSockets."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una API con EC2 y ECS que arranca despacio",
+          "text": "El equipo debe escalar una API que arranca en cuatro minutos. Paso 1: el grupo de EC2 activa las comprobaciones del balanceador y fija un periodo de gracia de 360 s, o usa un gancho de lanzamiento. Paso 2: dos políticas de seguimiento, CPU media y solicitudes por destino. Paso 3: para los picos, un grupo caliente con instancias detenidas. Paso 4: las versiones nuevas de AMI se despliegan con una actualización de instancias con mínimo de salud del 100 %. Paso 5: el servicio de ECS escala por seguimiento con la misma métrica de solicitudes y el de trabajadores, por trabajo pendiente en la cola, con mínimo 0. Resultado: cada capa reacciona con una métrica que refleja su carga real."
+        },
+        {
+          "type": "code",
+          "title": "Elegir la capacidad con varias políticas y el estado de un destino (ilustrativo)",
+          "language": "typescript",
+          "code": "// Una política pide ceil(actual * valor / objetivo) instancias\nexport function pedida(actual: number, valor: number, objetivo: number): number {\n  return Math.ceil((actual * valor) / objetivo);\n}\n\n// Varias políticas: escala si cualquiera pide más; reduce solo si todas piden menos\nexport function decidir(actual: number, pedidas: number[]): number {\n  if (pedidas.some((p) => p > actual)) return Math.max(...pedidas);\n  return pedidas.every((p) => p < actual) ? Math.max(...pedidas) : actual;\n}"
+        },
+        {
+          "type": "mermaid",
+          "title": "De una instancia lanzada a una instancia en servicio y sustituida si falla",
+          "code": "flowchart TD\n  L[\"Instancia lanzada\"] --> H{\"¿Gancho de lanzamiento?\"}\n  H -->|\"Sí\"| W[\"Espera hasta completar el arranque\"]\n  H -->|\"No\"| G[\"Periodo de gracia\"]\n  W --> S[\"En servicio\"]\n  G --> S\n  S --> C{\"¿Comprobación fallida?\"}\n  C -->|\"No\"| S\n  C -->|\"Sí\"| R[\"El grupo la sustituye con la plantilla actual\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la métrica de CPU no siempre refleja la carga",
+          "text": "El enunciado pide que el número de tareas siga el trabajo pendiente de una cola. Las opciones ofrecen un seguimiento de objetivos sobre la CPU, que parece lo natural. Recuerda: unas tareas inactivas apenas usan CPU aunque la cola esté llena; hace falta una métrica de trabajo pendiente por tarea y, para bajar a cero, una capacidad mínima de 0."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: fijar un periodo de gracia menor que el arranque",
+          "text": "Causa: configurar 30 s en un grupo cuya aplicación tarda minutos en estar lista. Consecuencia: el grupo sustituye instancias que aún arrancan, en un bucle de lanzamientos y terminaciones. Solución: pon un periodo de gracia algo superior al arranque, o usa un gancho de ciclo de vida de lanzamiento, sin pasarte: un valor muy alto resta eficacia."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: mantener el grupo caliente en ejecución",
+          "text": "Causa: dejar en estado Running las instancias del grupo caliente para tenerlas listas. Consecuencia: se paga el cómputo de instancias que no atienden tráfico, justo lo que el grupo caliente pretendía evitar. Solución: usa instancias detenidas (solo se paga el almacenamiento) o hibernadas, y solo si el primer arranque causa latencia."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: esperar que ECS reduzca tareas durante un despliegue",
+          "text": "Causa: suponer que el escalado automático actúa igual mientras se despliega una versión nueva. Consecuencia: la reducción está desactivada mientras dura el despliegue y el número de tareas se queda más alto de lo esperado. Solución: recuerda que durante un despliegue de ECS solo continúa el aumento, y planifica la capacidad para ese periodo."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Configurar las comprobaciones de estado, el periodo de gracia y las políticas de escalado de un grupo de EC2 y de un servicio de ECS, y razonar qué hace el balanceador ante fallos de destinos. Esta unidad prepara el examen DOP-C02, dominio 3. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la configuración y el dato del enunciado que la determina. Explica con tus palabras el diagrama «De una instancia lanzada a una instancia en servicio y sustituida si falla». Después responde: ¿por qué un periodo de gracia de 30 s puede crear un bucle de sustituciones con un arranque de cuatro minutos?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El cálculo de capacidad con varias políticas de seguimiento de objetivos»: calcula lo que pide cada política y aplica las reglas de escalar y reducir. Criterio de paso: las pruebas visibles pasan y conservas la firma de la función."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el ejercicio «La comprobación de estado de un destino que cambia con un solo resultado», completa el juego de memoria y audita el plan de escalado. Decide qué se acepta y qué se corrige y justifícalo con las páginas oficiales. Criterio de paso: las pruebas pasan y marcas los defectos reales de la auditoría."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una aplicación no escala o se sustituye sin parar, comprueba primero qué comprobaciones de estado están activadas, el periodo de gracia frente al arranque, la métrica y el objetivo de cada política, si hay un despliegue en curso y qué hace el balanceador con los destinos. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué fuentes de salud usa un grupo, qué valores por defecto tiene el periodo de gracia, cómo se combinan varias políticas de seguimiento y cuándo conviene un grupo caliente. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la aplicación se ejecuta en Fargate, sin instancias de EC2 que preparar. Decide qué piezas de la lección dejan de aplicarse y cuáles se mantienen. Pregunta de cierre: un compañero propone poner el periodo de gracia en 3600 s para no equivocarse con el arranque; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Asume sana cada instancia hasta que recibe una notificación de EC2 (comprobaciones de estado), Elastic Load Balancing, VPC Lattice, EBS o una comprobación personalizada que la declare no sana. Entonces lanza una instancia nueva con la configuración actual de la plantilla de lanzamiento. Las de ELB y las demás son opcionales: hay que activarlas en el grupo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-2-tarjeta-01",
+      "title": "Tarjeta: orígenes de salud de un grupo",
+      "statement": "¿Cómo decide un grupo de Auto Scaling que una instancia debe sustituirse?",
+      "concepts": [
+        "EC2",
+        "ELB",
+        "comprobación personalizada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es el tiempo mínimo que se mantiene en servicio una instancia nueva antes de terminarla si está no sana, para no sustituirla mientras arranca. Vale 300 s por defecto en la consola y 0 s con la CLI o un SDK (0 lo desactiva). Un valor demasiado alto resta eficacia; con un gancho de ciclo de vida de lanzamiento puede ser 0. Si la instancia deja de estar en ejecución, se sustituye al instante."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-2-tarjeta-02",
+      "title": "Tarjeta: periodo de gracia",
+      "statement": "¿Qué hace el periodo de gracia de la comprobación de estado y qué valores tiene?",
+      "concepts": [
+        "periodo de gracia",
+        "300 segundos",
+        "gancho de lanzamiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Eliges una métrica y un valor objetivo y el servicio crea y gestiona las alarmas, como un termostato. Métricas predefinidas: CPU media, red de entrada y de salida y ALBRequestCountPerTarget. Con varias políticas, cada una con una métrica distinta, escala si cualquiera lo pide y reduce solo si todas (con la reducción activada) lo permiten. Prioriza la disponibilidad."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-2-tarjeta-03",
+      "title": "Tarjeta: seguimiento de objetivos",
+      "statement": "¿Cómo funciona el seguimiento de objetivos y cómo se combinan varias políticas?",
+      "concepts": [
+        "métrica objetivo",
+        "varias políticas",
+        "ALBRequestCountPerTarget"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un gancho pone la instancia en espera (una hora por defecto) para ejecutar una acción al lanzar o al terminar; el de terminación es de mejor esfuerzo. El grupo caliente mantiene instancias preinicializadas, detenidas o hibernadas (en ejecución no se recomienda), para escalar rápido si el primer arranque es muy largo; si no lo es, solo añade coste."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-2-tarjeta-04",
+      "title": "Tarjeta: ganchos de ciclo de vida y grupos calientes",
+      "statement": "¿Cuándo usar un gancho de ciclo de vida y cuándo un grupo caliente?",
+      "concepts": [
+        "gancho",
+        "grupo caliente",
+        "arranque largo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con una actualización de instancias: creas una plantilla de lanzamiento nueva e inicias el reemplazo por lotes, según los porcentajes mínimo y máximo de salud. Con un mínimo del 100 % lanza antes de terminar, y con 0 % reemplaza todas a la vez. Admite puntos de control, tiempo de espera final y reglas para omitir instancias que ya coinciden, y reemplaza en primer lugar las que están en servicio."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-2-tarjeta-05",
+      "title": "Tarjeta: actualización de instancias",
+      "statement": "¿Cómo se despliega una AMI nueva en todo un grupo sin cortes?",
+      "concepts": [
+        "porcentaje mínimo de salud",
+        "puntos de control",
+        "plantilla de lanzamiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Usa Application Auto Scaling: seguimiento de objetivos, pasos según una alarma, acciones programadas, predictivo y por trabajos pendientes en SQS. Con capacidad mínima 0 baja a cero tareas. Durante un despliegue de ECS se desactiva la reducción, pero no el aumento. El seguimiento no actúa con datos insuficientes y ALBRequestCountPerTarget no se admite en azul/verde."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-2-tarjeta-06",
+      "title": "Tarjeta: escalado de un servicio de ECS",
+      "statement": "¿Qué tipos de escalado admite un servicio de ECS y qué particularidades tiene?",
+      "concepts": [
+        "Application Auto Scaling",
+        "capacidad mínima",
+        "despliegue"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Politica {\n  valor: number | null;\n  objetivo: number;\n  escalaEnActiva: boolean;\n}\nexport interface Grupo {\n  actual: number;\n  min: number;\n  max: number;\n}\nexport function calcularCapacidad(g: Grupo, ps: Politica[]): number {\n  const p = ps[0];\n  return Math.ceil((g.actual * (p.valor ?? 0)) / p.objetivo);\n}\n",
+      "solution": {
+        "code": "export interface Politica {\n  valor: number | null;\n  objetivo: number;\n  escalaEnActiva: boolean;\n}\nexport interface Grupo {\n  actual: number;\n  min: number;\n  max: number;\n}\nexport function calcularCapacidad(g: Grupo, ps: Politica[]): number {\n  const con = ps\n    .filter((p) => p.valor !== null)\n    .map((p) => ({ activa: p.escalaEnActiva, necesaria: Math.ceil((g.actual * (p.valor as number)) / p.objetivo) }));\n  let deseada = g.actual;\n  if (con.some((p) => p.necesaria > g.actual)) {\n    deseada = Math.max(...con.map((p) => p.necesaria));\n  } else {\n    const activas = con.filter((p) => p.activa);\n    if (activas.length > 0 && activas.every((p) => p.necesaria < g.actual)) deseada = Math.max(...activas.map((p) => p.necesaria));\n  }\n  return Math.min(g.max, Math.max(g.min, deseada));\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba dos políticas: una que pide 6 y otra que pide 12 con 10 instancias. ¿Qué devuelve ahora y qué debería?"
+        },
+        {
+          "level": 2,
+          "text": "Faltan recorrer todas las políticas, ignorar las de valor nulo, distinguir escalar hacia fuera y hacia dentro, y limitar con min y max."
+        },
+        {
+          "level": 3,
+          "text": "Calcula la capacidad pedida de cada política con datos; si alguna supera la actual, usa la mayor; si no, mira solo las de reducción activada y, si todas piden menos, usa la mayor de ellas; limita al final."
+        }
+      ],
+      "tests": [
+        {
+          "name": "escala hacia fuera si cualquiera de las políticas lo pide",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const g = { actual: 10, min: 2, max: 50 };\nassert.strictEqual(calcularCapacidad(g, [{ valor: 30, objetivo: 50, escalaEnActiva: true }, { valor: 120, objetivo: 100, escalaEnActiva: true }]), 12);"
+          }
+        },
+        {
+          "name": "reduce solo a la mayor de las capacidades pedidas",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const g = { actual: 10, min: 2, max: 50 };\nassert.strictEqual(calcularCapacidad(g, [{ valor: 30, objetivo: 50, escalaEnActiva: true }, { valor: 90, objetivo: 100, escalaEnActiva: true }]), 9);"
+          }
+        },
+        {
+          "name": "una sola política escala de forma proporcional",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(calcularCapacidad({ actual: 4, min: 1, max: 20 }, [{ valor: 75, objetivo: 50, escalaEnActiva: true }]), 6);"
+          }
+        },
+        {
+          "name": "las políticas sin datos se ignoran y no reducen a cero",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(calcularCapacidad({ actual: 5, min: 1, max: 20 }, [{ valor: null, objetivo: 50, escalaEnActiva: true }, { valor: 50, objetivo: 50, escalaEnActiva: true }]), 5);\nassert.strictEqual(calcularCapacidad({ actual: 5, min: 1, max: 20 }, [{ valor: null, objetivo: 50, escalaEnActiva: true }]), 5);"
+          }
+        },
+        {
+          "name": "el resultado respeta la capacidad mínima y máxima",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(calcularCapacidad({ actual: 4, min: 1, max: 8 }, [{ valor: 300, objetivo: 50, escalaEnActiva: true }]), 8);\nassert.strictEqual(calcularCapacidad({ actual: 10, min: 6, max: 20 }, [{ valor: 5, objetivo: 50, escalaEnActiva: true }]), 6);"
+          }
+        },
+        {
+          "name": "la reducción la deciden solo las políticas con la reducción activada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const g = { actual: 10, min: 1, max: 50 };\nassert.strictEqual(calcularCapacidad(g, [{ valor: 20, objetivo: 50, escalaEnActiva: false }, { valor: 30, objetivo: 50, escalaEnActiva: true }]), 6);\nassert.strictEqual(calcularCapacidad(g, [{ valor: 20, objetivo: 50, escalaEnActiva: false }, { valor: 30, objetivo: 50, escalaEnActiva: false }]), 10);\nassert.strictEqual(calcularCapacidad(g, [{ valor: 60, objetivo: 50, escalaEnActiva: false }]), 12);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-3-2-debug-01",
+      "title": "El cálculo de capacidad con varias políticas de seguimiento de objetivos",
+      "statement": "La función `calcularCapacidad` calcula la capacidad deseada de un grupo con varias políticas de seguimiento de objetivos. Cada política tiene la métrica `valor` (o `null` si faltan datos), su `objetivo` y si tiene activada la reducción (`escalaEnActiva`). Reglas: (1) las políticas sin datos se ignoran; (2) la capacidad que pide cada una es `actual` por `valor` entre `objetivo`, redondeada hacia arriba; (3) si alguna pide más que la actual, se escala hacia fuera a la mayor de las peticiones; (4) si no, se reduce solo si hay al menos una política con la reducción activada y todas las que la tienen activada piden menos que la actual, y la capacidad pasa a ser la mayor de sus peticiones; en otro caso se mantiene; (5) el resultado se limita entre `min` y `max`. Hoy mira solo la primera política y no limita el resultado. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "seguimiento de objetivos",
+        "varias políticas",
+        "escalado hacia dentro"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export type Estado = \"initial\" | \"healthy\" | \"unhealthy\";\nexport function estadoDestino(resultados: boolean[], umbralSano: number, umbralNoSano: number): Estado {\n  if (resultados.length === 0) return \"initial\";\n  return resultados[resultados.length - 1] ? \"healthy\" : \"unhealthy\";\n}\n\nexport function recibenTrafico(estados: Record<string, Estado>): string[] {\n  return Object.keys(estados).filter((id) => estados[id] === \"healthy\").sort();\n}\n",
+      "solution": {
+        "code": "export type Estado = \"initial\" | \"healthy\" | \"unhealthy\";\nexport function estadoDestino(resultados: boolean[], umbralSano: number, umbralNoSano: number): Estado {\n  let estado: Estado = \"initial\";\n  let seguidosOk = 0;\n  let seguidosFallo = 0;\n  for (const ok of resultados) {\n    if (ok) {\n      seguidosOk++;\n      seguidosFallo = 0;\n    } else {\n      seguidosFallo++;\n      seguidosOk = 0;\n    }\n    if (estado === \"initial\") {\n      if (ok) estado = \"healthy\";\n      else if (seguidosFallo >= umbralNoSano) estado = \"unhealthy\";\n    } else if (estado === \"healthy\") {\n      if (seguidosFallo >= umbralNoSano) estado = \"unhealthy\";\n    } else if (seguidosOk >= umbralSano) {\n      estado = \"healthy\";\n    }\n  }\n  return estado;\n}\n\nexport function recibenTrafico(estados: Record<string, Estado>): string[] {\n  const ids = Object.keys(estados).sort();\n  const sanos = ids.filter((id) => estados[id] === \"healthy\");\n  if (sanos.length > 0) return sanos;\n  if (ids.length > 0 && ids.every((id) => estados[id] === \"unhealthy\")) return ids;\n  return [];\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "un solo fallo no marca como no sano un destino sano",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(estadoDestino([true, false], 5, 2), \"healthy\");\nassert.strictEqual(estadoDestino([true, false, true, false], 5, 2), \"healthy\");"
+          }
+        },
+        {
+          "name": "un destino no sano necesita los aciertos seguidos del umbral para recuperarse",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(estadoDestino([true, false, false, true, true, true, true], 5, 2), \"unhealthy\");\nassert.strictEqual(estadoDestino([true, false, false, true, true, true, true, true], 5, 2), \"healthy\");"
+          }
+        },
+        {
+          "name": "los fallos seguidos del umbral marcan el destino como no sano",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(estadoDestino([true, false, false], 5, 2), \"unhealthy\");\nassert.strictEqual(estadoDestino([true, true, false, false, false], 5, 3), \"unhealthy\");"
+          }
+        },
+        {
+          "name": "desde el estado inicial basta un acierto y un fallo no basta",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(estadoDestino([], 5, 2), \"initial\");\nassert.strictEqual(estadoDestino([false], 5, 2), \"initial\");\nassert.strictEqual(estadoDestino([false, false], 5, 2), \"unhealthy\");\nassert.strictEqual(estadoDestino([true], 5, 2), \"healthy\");"
+          }
+        },
+        {
+          "name": "un acierto intercalado interrumpe la racha de aciertos necesaria",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(estadoDestino([true, false, false, true, true, false, true, true, true], 4, 2), \"unhealthy\");"
+          }
+        },
+        {
+          "name": "si todos los destinos son no sanos, el balanceador falla en abierto",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(recibenTrafico({ b: \"unhealthy\", a: \"unhealthy\" }), [\"a\", \"b\"]);\nassert.deepStrictEqual(recibenTrafico({ b: \"healthy\", a: \"unhealthy\", c: \"initial\" }), [\"b\"]);"
+          }
+        },
+        {
+          "name": "con destinos iniciales y ninguno sano no se enruta a nadie",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(recibenTrafico({ a: \"initial\", b: \"unhealthy\" }), []);\nassert.deepStrictEqual(recibenTrafico({}), []);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-3-2-debug-02",
+      "title": "La comprobación de estado de un destino que cambia con un solo resultado",
+      "statement": "Dos funciones simulan las comprobaciones de estado de un grupo de destinos de un balanceador. `estadoDestino` recibe los resultados de las comprobaciones en orden (`true` es correcta) y los umbrales `umbralSano` y `umbralNoSano`, y devuelve el estado final: empieza en `initial`; desde `initial` basta una comprobación correcta para pasar a `healthy`, y `umbralNoSano` fallos seguidos lo pasan a `unhealthy` (simplificación de este ejercicio); desde `healthy`, `umbralNoSano` fallos seguidos pasan a `unhealthy`; desde `unhealthy`, `umbralSano` aciertos seguidos pasan a `healthy`; un resultado distinto interrumpe la racha. `recibenTrafico` recibe un diccionario de identificadores y estados y devuelve, ordenados, los identificadores que reciben solicitudes: los `healthy`; pero si no hay ninguno y todos los destinos son `unhealthy` (y hay al menos uno), el balanceador falla en abierto y los recibe todos; si hay destinos `initial` y ninguno sano, no recibe ninguno. Hoy `estadoDestino` mira solo el último resultado y `recibenTrafico` no falla en abierto. Corrígelas sin cambiar sus firmas.",
+      "concepts": [
+        "comprobaciones de estado",
+        "umbrales",
+        "fail open"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# plan-escalado.txt (borrador generado por un asistente de IA)\napp: api-pedidos | ALB + grupo de Auto Scaling de EC2 + servicio de ECS | arranque de la aplicación en EC2: unos 4 minutos\nASG: periodo de gracia de la comprobación de estado de 30 segundos\nASG: solo comprobaciones de estado de EC2, para reemplazar las instancias cuya aplicación deja de responder al balanceador\nASG: dos políticas de seguimiento de objetivos con métricas distintas: CPU media y ALBRequestCountPerTarget\nASG: grupo caliente con las instancias en estado Running, para ahorrar costes en el arranque largo\nECS: seguimiento de objetivos sobre la CPU del servicio y capacidad mínima de 0 para escalar a cero fuera de horario\nECS: se confía en la reducción automática de tareas durante los despliegues graduales de nuevas versiones\nALB: si todos los destinos fallan a la vez, el balanceador deja de enrutar y devuelve errores a los clientes\nASG: actualización de instancias con porcentaje mínimo de salud del 100 % para desplegar una AMI nueva sin bajar la capacidad"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Periodo de gracia de 30 s con un arranque de 4 minutos",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: el periodo de gracia es el tiempo mínimo que se mantiene en servicio una instancia nueva antes de terminarla por estar no sana; con 30 s y un arranque de unos 4 minutos las instancias se sustituirían mientras aún se inicializan."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Solo comprobaciones de EC2 para detectar fallos de la aplicación",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: las comprobaciones de estado de EC2 no ven la aplicación; el grupo se entera de que una instancia no responde al balanceador solo si recibe la notificación de Elastic Load Balancing, una comprobación opcional que hay que activar."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Dos políticas de seguimiento con métricas distintas",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: se pueden usar varias políticas de seguimiento de objetivos siempre que cada una use una métrica distinta; escala si cualquiera lo pide y reduce solo si todas lo permiten."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Grupo caliente con las instancias en ejecución",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: mantener las instancias en el grupo caliente en estado Running está muy desaconsejado por el coste; lo eficaz para ahorrar es dejarlas detenidas (se paga solo el almacenamiento) o hibernadas."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Capacidad mínima de 0 para escalar a cero",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: para que el número de tareas de un servicio de ECS baje a cero cuando no hay trabajo, se establece una capacidad mínima de 0."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Reducción automática durante los despliegues",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: Application Auto Scaling desactiva la reducción mientras hay despliegues de ECS en curso (no con el controlador externo); el aumento sí continúa, salvo que se suspenda."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "El ALB deja de enrutar si todos los destinos fallan",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: si todos los destinos de un grupo fallan a la vez, el balanceador falla en abierto y enruta a todos ellos sin tener en cuenta su estado, en lugar de devolver errores a todos."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Actualización de instancias con mínimo del 100 %",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: con un porcentaje mínimo de salud del 100 % la actualización lanza las instancias nuevas antes de terminar las antiguas y no baja de la capacidad deseada."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-3-2-auditoria-01",
+      "title": "Auditar un plan de escalado y autorrecuperación generado por IA",
+      "statement": "Un asistente de IA redactó este plan para una API detrás de un Application Load Balancer, con un grupo de instancias de EC2 y un servicio de ECS. Audítalo contra las páginas oficiales de Auto Scaling, ECS y Elastic Load Balancing: marca los defectos reales (periodo de gracia, origen de la comprobación, estado del grupo caliente, despliegues, fallo en abierto), deja sin marcar lo correcto aunque parezca raro y decide si el plan se acepta, se corrige o se descarta.",
+      "concepts": [
+        "Auto Scaling",
+        "grupos calientes",
+        "ECS",
+        "comprobaciones de estado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear una alarma de CloudWatch que avise al equipo para terminar la instancia",
+            "explanation": "Descartada: exige intervención manual, que el enunciado excluye."
+          },
+          {
+            "id": "b",
+            "text": "Dejar solo las comprobaciones de EC2, que ya se ejecutan en el grupo",
+            "explanation": "Descartada: no ven el fallo de la aplicación y no se sustituye."
+          },
+          {
+            "id": "c",
+            "text": "Activar en el grupo las comprobaciones de estado de Elastic Load Balancing",
+            "explanation": "Es la correcta: el grupo recibe la notificación del balanceador y la sustituye."
+          },
+          {
+            "id": "d",
+            "text": "Subir la capacidad deseada del grupo para tener instancias de reserva",
+            "explanation": "Descartada: añade capacidad, pero no retira la instancia defectuosa."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-01",
+      "title": "Sustituir una instancia cuya aplicación no responde al balanceador",
+      "statement": "Un grupo de Auto Scaling sirve una API detrás de un Application Load Balancer. A veces el proceso de la aplicación se bloquea y el balanceador marca la instancia como no sana, pero las comprobaciones de estado de EC2 siguen siendo correctas y la instancia sigue en el grupo. El equipo exige que esas instancias se sustituyan automáticamente, sin intervención manual y sin escribir código propio. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "tipo de comprobación",
+        "ELB",
+        "autorrecuperación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Desactivar las comprobaciones del balanceador en el grupo",
+            "explanation": "Descartada: no sustituiría las instancias que fallen después, algo que se exige."
+          },
+          {
+            "id": "b",
+            "text": "Un periodo de gracia algo superior al arranque, de unos 360 segundos",
+            "explanation": "Es la correcta: protege el arranque y vuelve a vigilar pronto después."
+          },
+          {
+            "id": "c",
+            "text": "Un periodo de gracia de varias horas para cubrir cualquier arranque",
+            "explanation": "Descartada: un valor demasiado alto resta eficacia a la detección posterior."
+          },
+          {
+            "id": "d",
+            "text": "Un periodo de gracia de 0 segundos sin ningún otro cambio",
+            "explanation": "Descartada: desactiva la protección y las instancias seguirían sustituyéndose."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-02",
+      "title": "Una aplicación que tarda cinco minutos en arrancar y se sustituye antes de tiempo",
+      "statement": "Un grupo de Auto Scaling con comprobaciones del balanceador activadas termina las instancias nuevas antes de que su aplicación, que tarda unos cinco minutos en estar lista, supere la primera comprobación. El equipo exige no sustituir instancias que aún arrancan y seguir detectando y reemplazando con rapidez las que fallen después, sin desactivar las comprobaciones del balanceador. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "periodo de gracia",
+        "gancho de lanzamiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un grupo caliente con las instancias detenidas y un gancho de lanzamiento para el arranque",
+            "explanation": "Es la correcta: se paga solo el almacenamiento y se escala con instancias ya inicializadas."
+          },
+          {
+            "id": "b",
+            "text": "Un grupo caliente con las instancias en ejecución a la espera del pico",
+            "explanation": "Descartada: paga las instancias mientras esperan, muy desaconsejado."
+          },
+          {
+            "id": "c",
+            "text": "Subir la capacidad mínima del grupo para tener siempre instancias de sobra",
+            "explanation": "Descartada: sobredimensiona el grupo, que el enunciado excluye."
+          },
+          {
+            "id": "d",
+            "text": "Una acción programada que suba la capacidad veinte minutos antes de cada pico",
+            "explanation": "Descartada: no cubre picos imprevistos y paga instancias ociosas."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-03",
+      "title": "Escalar rápido con un primer arranque larguísimo sin pagar instancias ociosas",
+      "statement": "Una aplicación escribe grandes volúmenes de datos en disco en su primer arranque y una instancia nueva tarda veinte minutos en poder atender solicitudes, lo que provoca latencia en cada pico de tráfico. El equipo exige incorporar capacidad en pocos minutos durante los picos y reducir al mínimo el coste de las instancias que esperan, sin sobredimensionar el grupo. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "grupo caliente",
+        "estado detenido",
+        "gancho de lanzamiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una política de pasos con una alarma de CPU y los ajustes escritos a mano",
+            "explanation": "Descartada: exige definir alarmas y ajustes, que el enunciado excluye."
+          },
+          {
+            "id": "b",
+            "text": "Dos políticas de seguimiento de objetivos, ambas sobre la CPU media del grupo",
+            "explanation": "Descartada: cada política debe usar una métrica distinta."
+          },
+          {
+            "id": "c",
+            "text": "Acciones programadas para subir y bajar el grupo a las horas de más carga",
+            "explanation": "Descartada: no reaccionan a la métrica en tiempo real."
+          },
+          {
+            "id": "d",
+            "text": "Dos políticas de seguimiento de objetivos, una con la CPU y otra con ALBRequestCountPerTarget",
+            "explanation": "Es la correcta: escala si cualquiera lo pide y reduce solo si ambas lo permiten."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-04",
+      "title": "Escalar un grupo con dos métricas que se influyen entre sí",
+      "statement": "Un grupo de Auto Scaling sirve un sitio con una fuerte relación entre la CPU y las solicitudes que llegan a cada instancia. El equipo exige añadir instancias en cuanto la CPU media o las solicitudes por destino superen sus objetivos, y retirarlas solo cuando ambas estén por debajo, sin definir alarmas ni ajustes a mano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "seguimiento de objetivos",
+        "varias políticas",
+        "métrica distinta"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Seguimiento de objetivos sobre la CPU media del servicio con capacidad mínima 1",
+            "explanation": "Descartada: no refleja la cola y no baja a cero."
+          },
+          {
+            "id": "b",
+            "text": "Una acción programada que sube y baja las tareas a horas fijas",
+            "explanation": "Descartada: no sigue el trabajo pendiente real de la cola."
+          },
+          {
+            "id": "c",
+            "text": "Seguimiento de objetivos sobre una métrica de trabajo pendiente por tarea y capacidad mínima 0",
+            "explanation": "Es la correcta: sigue la cola y puede llegar a cero tareas."
+          },
+          {
+            "id": "d",
+            "text": "Seguimiento de objetivos con ALBRequestCountPerTarget del balanceador",
+            "explanation": "Descartada: las tareas leen una cola y no hay solicitudes de balanceador."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-05",
+      "title": "Trabajadores de ECS que consumen una cola y deben bajar a cero",
+      "statement": "Un servicio de ECS ejecuta tareas que consumen mensajes de una cola de SQS. El equipo exige que el número de tareas siga el trabajo pendiente de la cola y no la CPU, porque las tareas inactivas apenas la usan, y que el servicio baje a cero tareas cuando no haya mensajes, sin escalado manual. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "backlog por tarea",
+        "SQS",
+        "capacidad mínima"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una política de pasos con alarmas y ajustes que defines tú",
+            "explanation": "Descartada: exige crear alarmas y calcular los ajustes, que se excluyen."
+          },
+          {
+            "id": "b",
+            "text": "Una política de seguimiento de objetivos con la métrica ALBRequestCountPerTarget",
+            "explanation": "Es la correcta: el servicio crea y gestiona alarmas y ajustes por sí mismo."
+          },
+          {
+            "id": "c",
+            "text": "Una acción programada que fija el número de tareas por franjas",
+            "explanation": "Descartada: no mantiene un valor de solicitudes por tarea en tiempo real."
+          },
+          {
+            "id": "d",
+            "text": "Una función de Lambda que cambie el número de tareas cada minuto",
+            "explanation": "Descartada: es código propio y evita el escalado automático gestionado."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-06",
+      "title": "Mantener las solicitudes por tarea en un valor sin definir alarmas",
+      "statement": "Un servicio de ECS con despliegue gradual sirve una API detrás de un Application Load Balancer. El equipo exige mantener el número de solicitudes por tarea cerca de un valor fijo, añadiendo y quitando tareas automáticamente, sin crear alarmas de CloudWatch ni calcular los ajustes de cada paso. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ALBRequestCountPerTarget",
+        "seguimiento de objetivos",
+        "ECS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Se puede escalar hacia fuera cuando la métrica está por debajo del valor objetivo",
+            "explanation": "No cumple: solo escala hacia fuera cuando la métrica supera el objetivo."
+          },
+          {
+            "id": "b",
+            "text": "Durante un despliegue de ECS se desactiva la reducción, pero el aumento de tareas continúa",
+            "explanation": "Cumple: es el comportamiento documentado, salvo con el controlador externo."
+          },
+          {
+            "id": "c",
+            "text": "Una política de seguimiento reduce las tareas cuando faltan datos de la métrica",
+            "explanation": "No cumple: no reduce con datos insuficientes, no los interpreta como poca carga."
+          },
+          {
+            "id": "d",
+            "text": "Varias políticas de seguimiento sobre la misma métrica mejoran la respuesta",
+            "explanation": "No cumple: cada política debe usar una métrica distinta."
+          },
+          {
+            "id": "e",
+            "text": "ALBRequestCountPerTarget no se admite en el tipo de despliegue azul/verde",
+            "explanation": "Cumple: está documentado como no admitido."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-07",
+      "title": "Dos hechos sobre el escalado automático de un servicio de ECS",
+      "statement": "Un equipo de plataforma configura el escalado automático de un servicio de ECS que se despliega varias veces al día y quiere conocer cómo se comporta el seguimiento de objetivos durante los despliegues y con las métricas, antes de fijar las políticas, las capacidades y la estrategia de despliegue. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Application Auto Scaling",
+        "despliegue",
+        "seguimiento de objetivos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Si todos los destinos del grupo fallan, el balanceador enruta a todos ellos sin mirar su estado",
+            "explanation": "Cumple: es el comportamiento de fallo en abierto documentado."
+          },
+          {
+            "id": "b",
+            "text": "Anular el registro de un destino aumenta la cuenta de destinos no sanos",
+            "explanation": "No cumple: disminuye los sanos, pero no aumenta los no sanos."
+          },
+          {
+            "id": "c",
+            "text": "El código de éxito por defecto de la comprobación es cualquiera entre 200 y 299",
+            "explanation": "No cumple: el valor por defecto es solo 200."
+          },
+          {
+            "id": "d",
+            "text": "Las comprobaciones de estado admiten conexiones WebSocket",
+            "explanation": "No cumple: las comprobaciones no admiten WebSockets."
+          },
+          {
+            "id": "e",
+            "text": "Un destino recién registrado debe superar una comprobación para considerarse sano",
+            "explanation": "Cumple: así lo indica la documentación."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-2-quiz-08",
+      "title": "Dos hechos sobre las comprobaciones de estado de un ALB",
+      "statement": "Un equipo ajusta las comprobaciones de estado del grupo de destinos de un Application Load Balancer para que una instancia defectuosa salga de servicio pronto y para entender qué hace el balanceador cuando muchos destinos fallan a la vez, antes de fijar los umbrales y el intervalo de su aplicación crítica. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "umbrales",
+        "fail open",
+        "destinos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "Periodo de gracia",
+            "definition": "Tiempo mínimo que una instancia nueva sigue en servicio antes de terminarla si no está sana"
+          },
+          {
+            "id": "p2",
+            "term": "Gancho de ciclo de vida",
+            "definition": "Pone la instancia en espera, una hora por defecto, para ejecutar una acción antes de seguir"
+          },
+          {
+            "id": "p3",
+            "term": "Grupo caliente",
+            "definition": "Instancias preinicializadas junto al grupo para escalar rápido cuando el arranque es largo"
+          },
+          {
+            "id": "p4",
+            "term": "Seguimiento de objetivos",
+            "definition": "Mantiene una métrica cerca de un valor y gestiona por ti las alarmas de CloudWatch"
+          },
+          {
+            "id": "p5",
+            "term": "ALBRequestCountPerTarget",
+            "definition": "Métrica predefinida: solicitudes medias que recibe cada destino de un Application Load Balancer"
+          },
+          {
+            "id": "p6",
+            "term": "Fail open",
+            "definition": "Si todos los destinos fallan, el balanceador enruta a todos ellos sin mirar su estado"
+          },
+          {
+            "id": "p7",
+            "term": "UnhealthyThresholdCount",
+            "definition": "Fallos consecutivos que dejan un destino fuera de servicio; 2 por defecto"
+          },
+          {
+            "id": "p8",
+            "term": "Actualización de instancias",
+            "definition": "Reemplaza por lotes las instancias del grupo con la nueva plantilla de lanzamiento"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada término con su significado. Si dudas, piensa si se trata de decidir cuándo sustituir una instancia, de cuánto escalar o de a quién enruta el balanceador.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Qué evita sustituir una instancia mientras arranca",
+              "Qué acelera el escalado con arranques largos",
+              "Qué métrica reparte solicitudes por destino",
+              "Qué hace el balanceador si todos los destinos fallan"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u5-3-2-memoria-01",
+      "title": "Autoescalado y salud: término y significado",
+      "statement": "Empareja cada término de escalado y de comprobaciones de estado con lo que significa.",
+      "concepts": [
+        "Auto Scaling",
+        "grupo caliente",
+        "comprobaciones de estado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-3-2-reflexion-01",
+      "title": "Reflexión: cómo harías que una aplicación escale y se recupere sola",
+      "statement": "Elige una aplicación con carga variable (la tuya o una conocida) y escribe un registro breve de decisión, en 5 a 7 líneas:\n\n1) Decisión: qué métrica y objetivo usarías para escalar (por ejemplo CPU, solicitudes por destino o trabajo pendiente de una cola), cómo detectarías una instancia o tarea defectuosa (comprobaciones de EC2, del balanceador o personalizadas), con qué periodo de gracia y si usarías un grupo caliente o un gancho de ciclo de vida.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, escalado por acciones programadas, sobredimensionar el grupo o escalar por CPU un servicio que consume una cola) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (las métricas, los objetivos, las plantillas de lanzamiento, los puntos de control de las actualizaciones, el coste del grupo caliente).\n\n4) Riesgo y comprobación: qué podría fallar (un periodo de gracia corto, un fallo en abierto del balanceador, una reducción bloqueada en un despliegue) y cómo lo comprobarías antes de producción.\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la herramienta, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "Auto Scaling",
+        "comprobaciones de estado",
+        "ECS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-check-grace-period.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html",
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-targettracking.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 19
+    }
+  ]
+}
