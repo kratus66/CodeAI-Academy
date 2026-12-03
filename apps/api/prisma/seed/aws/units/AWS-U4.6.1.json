@@ -1,0 +1,1364 @@
+{
+  "code": "AWS-U4.6.1",
+  "lessons": [
+    {
+      "slug": "aws-u4-6-1-diagnostico-de-red-vpc-flow-logs-reachability-analyzer-y-network-access-analyzer",
+      "title": "Diagnóstico de red: VPC Flow Logs, Reachability Analyzer y Network Access Analyzer",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-vpc-flow-logs",
+          "order": 0,
+          "note": "Qué son los VPC Flow Logs, destinos de publicación y tareas que ayudan a resolver."
+        },
+        {
+          "resourceSlug": "aws-vpc-flow-logs-registros",
+          "order": 1,
+          "note": "Formato del registro: intervalo de agregación, campos disponibles, valores de action y log-status."
+        },
+        {
+          "resourceSlug": "aws-vpc-flow-logs-ejemplos",
+          "order": 2,
+          "note": "Ejemplos reales: ACCEPT y REJECT, NODATA, grupos de seguridad frente a NACL y secuencia de indicadores TCP."
+        },
+        {
+          "resourceSlug": "aws-vpc-flow-logs-limitaciones",
+          "order": 3,
+          "note": "Limitaciones: tráfico que no se registra y configuración inmutable tras crear el flow log."
+        },
+        {
+          "resourceSlug": "aws-vpc-reachability-analyzer",
+          "order": 4,
+          "note": "Qué es Reachability Analyzer y qué casos de uso cubre."
+        },
+        {
+          "resourceSlug": "aws-vpc-reachability-analyzer-funcionamiento",
+          "order": 5,
+          "note": "Cómo funciona Reachability Analyzer: recursos admitidos, componentes de la ruta y consideraciones."
+        },
+        {
+          "resourceSlug": "aws-vpc-network-access-analyzer",
+          "order": 6,
+          "note": "Network Access Analyzer: ámbitos de acceso, MatchPaths, ExcludePaths y hallazgos."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-5",
+          "order": 7,
+          "note": "Dominio 5 de SOA-C03: tareas y habilidades de redes y entrega de contenido."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 8,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Cuando una conexión falla en una VPC, adivinar es lo más caro: grupos de seguridad, NACL, tablas de rutas y gateways pueden bloquear el tráfico, cada uno de forma distinta. AWS ofrece tres herramientas con preguntas distintas: los flow logs muestran el tráfico real que ocurrió, Reachability Analyzer comprueba si un origen concreto llega a un destino concreto y Network Access Analyzer busca accesos que no deberían existir. Esta unidad enseña a elegir la herramienta, a leer un registro de flow log y a deducir de él qué componente rechaza. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Qué responde cada herramienta según la documentación",
+          "items": [
+            "VPC Flow Logs: información del tráfico IP de las interfaces de red; se publica en CloudWatch Logs, S3 o Firehose y no afecta al rendimiento.",
+            "Registro predeterminado (versión 2): version, account-id, interface-id, srcaddr, dstaddr, srcport, dstport, protocol, packets, bytes, start, end, action y log-status.",
+            "Reachability Analyzer: análisis de configuración entre origen y destino; no envía paquetes y, si no hay alcance, identifica el componente que bloquea.",
+            "Network Access Analyzer: ámbitos con MatchPaths y ExcludePaths; los hallazgos son las rutas que coinciden con lo primero y no con lo segundo.",
+            "Límites: un flow log no se edita (se borra y se crea otro) y no registra DNS de Amazon, metadatos, DHCP ni ARP."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Leer un registro: acción y estado",
+          "text": "Cada registro es una cadena de campos separados por espacios que describe un flujo de cinco elementos durante un intervalo de agregación (10 minutos por defecto, 1 minuto como opción y siempre 1 minuto o menos en instancias Nitro). El campo action vale ACCEPT o REJECT; log-status vale OK, NODATA (sin tráfico) o SKIPDATA (registros omitidos). Si un campo no aplica aparece un guion. El protocolo es el número IANA: 6 para TCP, 17 para UDP y 1 para ICMP. La entrega tarda unos 5 minutos en CloudWatch Logs y unos 10 en S3, sin garantía, y no hay datos hasta que haya tráfico."
+        },
+        {
+          "type": "paragraph",
+          "title": "Deducir el componente que rechaza",
+          "text": "Los grupos de seguridad tienen estado y las NACL no. Si la petición aparece como REJECT, la entrada fue rechazada por un grupo de seguridad o por una NACL de entrada. Si la petición es ACCEPT y la respuesta es REJECT, la NACL no permite la respuesta: falta una regla de salida para el puerto efímero del cliente. Si hay ACCEPT en ambos sentidos y la aplicación falla, el problema ya no es de red filtrada: mira rutas, la aplicación o el destino. Para ver la IP original tras un NAT o un balanceador, usa un formato personalizado con pkt-srcaddr y pkt-dstaddr."
+        },
+        {
+          "type": "paragraph",
+          "title": "Analizar la configuración en vez del tráfico",
+          "text": "Reachability Analyzer construye un modelo de la configuración (grupos de seguridad, NACL, tablas de rutas, gateways, balanceadores, interconexiones) y comprueba el alcance entre un origen y un destino de la misma Región; no envía paquetes, no mira la salud de los destinos y solo analiza IPv4. Network Access Analyzer hace lo contrario: parte de requisitos (segmentación, accesibilidad desde Internet, rutas con firewalls o NAT) y lista las rutas que los incumplen. Usa los flow logs para lo que ocurrió, Reachability Analyzer para un par concreto y Network Access Analyzer para auditar."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una petición, tres herramientas",
+          "text": "Petición 1: «Los clientes ven tiempos de espera desde ayer; ¿qué rechaza la VPC?». Es tráfico real: un flow log con action y puertos, leyendo si el REJECT es de la petición o de la respuesta. Petición 2: «¿Llega la instancia A a la base de datos B por 5432 con la configuración actual?». Es un par concreto: Reachability Analyzer. Petición 3: «Demuestra que la VPC de desarrollo no llega a la de producción». Es una auditoría: un ámbito de Network Access Analyzer con MatchPaths de desarrollo a producción. Cada pregunta tiene su herramienta; usar la equivocada produce datos que no responden."
+        },
+        {
+          "type": "code",
+          "title": "Convertir un registro en un objeto",
+          "language": "typescript",
+          "code": "export function parsear(linea: string) {\n  const c = linea.trim().split(/\\s+/);\n  return {\n    origen: c[3],\n    destino: c[4],\n    puertoOrigen: Number(c[5]),\n    puertoDestino: Number(c[6]),\n    protocolo: Number(c[7]),\n    accion: c[12],\n    estado: c[13],\n  };\n}\n\nconst r = parsear(\"2 123456789010 eni-0a1b2c3d4e5f60789 203.0.113.12 10.0.1.10 51514 443 6 12 2200 1432917027 1432917142 ACCEPT OK\");\nconsole.log(r.accion, r.puertoDestino);"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué herramienta responde a cada pregunta",
+          "code": "flowchart TB\n  Q[\"Problema de red en una VPC\"] --> A{\"¿Qué necesito saber?\"}\n  A -->|\"Qué pasó con el tráfico real\"| F[\"VPC Flow Logs: leer action y puertos\"]\n  A -->|\"Si A llega a B con la configuración actual\"| R[\"Reachability Analyzer: señala el bloqueo\"]\n  A -->|\"Qué accesos no deseados existen\"| N[\"Network Access Analyzer: MatchPaths y ExcludePaths\"]\n  F --> D{\"¿El REJECT es la petición o la respuesta?\"}\n  D -->|\"Petición\"| E[\"Grupo de seguridad o NACL de entrada\"]\n  D -->|\"Respuesta tras un ACCEPT\"| S[\"NACL de salida sin regla para el puerto efímero\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: dos herramientas que suenan igual",
+          "text": "Las opciones mezclan Reachability Analyzer y Network Access Analyzer. Fíjate en el verbo: «¿llega A a B?» es Reachability Analyzer (un par), «¿qué accesos no deseados hay?» es Network Access Analyzer (un conjunto) y «¿qué ocurrió?» es un flow log (tráfico real)."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: buscar un flow log para tráfico DNS o de metadatos",
+          "text": "Causa: esperar ver en los registros las consultas al DNS de Amazon o las llamadas a 169.254.169.254. Consecuencia: se concluye que el tráfico no existe cuando simplemente no se registra. Solución: recuerda la lista de tráfico excluido antes de interpretar una ausencia."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: leer solo el REJECT sin buscar su pareja",
+          "text": "Causa: culpar al grupo de seguridad ante cualquier REJECT. Consecuencia: se abren reglas de entrada que no hacían falta y el problema, una NACL de salida, sigue. Solución: busca el ACCEPT previo en sentido contrario: si existe, revisa las reglas de salida de la NACL."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: editar el formato de un flow log",
+          "text": "Causa: intentar añadir campos a un flow log ya creado. Consecuencia: no se puede y se pierde tiempo mientras faltan datos. Solución: crea un flow log nuevo con el formato personalizado y borra el anterior."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir la herramienta de diagnóstico de red adecuada (flow log, Reachability Analyzer o Network Access Analyzer), leer un registro de flow log y deducir qué componente rechaza el tráfico, comprobándolo con el arnés de red. Criterio: las pruebas de los ejercicios pasan y al menos 6 de las 8 preguntas. Esta unidad prepara el examen SOA-C03, dominio 5. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz el ejemplo «una petición, tres herramientas» con tres peticiones nuevas inventadas por ti. Explica con tus palabras el diagrama «Qué herramienta responde a cada pregunta»."
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El rechazo que el diagnóstico no encuentra» y después el laboratorio guiado «Reabrir las respuestas bloqueadas por la NACL»: comprueba con canConnect antes y después de tu cambio. Criterio de paso: las pruebas visibles pasan y conservas los nombres de los valores exportados."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Resuelve el laboratorio autónomo «Reproducir los registros contra el modelo de la VPC» sin mirar las pistas; verifica tanto el caso sin discrepancias como el que sí las tiene."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Si una prueba falla, imprime el objeto que devuelve tu función y compáralo con el registro campo a campo. Pide a una IA que revise tu código y comprueba cada afirmación suya con el arnés antes de aceptarla."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: el orden de los campos del registro predeterminado, qué indican ACCEPT, REJECT y NODATA, qué tráfico no se registra y en qué se diferencian las dos herramientas de análisis. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una VPC tiene tres subredes y una aplicación falla solo a ciertas horas. Decide dónde activas el flow log, con qué destino y formato, y cuándo usas Reachability Analyzer. Pregunta de cierre: ¿por qué un flow log no sustituye a un análisis de alcanzabilidad?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Información sobre el tráfico IP desde y hacia las interfaces de red de la VPC. Se publica en CloudWatch Logs, en Amazon S3 o en Amazon Data Firehose. Los datos se recogen fuera de la ruta del tráfico, así que no afectan al rendimiento ni a la latencia, y crear o borrar un flow log no supone riesgo para la red."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-1-tarjeta-01",
+      "title": "Tarjeta: qué captura un flow log",
+      "statement": "¿Qué captura VPC Flow Logs y a dónde se publica?",
+      "concepts": [
+        "VPC Flow Logs",
+        "destinos de publicación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Versión 2, en este orden: version, account-id, interface-id, srcaddr, dstaddr, srcport, dstport, protocol, packets, bytes, start, end, action y log-status. No se puede cambiar el formato predeterminado. Con un formato personalizado eliges los campos y su orden (al menos uno), por ejemplo vpc-id, subnet-id, tcp-flags, pkt-srcaddr o pkt-dstaddr."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-1-tarjeta-02",
+      "title": "Tarjeta: campos del registro",
+      "statement": "¿Qué campos trae el registro predeterminado de un flow log y en qué orden?",
+      "concepts": [
+        "registro predeterminado",
+        "formato personalizado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "action vale ACCEPT cuando el tráfico se permitió y REJECT cuando no, por ejemplo por un grupo de seguridad, una NACL o paquetes que llegan tras cerrarse la conexión. log-status vale OK si se registra con normalidad, NODATA si no hubo tráfico en el intervalo y SKIPDATA si se omitieron registros por capacidad o error. Los campos no aplicables muestran un guion."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-1-tarjeta-03",
+      "title": "Tarjeta: action y log-status",
+      "statement": "¿Qué indican action y log-status en un registro?",
+      "concepts": [
+        "ACCEPT y REJECT",
+        "NODATA"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los grupos de seguridad tienen estado: la respuesta a tráfico permitido se permite aunque no haya regla. Las NACL no lo tienen: la respuesta se evalúa con sus reglas de salida. Por eso un ping permitido a la entrada puede dar un ACCEPT de ida y un REJECT de vuelta si la NACL no permite ICMP de salida; si el grupo de seguridad rechaza la entrada, solo hay un REJECT."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-1-tarjeta-04",
+      "title": "Tarjeta: seguridad con y sin estado",
+      "statement": "¿Cómo se ve en un flow log la diferencia entre un grupo de seguridad y una NACL?",
+      "concepts": [
+        "sin estado",
+        "REJECT de retorno"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El intervalo máximo de agregación es de 10 minutos por defecto y puede fijarse en 1 minuto; con instancias Nitro siempre es de 1 minuto o menos. Tras el intervalo, la entrega suele tardar unos 5 minutos en CloudWatch Logs y unos 10 en S3, sin garantía. Además, no verás datos hasta que haya tráfico activo, y la configuración de un flow log no se puede cambiar: se borra y se crea de nuevo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-1-tarjeta-05",
+      "title": "Tarjeta: intervalo y entrega",
+      "statement": "¿Cuándo aparecen los registros de un flow log y qué intervalo de agregación tienen?",
+      "concepts": [
+        "intervalo de agregación",
+        "configuración inmutable"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "No se registra el tráfico hacia el servidor DNS de Amazon (sí si usas tu propio DNS), el de la activación de licencias de Windows, el de 169.254.169.254 (metadatos) y 169.254.169.123 (hora), DHCP, ARP, el tráfico hacia el router por defecto de la VPC y el del origen de un espejo de tráfico. Si falta un flujo, comprueba antes si es de esta lista."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-1-tarjeta-06",
+      "title": "Tarjeta: tráfico que no se registra",
+      "statement": "¿Qué tráfico no aparece en un flow log?",
+      "concepts": [
+        "limitaciones",
+        "tráfico no registrado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Reachability Analyzer comprueba si un origen concreto llega a un destino concreto: modela la configuración sin enviar paquetes y, si no llega, señala el componente que bloquea. Network Access Analyzer busca accesos no deseados: defines un ámbito con MatchPaths y ExcludePaths y obtiene como hallazgos las rutas que coinciden. Los flow logs, en cambio, muestran el tráfico real que ya ocurrió."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-1-tarjeta-07",
+      "title": "Tarjeta: herramientas de análisis",
+      "statement": "¿En qué se diferencian Reachability Analyzer y Network Access Analyzer?",
+      "concepts": [
+        "Reachability Analyzer",
+        "Network Access Analyzer"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Registros en el formato predeterminado de VPC Flow Logs (versión 2):\n// version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status\nexport const REGISTROS = [\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 203.0.113.12 10.0.1.10 51514 443 6 12 2200 1432917027 1432917142 ACCEPT OK\",\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 10.0.1.10 203.0.113.12 443 51514 6 11 9400 1432917030 1432917142 REJECT OK\",\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 198.51.100.7 10.0.1.10 40022 8080 6 3 180 1432917040 1432917100 REJECT OK\",\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 - - - - - - - 1432917200 1432917260 - NODATA\",\n];\n\nexport interface Registro {\n  interfaz: string;\n  origen: string;\n  destino: string;\n  puertoOrigen: number;\n  puertoDestino: number;\n  protocolo: number;\n  accion: string;\n  estado: string;\n}\n\nexport function parsear(linea: string): Registro {\n  const c = linea.trim().split(/\\s+/);\n  return {\n    interfaz: c[2],\n    origen: c[3],\n    destino: c[4],\n    puertoOrigen: Number(c[5]),\n    puertoDestino: Number(c[6]),\n    protocolo: Number(c[7]),\n    accion: c[13],\n    estado: c[14],\n  };\n}\n\nexport function rechazos(lineas: string[]): Registro[] {\n  return lineas.map(parsear).filter((r) => r.accion === \"REJECT\");\n}\n\n// Devuelve \"nacl-salida\" si un REJECT es la respuesta a un ACCEPT previo (la NACL no tiene estado),\n// \"entrada\" si el REJECT es la petición misma y \"sin-rechazos\" si no hay ninguno.\nexport function diagnosticar(lineas: string[]): string {\n  const todos = lineas.map(parsear);\n  const malos = todos.filter((r) => r.accion === \"REJECT\");\n  if (malos.length === 0) return \"sin-rechazos\";\n  for (const rej of malos) {\n    const pareja = todos.find(\n      (p) =>\n        p.accion === \"ACCEPT\" &&\n        p.origen === rej.origen &&\n        p.destino === rej.destino &&\n        p.puertoOrigen === rej.puertoOrigen &&\n        p.puertoDestino === rej.puertoDestino,\n    );\n    if (pareja) return \"nacl-salida\";\n  }\n  return \"entrada\";\n}\n",
+      "solution": {
+        "code": "// Registros en el formato predeterminado de VPC Flow Logs (versión 2):\n// version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status\nexport const REGISTROS = [\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 203.0.113.12 10.0.1.10 51514 443 6 12 2200 1432917027 1432917142 ACCEPT OK\",\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 10.0.1.10 203.0.113.12 443 51514 6 11 9400 1432917030 1432917142 REJECT OK\",\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 198.51.100.7 10.0.1.10 40022 8080 6 3 180 1432917040 1432917100 REJECT OK\",\n  \"2 123456789010 eni-0a1b2c3d4e5f60789 - - - - - - - 1432917200 1432917260 - NODATA\",\n];\n\nexport interface Registro {\n  interfaz: string;\n  origen: string;\n  destino: string;\n  puertoOrigen: number;\n  puertoDestino: number;\n  protocolo: number;\n  accion: string;\n  estado: string;\n}\n\nexport function parsear(linea: string): Registro {\n  const c = linea.trim().split(/\\s+/);\n  return {\n    interfaz: c[2],\n    origen: c[3],\n    destino: c[4],\n    puertoOrigen: Number(c[5]),\n    puertoDestino: Number(c[6]),\n    protocolo: Number(c[7]),\n    accion: c[12],\n    estado: c[13],\n  };\n}\n\nexport function rechazos(lineas: string[]): Registro[] {\n  return lineas.map(parsear).filter((r) => r.accion === \"REJECT\");\n}\n\n// Devuelve \"nacl-salida\" si un REJECT es la respuesta a un ACCEPT previo (la NACL no tiene estado),\n// \"entrada\" si el REJECT es la petición misma y \"sin-rechazos\" si no hay ninguno.\nexport function diagnosticar(lineas: string[]): string {\n  const todos = lineas.map(parsear);\n  const malos = todos.filter((r) => r.accion === \"REJECT\");\n  if (malos.length === 0) return \"sin-rechazos\";\n  for (const rej of malos) {\n    const pareja = todos.find(\n      (p) =>\n        p.accion === \"ACCEPT\" &&\n        p.origen === rej.destino &&\n        p.destino === rej.origen &&\n        p.puertoOrigen === rej.puertoDestino &&\n        p.puertoDestino === rej.puertoOrigen,\n    );\n    if (pareja) return \"nacl-salida\";\n  }\n  return \"entrada\";\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Imprime `parsear(REGISTROS[0])`. ¿Qué valor tiene `accion`? Cuenta los campos del registro predeterminado: la acción va justo antes del estado del registro."
+        },
+        {
+          "level": 2,
+          "text": "Hay dos defectos: los índices de `accion` y `estado` están desplazados un lugar, y la pareja de una respuesta es el registro con origen y destino (y puertos) intercambiados, no el mismo."
+        },
+        {
+          "level": 3,
+          "text": "Usa c[12] para la acción y c[13] para el estado. En `diagnosticar`, la pareja cumple p.origen === rej.destino, p.destino === rej.origen, p.puertoOrigen === rej.puertoDestino y p.puertoDestino === rej.puertoOrigen."
+        }
+      ],
+      "tests": [
+        {
+          "name": "parsear lee bien la acción y el estado",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const r = parsear(REGISTROS[0]);\nassert.strictEqual(r.accion, \"ACCEPT\");\nassert.strictEqual(r.estado, \"OK\");\nassert.strictEqual(r.puertoDestino, 443);\nassert.strictEqual(r.protocolo, 6);"
+          }
+        },
+        {
+          "name": "rechazos devuelve los dos REJECT",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const m = rechazos(REGISTROS);\nassert.strictEqual(m.length, 2);\nassert.deepStrictEqual(m.map((r) => r.origen), [\"10.0.1.10\", \"198.51.100.7\"]);"
+          }
+        },
+        {
+          "name": "la respuesta rechazada tras un ACCEPT apunta a la NACL de salida",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(diagnosticar(REGISTROS.slice(0, 2)), \"nacl-salida\");"
+          }
+        },
+        {
+          "name": "un rechazo sin petición aceptada apunta a la entrada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(diagnosticar([REGISTROS[2], REGISTROS[3]]), \"entrada\");"
+          }
+        },
+        {
+          "name": "sin REJECT no hay rechazos y NODATA se ignora",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(diagnosticar([REGISTROS[0], REGISTROS[3]]), \"sin-rechazos\");\nassert.deepStrictEqual(rechazos([REGISTROS[3]]), []);\nassert.strictEqual(parsear(REGISTROS[3]).estado, \"NODATA\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-6-1-debug-01",
+      "title": "El rechazo que el diagnóstico no encuentra",
+      "statement": "Un servidor web (10.0.1.10) deja de responder por HTTPS a un cliente de Internet (203.0.113.12). Solo tienes los registros del flow log en formato predeterminado: `REGISTROS` contiene una petición ACCEPT, una respuesta REJECT, un rechazo de una petición al puerto 8080 y un registro NODATA. El código inicial exporta `parsear`, `rechazos` y `diagnosticar`, pero no encuentra ningún rechazo y nunca concluye que la causa es la NACL. Corrige las posiciones de los campos (action es el campo 13, log-status el 14, empezando a contar en 1) y la búsqueda de la petición ACCEPT que corresponde a la respuesta REJECT (origen y destino, y puertos, invertidos). `diagnosticar` debe devolver `\"nacl-salida\"` si un REJECT es la respuesta a un ACCEPT, `\"entrada\"` si solo hay peticiones rechazadas y `\"sin-rechazos\"` si no hay ningún REJECT.",
+      "concepts": [
+        "VPC Flow Logs",
+        "REJECT",
+        "NACL sin estado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Modelo de la VPC del servidor web (subred pública) para el arnés de red.\nexport const vpc = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    {\n      id: \"subnet-publica\",\n      cidr: \"10.0.1.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n        { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" },\n      ],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 22, toPort: 22, cidr: \"198.51.100.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n      ],\n    },\n  ],\n  securityGroups: [\n    {\n      id: \"sg-web\",\n      rules: [\n        { direction: \"inbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", protocol: \"tcp\", fromPort: 22, toPort: 22, cidr: \"198.51.100.0/24\" },\n        { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" },\n      ],\n    },\n  ],\n};\n",
+      "solution": {
+        "code": "// Modelo de la VPC del servidor web (subred pública) para el arnés de red.\nexport const vpc = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    {\n      id: \"subnet-publica\",\n      cidr: \"10.0.1.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n        { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" },\n      ],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 22, toPort: 22, cidr: \"198.51.100.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n      ],\n    },\n  ],\n  securityGroups: [\n    {\n      id: \"sg-web\",\n      rules: [\n        { direction: \"inbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", protocol: \"tcp\", fromPort: 22, toPort: 22, cidr: \"198.51.100.0/24\" },\n        { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" },\n      ],\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Llama a canConnect con origen 203.0.113.12 hacia 10.0.1.10 por tcp/443 y lee `reason`: ¿qué NACL deniega y en qué sentido?"
+        },
+        {
+          "level": 2,
+          "text": "La respuesta sale hacia el puerto efímero del cliente, no hacia el 443. La NACL de salida debe permitir ese rango de puertos."
+        },
+        {
+          "level": 3,
+          "text": "Sustituye la regla de salida 100 por tcp con fromPort 1024 y toPort 65535 hacia 0.0.0.0/0. No toques las reglas de entrada."
+        }
+      ],
+      "tests": [
+        {
+          "name": "un cliente de Internet llega por HTTPS",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"203.0.113.12\" }, to: { ip: \"10.0.1.10\", securityGroups: [\"sg-web\"] }, protocol: \"tcp\", port: 443 });\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "la oficina entra por SSH",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"198.51.100.20\" }, to: { ip: \"10.0.1.10\", securityGroups: [\"sg-web\"] }, protocol: \"tcp\", port: 22 });\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "la respuesta con otro puerto efímero también vuelve",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"203.0.113.12\" }, to: { ip: \"10.0.1.10\", securityGroups: [\"sg-web\"] }, protocol: \"tcp\", port: 443, clientPort: 61000 });\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "SSH desde otro punto de Internet sigue bloqueado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"203.0.113.12\" }, to: { ip: \"10.0.1.10\", securityGroups: [\"sg-web\"] }, protocol: \"tcp\", port: 22 });\nassert.strictEqual(r.allowed, false);"
+          }
+        },
+        {
+          "name": "no se abren otros puertos de entrada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "for (const p of [80, 3306, 8080]) {\n  const r = aws.network.canConnect(vpc as never, { from: { ip: \"203.0.113.12\" }, to: { ip: \"10.0.1.10\", securityGroups: [\"sg-web\"] }, protocol: \"tcp\", port: p });\n  assert.strictEqual(r.allowed, false, String(p));\n}"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u4-6-1-lab-guiado-01",
+      "title": "Reabrir las respuestas bloqueadas por la NACL",
+      "statement": "El servidor web `10.0.1.10` (subred `subnet-publica`, grupo de seguridad `sg-web`) debe atender HTTPS (tcp/443) desde cualquier punto de Internet y SSH (tcp/22) solo desde la oficina `198.51.100.0/24`. Los flow logs muestran ACCEPT en las peticiones y REJECT en las respuestas: la NACL no tiene estado y su única regla de salida solo permite el puerto 443. El código inicial exporta el modelo `vpc` para el arnés de red; corrige las reglas de la NACL con `aws.network.canConnect` (el arnés usa el puerto efímero 49152 por defecto para la respuesta, y acepta `clientPort`). Mantén el SSH limitado a la oficina y no abras otros puertos de entrada.",
+      "concepts": [
+        "NACL sin estado",
+        "puertos efímeros",
+        "arnés de red"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Convierte un registro de VPC Flow Logs (formato predeterminado, versión 2) en una conexión del arnés\n// de red y devuelve la decisión del modelo.\n//   protocolo 6 = tcp, 17 = udp, 1 = icmp; cualquier otro lanza Error(\"Protocolo no soportado: N\").\n//   puerto = dstport del registro; clientPort = srcport del registro.\n//   grupos asigna a cada IP los security groups de su interfaz (las IP de Internet no tienen).\nexport function reproducir(modelo: unknown, grupos: Record<string, string[]>, linea: string): { allowed: boolean; reason: string } {\n  return { allowed: true, reason: \"pendiente\" };\n}\n\n// Compara cada registro con la decisión del modelo. Ignora los registros sin acción (\"-\").\n// Devuelve una entrada por discrepancia: { linea (desde 1), registro, accion, modelo: \"ACCEPT\" | \"REJECT\", motivo }.\nexport function verificar(modelo: unknown, grupos: Record<string, string[]>, lineas: string[]) {\n  return [] as { linea: number; registro: string; accion: string; modelo: string; motivo: string }[];\n}\n",
+      "solution": {
+        "code": "const PROTOCOLOS: Record<number, \"tcp\" | \"udp\" | \"icmp\"> = { 6: \"tcp\", 17: \"udp\", 1: \"icmp\" };\n\n// Convierte un registro de VPC Flow Logs (formato predeterminado, versión 2) en una conexión del arnés\n// de red y devuelve la decisión del modelo.\nexport function reproducir(modelo: unknown, grupos: Record<string, string[]>, linea: string): { allowed: boolean; reason: string } {\n  const c = linea.trim().split(/\\s+/);\n  const protocolo = PROTOCOLOS[Number(c[7])];\n  if (!protocolo) throw new Error(`Protocolo no soportado: ${c[7]}`);\n  const r = aws.network.canConnect(modelo as never, {\n    from: { ip: c[3], securityGroups: grupos[c[3]] },\n    to: { ip: c[4], securityGroups: grupos[c[4]] },\n    protocol: protocolo,\n    port: Number(c[6]),\n    clientPort: Number(c[5]),\n  });\n  return { allowed: r.allowed, reason: r.reason };\n}\n\n// Compara cada registro con la decisión del modelo. Ignora los registros sin acción (\"-\").\nexport function verificar(modelo: unknown, grupos: Record<string, string[]>, lineas: string[]) {\n  const fuera: { linea: number; registro: string; accion: string; modelo: string; motivo: string }[] = [];\n  lineas.forEach((registro, i) => {\n    const accion = registro.trim().split(/\\s+/)[12];\n    if (accion !== \"ACCEPT\" && accion !== \"REJECT\") return;\n    const d = reproducir(modelo, grupos, registro);\n    const modeloAccion = d.allowed ? \"ACCEPT\" : \"REJECT\";\n    if (modeloAccion !== accion) fuera.push({ linea: i + 1, registro, accion, modelo: modeloAccion, motivo: d.reason });\n  });\n  return fuera;\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "reproducir permite una petición HTTPS legítima",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"subnet-web\", cidr: \"10.0.1.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.2.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" },\n      ] },\n    { id: \"subnet-datos\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.1.0/24\" },\n      ] },\n  ],\n  securityGroups: [\n    { id: \"sg-web\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-datos\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n  ],\n};\nconst grupos = { \"10.0.1.10\": [\"sg-web\"], \"10.0.2.20\": [\"sg-datos\"] };\nconst base = \"2 123456789010 eni-0a1b2c3d4e5f60789\";\nconst reg = (o: string, d: string, po: number, pd: number, proto: number, acc: string) => `${base} ${o} ${d} ${po} ${pd} ${proto} 10 840 1432917027 1432917142 ${acc} OK`;\nconst r = reproducir(modelo, grupos, reg(\"203.0.113.12\", \"10.0.1.10\", 51514, 443, 6, \"ACCEPT\"));\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "reproducir rechaza Internet hacia la base de datos",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"subnet-web\", cidr: \"10.0.1.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.2.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" },\n      ] },\n    { id: \"subnet-datos\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.1.0/24\" },\n      ] },\n  ],\n  securityGroups: [\n    { id: \"sg-web\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-datos\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n  ],\n};\nconst grupos = { \"10.0.1.10\": [\"sg-web\"], \"10.0.2.20\": [\"sg-datos\"] };\nconst base = \"2 123456789010 eni-0a1b2c3d4e5f60789\";\nconst reg = (o: string, d: string, po: number, pd: number, proto: number, acc: string) => `${base} ${o} ${d} ${po} ${pd} ${proto} 10 840 1432917027 1432917142 ${acc} OK`;\nconst r = reproducir(modelo, grupos, reg(\"203.0.113.12\", \"10.0.2.20\", 51600, 3306, 6, \"REJECT\"));\nassert.strictEqual(r.allowed, false);\nassert.ok(r.reason.length > 0);"
+          }
+        },
+        {
+          "name": "verificar no devuelve nada cuando el modelo explica los registros",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"subnet-web\", cidr: \"10.0.1.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.2.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" },\n      ] },\n    { id: \"subnet-datos\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.1.0/24\" },\n      ] },\n  ],\n  securityGroups: [\n    { id: \"sg-web\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-datos\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n  ],\n};\nconst grupos = { \"10.0.1.10\": [\"sg-web\"], \"10.0.2.20\": [\"sg-datos\"] };\nconst base = \"2 123456789010 eni-0a1b2c3d4e5f60789\";\nconst reg = (o: string, d: string, po: number, pd: number, proto: number, acc: string) => `${base} ${o} ${d} ${po} ${pd} ${proto} 10 840 1432917027 1432917142 ${acc} OK`;\nconst lineas = [\n  reg(\"203.0.113.12\", \"10.0.1.10\", 51514, 443, 6, \"ACCEPT\"),\n  reg(\"203.0.113.12\", \"10.0.2.20\", 51600, 3306, 6, \"REJECT\"),\n  reg(\"10.0.1.10\", \"10.0.2.20\", 40000, 3306, 6, \"ACCEPT\"),\n];\nassert.deepStrictEqual(verificar(modelo, grupos, lineas), []);"
+          }
+        },
+        {
+          "name": "verificar señala un ACCEPT que el modelo no permite",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"subnet-web\", cidr: \"10.0.1.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.2.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" },\n      ] },\n    { id: \"subnet-datos\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.1.0/24\" },\n      ] },\n  ],\n  securityGroups: [\n    { id: \"sg-web\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-datos\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n  ],\n};\nconst grupos = { \"10.0.1.10\": [\"sg-web\"], \"10.0.2.20\": [\"sg-datos\"] };\nconst base = \"2 123456789010 eni-0a1b2c3d4e5f60789\";\nconst reg = (o: string, d: string, po: number, pd: number, proto: number, acc: string) => `${base} ${o} ${d} ${po} ${pd} ${proto} 10 840 1432917027 1432917142 ${acc} OK`;\nconst lineas = [\n  reg(\"203.0.113.12\", \"10.0.1.10\", 51514, 443, 6, \"ACCEPT\"),\n  reg(\"10.0.1.10\", \"10.0.2.20\", 40000, 5432, 6, \"ACCEPT\"),\n];\nconst d = verificar(modelo, grupos, lineas);\nassert.strictEqual(d.length, 1);\nassert.strictEqual(d[0].linea, 2);\nassert.strictEqual(d[0].accion, \"ACCEPT\");\nassert.strictEqual(d[0].modelo, \"REJECT\");\nassert.ok(d[0].motivo.length > 0);\nassert.strictEqual(d[0].registro, lineas[1]);"
+          }
+        },
+        {
+          "name": "verificar ignora NODATA y un protocolo desconocido en reproducir lanza",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"subnet-web\", cidr: \"10.0.1.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.2.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" },\n      ] },\n    { id: \"subnet-datos\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.1.0/24\" },\n      ] },\n  ],\n  securityGroups: [\n    { id: \"sg-web\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-datos\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n  ],\n};\nconst grupos = { \"10.0.1.10\": [\"sg-web\"], \"10.0.2.20\": [\"sg-datos\"] };\nconst base = \"2 123456789010 eni-0a1b2c3d4e5f60789\";\nconst reg = (o: string, d: string, po: number, pd: number, proto: number, acc: string) => `${base} ${o} ${d} ${po} ${pd} ${proto} 10 840 1432917027 1432917142 ${acc} OK`;\nconst nodata = base + \" - - - - - - - 1432917200 1432917260 - NODATA\";\nassert.deepStrictEqual(verificar(modelo, grupos, [nodata]), []);\nassert.throws(() => reproducir(modelo, grupos, reg(\"203.0.113.12\", \"10.0.1.10\", 0, 0, 47, \"ACCEPT\")), /Protocolo no soportado: 47/);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u4-6-1-lab-autonomo-01",
+      "title": "Reproducir los registros contra el modelo de la VPC",
+      "statement": "Quieres comprobar si la configuración que tienes en mente explica lo que dicen los flow logs, al estilo de un análisis de alcanzabilidad. Escribe `reproducir(modelo, grupos, linea)`: lee un registro predeterminado (versión 2), lo convierte en una petición de `aws.network.canConnect` (origen srcaddr, destino dstaddr, puerto dstport, `clientPort` srcport, protocolo 6 = tcp, 17 = udp y 1 = icmp, y los grupos de seguridad de cada IP según `grupos`) y devuelve `{ allowed, reason }`; con otro protocolo lanza `Error(\"Protocolo no soportado: N\")`. Después escribe `verificar(modelo, grupos, lineas)`, que ignora los registros cuya acción sea `-` y devuelve una entrada `{ linea, registro, accion, modelo, motivo }` por cada registro cuya acción (ACCEPT o REJECT) no coincide con la decisión del modelo; `linea` cuenta desde 1.",
+      "concepts": [
+        "Flow Logs",
+        "validación de la configuración",
+        "discrepancias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La NACL de la subred no permite el ICMP de salida",
+            "explanation": "Es la correcta: no tiene estado y evalúa la respuesta con sus reglas de salida."
+          },
+          {
+            "id": "b",
+            "text": "El grupo de seguridad deniega la respuesta de la instancia",
+            "explanation": "Descartada: tiene estado y permite las respuestas a tráfico permitido."
+          },
+          {
+            "id": "c",
+            "text": "El flow log se ha creado con el intervalo de 10 minutos",
+            "explanation": "Descartada: el intervalo agrega registros, no genera rechazos."
+          },
+          {
+            "id": "d",
+            "text": "La instancia no tiene una dirección IP privada asignada",
+            "explanation": "Descartada: sin IP privada no habría un ACCEPT de entrada."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-01",
+      "title": "ACCEPT de ida y REJECT de vuelta",
+      "statement": "Un flow log muestra un ACCEPT para un ping entrante a una instancia y un REJECT para la respuesta saliente. El grupo de seguridad permite ICMP de entrada. ¿Cuál es la causa MÁS probable?",
+      "concepts": [
+        "NACL sin estado",
+        "VPC Flow Logs"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un flow log en la VPC con el intervalo de un minuto",
+            "explanation": "Descartada: muestra tráfico que ya ocurrió, no analiza una ruta hipotética."
+          },
+          {
+            "id": "b",
+            "text": "Un ámbito de Network Access Analyzer sobre toda la VPC",
+            "explanation": "Descartada: busca accesos no deseados, no comprueba un par concreto."
+          },
+          {
+            "id": "c",
+            "text": "Un espejo de tráfico desde la interfaz de la instancia de origen",
+            "explanation": "Descartada: copia paquetes reales, no modela la configuración."
+          },
+          {
+            "id": "d",
+            "text": "Un análisis de Reachability Analyzer entre las dos instancias",
+            "explanation": "Es la correcta: modela la configuración y señala el componente que bloquea."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-02",
+      "title": "Comprobar el alcance sin enviar tráfico",
+      "statement": "Un equipo quiere saber, sin enviar paquetes, si una instancia de una subred llega por tcp/5432 a otra de la misma VPC y, si no llega, qué componente lo impide. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Reachability Analyzer",
+        "análisis de configuración"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un análisis de Reachability Analyzer por cada interfaz de red",
+            "explanation": "Descartada: comprueba un par de recursos cada vez y no audita el conjunto."
+          },
+          {
+            "id": "b",
+            "text": "Un flow log con todos los campos activos en cada subred",
+            "explanation": "Descartada: solo muestra el tráfico que ocurrió, no las rutas posibles."
+          },
+          {
+            "id": "c",
+            "text": "Un ámbito de Network Access Analyzer: MatchPaths desde el gateway y ExcludePaths hacia los web",
+            "explanation": "Es la correcta: los hallazgos son las rutas que coinciden con lo primero y no con lo segundo."
+          },
+          {
+            "id": "d",
+            "text": "Una revisión manual de las reglas de salida de las NACL",
+            "explanation": "Descartada: no descubre las rutas completas de entrada desde el gateway."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-03",
+      "title": "Accesos desde Internet que no son los servidores web",
+      "statement": "Una auditoría pide listar las rutas de red desde un internet gateway hasta interfaces de red, salvo las de los servidores web que sí deben ser públicos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Network Access Analyzer",
+        "ExcludePaths"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Permiten cambiar el formato del registro sin crear otro flow log",
+            "explanation": "No cumple: la configuración no se modifica: hay que borrarlo y crearlo."
+          },
+          {
+            "id": "b",
+            "text": "Se recogen fuera de la ruta del tráfico y no afectan al rendimiento",
+            "explanation": "Cumple: así crear o borrar un flow log no tiene riesgo para la red."
+          },
+          {
+            "id": "c",
+            "text": "Guardan el contenido de los paquetes para inspeccionarlo después",
+            "explanation": "No cumple: registran metadatos del flujo, no el contenido de los paquetes."
+          },
+          {
+            "id": "d",
+            "text": "Entregan cada registro en tiempo real a CloudWatch Logs",
+            "explanation": "No cumple: hay un intervalo de agregación y una entrega de varios minutos."
+          },
+          {
+            "id": "e",
+            "text": "No registran el tráfico hacia el servidor DNS de Amazon ni el de metadatos",
+            "explanation": "Cumple: esas consultas están excluidas de los registros."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-04",
+      "title": "Dos hechos sobre VPC Flow Logs",
+      "statement": "Un técnico revisa lo que puede esperar de VPC Flow Logs. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "VPC Flow Logs",
+        "limitaciones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear un flow log nuevo con formato personalizado que incluya vpc-id y borrar el anterior",
+            "explanation": "Es la correcta: la configuración y el formato no se pueden editar."
+          },
+          {
+            "id": "b",
+            "text": "Editar el formato del flow log existente desde la consola",
+            "explanation": "Descartada: no se admite cambiar el formato tras crearlo."
+          },
+          {
+            "id": "c",
+            "text": "Esperar a la siguiente versión del formato predeterminado",
+            "explanation": "Descartada: el formato predeterminado no se puede cambiar."
+          },
+          {
+            "id": "d",
+            "text": "Pedir a CloudWatch Logs que añada el campo al publicar los registros",
+            "explanation": "Descartada: el servicio de destino no añade campos al registro."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-05",
+      "title": "Añadir un campo a un flow log existente",
+      "statement": "Un flow log con el formato predeterminado no incluye el campo vpc-id que necesita el equipo de análisis. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "formato personalizado",
+        "configuración inmutable"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El grupo de seguridad rechazó todo el tráfico de la interfaz",
+            "explanation": "Descartada: un rechazo aparece como REJECT con direcciones y puertos."
+          },
+          {
+            "id": "b",
+            "text": "Se omitieron registros por una limitación de capacidad interna",
+            "explanation": "Descartada: eso es SKIPDATA, no NODATA."
+          },
+          {
+            "id": "c",
+            "text": "El flow log está mal configurado y hay que recrearlo",
+            "explanation": "Descartada: NODATA es un estado normal y no indica un error de configuración."
+          },
+          {
+            "id": "d",
+            "text": "No hubo tráfico hacia o desde la interfaz durante el intervalo",
+            "explanation": "Es la correcta: NODATA indica un intervalo sin tráfico en esa interfaz."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-06",
+      "title": "Un registro con guiones y NODATA",
+      "statement": "Un registro de flow log muestra guiones en las direcciones y los puertos, y NODATA en log-status. ¿Cuál es la interpretación MÁS adecuada?",
+      "concepts": [
+        "log-status",
+        "NODATA"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Origen y destino deben estar en la misma Región",
+            "explanation": "Cumple: es un requisito para poder analizar la ruta entre ellos."
+          },
+          {
+            "id": "b",
+            "text": "Analiza también las direcciones IPv6 de los recursos",
+            "explanation": "No cumple: solo admite recursos con dirección IPv4."
+          },
+          {
+            "id": "c",
+            "text": "Analiza el modelo de la configuración y no envía paquetes",
+            "explanation": "Cumple: no analiza el plano de datos ni el tráfico real."
+          },
+          {
+            "id": "d",
+            "text": "Puede analizar rutas entre dos Regiones sin una conexión",
+            "explanation": "No cumple: origen y destino deben estar en la misma Región."
+          },
+          {
+            "id": "e",
+            "text": "Tiene en cuenta si los destinos registrados están sanos",
+            "explanation": "No cumple: no considera la salud de los destinos registrados."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-07",
+      "title": "Dos consideraciones de Reachability Analyzer",
+      "statement": "Un equipo planifica usar Reachability Analyzer en sus VPC. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Reachability Analyzer",
+        "consideraciones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Cambiar el intervalo de agregación a un minuto",
+            "explanation": "Descartada: afecta a la frecuencia de los registros, no a sus direcciones."
+          },
+          {
+            "id": "b",
+            "text": "Un formato personalizado que incluya pkt-srcaddr y pkt-dstaddr",
+            "explanation": "Es la correcta: estos campos muestran la IP del paquete original."
+          },
+          {
+            "id": "c",
+            "text": "Leer solo el campo srcaddr del formato predeterminado",
+            "explanation": "Descartada: puede mostrar la dirección de la interfaz y no la del paquete."
+          },
+          {
+            "id": "d",
+            "text": "Activar el campo log-status con el valor OK en el flow log",
+            "explanation": "Descartada: indica el estado del registro, no una dirección."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-1-quiz-08",
+      "title": "La IP original tras un NAT gateway",
+      "statement": "Se analiza un flow log de la interfaz de un NAT gateway y se quiere ver la dirección original de la instancia que originó el tráfico, no la de la propia interfaz. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "pkt-srcaddr",
+        "formato personalizado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-6-1-reflexion-01",
+      "title": "Reflexión: cómo diagnosticarías tiempos de espera intermitentes",
+      "statement": "Una aplicación en una subred privada tiene tiempos de espera intermitentes al hablar con una base de datos en otra subred. Escribe un registro breve de decisión sobre cómo lo diagnosticarías, en 5 a 7 líneas:\n\n1) Decisión: qué herramienta usas primero (Reachability Analyzer para comprobar la configuración, un flow log para ver el tráfico real o ambas), con qué alcance (interfaz, subred o VPC) y qué formato de registro eliges.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, activar un flow log en toda la VPC con todos los campos desde el primer momento) y por qué no la eliges.\n\n3) Consecuencia: qué asumes (el costo de publicar registros, el retraso de entrega de varios minutos o que Reachability Analyzer no ve el tráfico real) y cómo lo mitigas.\n\n4) Evidencia: qué dato concreto te confirma o descarta la hipótesis (por ejemplo, un REJECT en la respuesta tras un ACCEPT, o un análisis que señala una NACL).\n\n5) Revisión: cuándo volverías a decidir y qué cambio de la red lo motivaría.\n\nCriterio: una decisión justificada en un dato del problema, una alternativa descartada con motivo, un costo asumido y una evidencia concreta.",
+      "concepts": [
+        "VPC Flow Logs",
+        "Reachability Analyzer",
+        "NACL y grupos de seguridad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html",
+        "https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html",
+        "https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/what-is-network-access-analyzer.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
