@@ -1,0 +1,1500 @@
+{
+  "code": "AWS-U5.6.1",
+  "lessons": [
+    {
+      "slug": "aws-u5-6-1-identidad-para-pipelines-roles-entre-cuentas-y-oidc",
+      "title": "Identidad para pipelines: roles entre cuentas y OIDC para CI externo",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-iam-federacion-oidc",
+          "order": 0,
+          "note": "Federación OIDC: cómo un CI externo cambia un token por credenciales temporales."
+        },
+        {
+          "resourceSlug": "aws-iam-crear-proveedor-oidc",
+          "order": 1,
+          "note": "Crear el proveedor de identidad OIDC en IAM: requisitos del emisor y de las claves."
+        },
+        {
+          "resourceSlug": "aws-iam-rol-para-oidc",
+          "order": 2,
+          "note": "Crear el rol para OIDC: política de confianza, audiencia y condiciones para GitHub Actions."
+        },
+        {
+          "resourceSlug": "aws-iam-controles-de-proveedores-oidc-compartidos",
+          "order": 3,
+          "note": "Proveedores OIDC compartidos: reclamaciones que la política de confianza debe evaluar."
+        },
+        {
+          "resourceSlug": "aws-sts-assumerolewithwebidentity",
+          "order": 4,
+          "note": "API AssumeRoleWithWebIdentity: duración, políticas de sesión, etiquetas y límites."
+        },
+        {
+          "resourceSlug": "aws-iam-acceso-entre-cuentas",
+          "order": 5,
+          "note": "Acceso entre cuentas con roles y con políticas de recurso."
+        },
+        {
+          "resourceSlug": "aws-iam-roles-entre-cuentas-propias",
+          "order": 6,
+          "note": "Acceso de usuarios a roles de otras cuentas propias, con MFA y capas de protección."
+        },
+        {
+          "resourceSlug": "aws-iam-suplente-confuso",
+          "order": 7,
+          "note": "El problema del suplente confuso entre cuentas y entre servicios."
+        },
+        {
+          "resourceSlug": "aws-iam-id-externo-terceros",
+          "order": 8,
+          "note": "Acceso de terceros: ID externo y por qué no es un secreto."
+        },
+        {
+          "resourceSlug": "aws-iam-terminos-de-roles-y-encadenamiento",
+          "order": 9,
+          "note": "Términos de los roles: encadenamiento, delegación y duración de sesión."
+        },
+        {
+          "resourceSlug": "aws-iam-etiquetas-de-sesion",
+          "order": 10,
+          "note": "Etiquetas de sesión: ABAC y encadenamiento de roles."
+        },
+        {
+          "resourceSlug": "aws-iam-claves-de-condicion-globales",
+          "order": 11,
+          "note": "Claves de condición globales: aws:PrincipalOrgID, aws:PrincipalArn y aws:SecureTransport."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-cuentas-cruzadas",
+          "order": 12,
+          "note": "Canalización que usa recursos de otra cuenta: clave KMS, bucket y roles."
+        },
+        {
+          "resourceSlug": "aws-iam-limites-de-permisos",
+          "order": 13,
+          "note": "Límites de permisos para delegar la creación de roles sin escalada."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-6",
+          "order": 14,
+          "note": "Guía de DOP-C02, dominio 6: tarea 6.1 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 15,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Un pipeline es una identidad con permisos para cambiar producción, y casi siempre es la más poderosa de la organización. El equipo de DevOps profesional debe darle identidad sin claves de larga duración, limitar quién puede asumirla y repartir los permisos entre varias cuentas sin abrir de más. Esta unidad cubre la federación OIDC para un CI externo, los roles entre cuentas en una canalización de AWS, el ID externo para terceros, el encadenamiento de roles y las etiquetas de sesión. En el examen DOP-C02, dominio 6 (tarea 6.1), las preguntas piden elegir el mecanismo de identidad y la condición que restringe la confianza. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los mecanismos frente a frente",
+          "items": [
+            "OIDC para CI externo: el CI presenta un token firmado y STS lo cambia por credenciales temporales de un rol; no hay claves guardadas fuera de AWS.",
+            "Política de confianza OIDC: Principal Federated, acción sts:AssumeRoleWithWebIdentity y condiciones sobre aud y sub; en GitHub, sub tiene el formato repo:ORG/REPO:ref:refs/heads/RAMA.",
+            "Proveedores compartidos: IAM exige evaluar la reclamación indicada (sub en GitHub y GitLab) y rechaza la confianza que no lo haga.",
+            "Rol entre cuentas: confianza en la cuenta o en el rol que llama, más permiso sts:AssumeRole en la identidad; con política de recurso el principal no cambia de identidad.",
+            "ID externo: valor único que controla el tercero para evitar el suplente confuso; no es un secreto.",
+            "Encadenamiento de roles: sesión de una hora como máximo; las etiquetas transitivas viajan por la cadena y alimentan ABAC con aws:PrincipalTag."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "De las claves guardadas a la federación OIDC",
+          "text": "Un CI externo que guarda claves de acceso las expone a su propio almacén de secretos y a cualquiera que lea el repositorio. Con OIDC se crea en IAM un proveedor con la URL del emisor (por ejemplo, token.actions.githubusercontent.com) y un rol cuya confianza nombra a ese proveedor. Cada ejecución presenta un token JWT; STS lo valida con las claves públicas del emisor y devuelve credenciales temporales: una hora por omisión y hasta el máximo del rol. La llamada a AssumeRoleWithWebIdentity no necesita credenciales de AWS. Como el emisor de GitHub es compartido por todos sus clientes, la seguridad real está en las condiciones: aud (sts.amazonaws.com) y sub, que identifica organización, repositorio y rama o entorno. Un comodín como repo:acme-corp/* admite a todos los repositorios de la organización, incluidos los de prueba."
+        },
+        {
+          "type": "paragraph",
+          "title": "Roles y recursos entre cuentas en un pipeline",
+          "text": "En una canalización multi-cuenta, la cuenta de herramientas aloja el pipeline y el bucket de artefactos; las de despliegue alojan los roles que la canalización asume. Para que funcione hacen falta ambos lados: en la cuenta de herramientas, un permiso sts:AssumeRole acotado a los ARN de esos roles, una clave KMS administrada por el cliente que admita a la otra cuenta (la clave por omisión no se comparte; los alias no se reconocen entre cuentas) y una política de bucket para ella; y en la cuenta de despliegue, un rol cuya confianza admita al rol de servicio de la canalización. Las políticas de recurso evitan cambiar de identidad: el principal sigue en su cuenta y puede copiar entre ambas. Para que las cuentas futuras queden cubiertas sin editar la política se usa aws:PrincipalOrgID con aws:PrincipalArn, en lugar de listar cuentas."
+        },
+        {
+          "type": "paragraph",
+          "title": "Terceros, cadenas de roles y etiquetas",
+          "text": "Cuando un tercero asume un rol en tu cuenta se aplica el problema del suplente confuso: si el tercero usa el mismo rol ARN para todos sus clientes, otro cliente podría engañarlo. La defensa es exigir sts:ExternalId, un valor único que el tercero genera y envía siempre; no es un secreto. Si un trabajo encadena roles, la sesión se limita a una hora aunque los roles admitan 12; para tareas largas se asume cada rol directamente con el token OIDC. Para escalar sin un rol por proyecto, el CI pasa el proyecto como etiqueta de sesión y las políticas comparan aws:PrincipalTag con aws:ResourceTag (ABAC). Y para delegar la creación de roles sin escalada, se exige un límite de permisos con iam:PermissionsBoundary."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un CI externo que despliega en dos cuentas",
+          "text": "Escenario: GitHub Actions despliega el repositorio acme-corp/tienda en desarrollo y producción. Paso 1: un proveedor OIDC en la cuenta de herramientas con el emisor de GitHub. Paso 2: un rol despliegue-ci cuya confianza fija aud = sts.amazonaws.com y sub = repo:acme-corp/tienda:ref:refs/heads/main (producción) o repo:acme-corp/tienda:* (desarrollo, con un rol distinto). Paso 3: el rol solo tiene sts:AssumeRole sobre los dos roles despliegue-pipeline de las cuentas de destino, cuya confianza admite el rol de la cuenta de herramientas. Paso 4: el bucket de artefactos usa una clave administrada por el cliente y una política que admite los roles llamados despliegue-pipeline de la organización mediante aws:PrincipalOrgID. Paso 5: si el despliegue tarda tres horas, el CI asume el rol de producción directamente, no encadenado."
+        },
+        {
+          "type": "code",
+          "title": "Confianza OIDC de un rol de CI (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const confianza = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Effect: \"Allow\",\n      Principal: { Federated: \"arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com\" },\n      Action: \"sts:AssumeRoleWithWebIdentity\",\n      Condition: {\n        StringEquals: {\n          \"token.actions.githubusercontent.com:aud\": \"sts.amazonaws.com\",\n          \"token.actions.githubusercontent.com:sub\": \"repo:acme-corp/tienda:ref:refs/heads/main\",\n        },\n      },\n    },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Del token del CI a la cuenta de destino",
+          "code": "flowchart LR\n  CI[\"CI externo: token JWT\"] -->|\"AssumeRoleWithWebIdentity\"| STS[\"AWS STS\"]\n  STS -->|\"valida aud y sub\"| R1[\"Rol despliegue-ci (cuenta de herramientas)\"]\n  R1 -->|\"sts:AssumeRole acotado\"| R2[\"Rol despliegue-pipeline (cuenta de destino)\"]\n  R1 -->|\"clave KMS y política de bucket\"| ART[\"Artefactos\"]\n  R2 -->|\"permisos de despliegue\"| DEST[\"Recursos de destino\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la opción que parece más segura pero mantiene claves",
+          "text": "Las opciones mezclan rotar claves, guardarlas en Secrets Manager o crear un usuario por proyecto. Mientras exista una credencial de larga duración en el CI, no cumple «credenciales temporales». Después, mira qué condición limita la confianza: sub para repositorio y rama, ExternalId para terceros, PrincipalOrgID para cuentas futuras."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: confiar en un OIDC solo con la audiencia",
+          "text": "Causa: creer que aud basta para identificar tu repositorio. Consecuencia: cualquier repositorio que use el mismo proveedor puede asumir el rol. Solución: añade sub con la organización, el repositorio y la rama o el entorno."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: usar la clave KMS por omisión en una canalización entre cuentas",
+          "text": "Causa: dejar que la canalización cifre con la clave administrada por AWS. Consecuencia: la otra cuenta no puede descifrar los artefactos y la acción falla con AccessDenied. Solución: usa una clave administrada por el cliente que admita al rol de la canalización y a la otra cuenta, y cítala por ID o ARN."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: encadenar roles en trabajos largos",
+          "text": "Causa: pedir DurationSeconds de varias horas al segundo rol de una cadena. Consecuencia: la asunción falla porque la cadena limita la sesión a una hora. Solución: asume cada rol directamente con el token OIDC, o acorta el trabajo en etapas."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir el mecanismo de identidad de un pipeline (OIDC, rol entre cuentas, ID externo) y expresar en políticas la condición que limita quién asume cada rol, comprobándolo con el arnés. Criterio: las pruebas de los ejercicios pasan y al menos 6 de las 8 preguntas. Esta unidad prepara el examen DOP-C02, dominio 6. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo «un CI externo que despliega en dos cuentas» con otro CI y otras dos cuentas. Explica con tus palabras el diagrama «Del token del CI a la cuenta de destino»."
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El rol de CI que asume cualquier repositorio de la organización» y después el laboratorio guiado «Permisos mínimos del rol de la canalización»: evalúa peticiones antes y después de cada cambio. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Bucket de artefactos abierto solo a los roles de despliegue de la organización». Comprueba tanto lo que debe permitirse como lo que no debe poder, incluidas las cuentas futuras."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una asunción de rol falle, comprueba por separado la confianza del rol y el permiso de identidad de quien llama, y en las cuentas cruzadas también la política de recurso y la clave KMS. Pide a una IA que revise tu política y comprueba cada afirmación con el arnés."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué dos condiciones fija la confianza OIDC de GitHub, por qué un comodín en sub es un riesgo, para qué sirve el ID externo, qué limita el encadenamiento de roles y qué hace falta además de sts:AssumeRole en una canalización entre cuentas. Criterio de paso: cuatro de cinco y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: el CI es GitLab y debe desplegar en 30 cuentas con un solo rol por entorno. Decide qué reclamación fija la confianza, cómo cubres las cuentas nuevas y cómo limitas cada proyecto. Pregunta de cierre: ¿por qué un ID externo no sustituye a una condición sobre sub?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Evita guardar claves de acceso de larga duración fuera de AWS. El CI presenta un token JWT firmado por su proveedor de identidad y AWS STS lo cambia por credenciales temporales de un rol de IAM. Hace falta crear en IAM el proveedor OIDC y un rol cuya política de confianza lo nombre. AssumeRoleWithWebIdentity no exige credenciales de AWS para llamarse."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-1-tarjeta-01",
+      "title": "Tarjeta: OIDC en lugar de claves en el CI",
+      "statement": "¿Qué problema resuelve la federación OIDC para un CI externo como GitHub Actions?",
+      "concepts": [
+        "OIDC",
+        "credenciales temporales"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Principal Federated con el ARN del proveedor, la acción sts:AssumeRoleWithWebIdentity y condiciones sobre token.actions.githubusercontent.com:aud (sts.amazonaws.com) y :sub, con el formato repo:ORG/REPO:ref:refs/heads/RAMA. Con StringLike se admiten comodines. IAM rechaza la política si falta :sub o si su valor es solo un comodín."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-1-tarjeta-02",
+      "title": "Tarjeta: confianza OIDC para GitHub",
+      "statement": "¿Qué debe llevar la política de confianza de un rol para GitHub Actions?",
+      "concepts": [
+        "aud",
+        "sub",
+        "política de confianza"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En un proveedor OIDC compartido por muchos clientes (GitHub Actions, GitLab, Terraform Cloud, Cognito...), el emisor es el mismo para todos y la organización viaja en reclamaciones del token. Por eso IAM exige que la política de confianza evalúe la reclamación indicada (por ejemplo, sub); si no, la creación o la actualización falla con MalformedPolicyDocument."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-1-tarjeta-03",
+      "title": "Tarjeta: proveedores OIDC compartidos",
+      "statement": "¿Qué son los controles de proveedor de identidad en IAM?",
+      "concepts": [
+        "proveedor compartido",
+        "MalformedPolicyDocument"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Dura una hora por omisión; DurationSeconds admite de 900 s hasta el máximo del rol (de 1 a 12 horas). No puede llamar a GetSessionToken ni a GetFederationToken. Las políticas de sesión (hasta 10 gestionadas, 2.048 caracteres) solo restringen: el permiso es la intersección con el rol. Admite hasta 50 etiquetas de sesión."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-1-tarjeta-04",
+      "title": "Tarjeta: sesión de AssumeRoleWithWebIdentity",
+      "statement": "¿Qué duración y qué límites tiene la sesión obtenida con AssumeRoleWithWebIdentity?",
+      "concepts": [
+        "duración de sesión",
+        "políticas de sesión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una clave KMS administrada por el cliente (no la clave por omisión) con permiso para el rol de la canalización y la cuenta B; una política del bucket de artefactos que dé acceso a B; en B, un rol cuya confianza admita el rol de servicio de A; y en A, permiso sts:AssumeRole sobre ese rol. Los alias de clave no se reconocen entre cuentas: se usa el ID o el ARN."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-1-tarjeta-05",
+      "title": "Tarjeta: canalización entre cuentas",
+      "statement": "¿Qué hace falta para que una canalización de la cuenta A despliegue en la cuenta B?",
+      "concepts": [
+        "CodePipeline",
+        "KMS",
+        "sts:AssumeRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Previene el problema del suplente confuso cuando un tercero asume un rol en varias cuentas de clientes: la política de confianza exige sts:ExternalId con un valor único que genera y controla el tercero, no tú. No es un secreto: lo ve cualquiera con permiso para ver el rol. Quien asume el rol debe enviarlo siempre."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-1-tarjeta-06",
+      "title": "Tarjeta: ID externo",
+      "statement": "¿Para qué sirve el ID externo y qué no es?",
+      "concepts": [
+        "suplente confuso",
+        "sts:ExternalId"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Encadenar (usar las credenciales de un rol para asumir otro) limita la sesión a una hora como máximo, sea cual sea la duración máxima configurada; pedir más en DurationSeconds falla. Las etiquetas de sesión alimentan aws:PrincipalTag para ABAC y, si se marcan transitivas, pasan a todos los roles de la cadena."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-6-1-tarjeta-07",
+      "title": "Tarjeta: encadenar roles y etiquetas de sesión",
+      "statement": "¿Qué limita el encadenamiento de roles y cómo viajan las etiquetas?",
+      "concepts": [
+        "encadenamiento de roles",
+        "ABAC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de confianza del rol despliegue-ci.\nexport const confianza = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Effect: \"Allow\",\n      Principal: { Federated: \"arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com\" },\n      Action: \"sts:AssumeRoleWithWebIdentity\",\n      Condition: {\n        StringEquals: { \"token.actions.githubusercontent.com:aud\": \"sts.amazonaws.com\" },\n        StringLike: { \"token.actions.githubusercontent.com:sub\": \"repo:acme-corp/*\" },\n      },\n    },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de confianza del rol despliegue-ci.\nexport const confianza = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Effect: \"Allow\",\n      Principal: { Federated: \"arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com\" },\n      Action: \"sts:AssumeRoleWithWebIdentity\",\n      Condition: {\n        StringEquals: {\n          \"token.actions.githubusercontent.com:aud\": \"sts.amazonaws.com\",\n          \"token.actions.githubusercontent.com:sub\": \"repo:acme-corp/tienda:ref:refs/heads/main\",\n        },\n      },\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba con el contexto de otro repositorio de la organización, por ejemplo repo:acme-corp/prototipo:ref:refs/heads/main. ¿Qué decisión devuelve el arnés?"
+        },
+        {
+          "level": 2,
+          "text": "Un comodín en sub abre el rol a todo lo que coincida con él. Para fijar un repositorio y una rama concretos no hace falta ningún comodín."
+        },
+        {
+          "level": 3,
+          "text": "Pon sub dentro de StringEquals con el valor repo:acme-corp/tienda:ref:refs/heads/main, junto a la audiencia."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la política de confianza conserva el principal federado y la acción",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(confianza.Statement[0].Principal, { Federated: \"arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com\" });\nassert.strictEqual(confianza.Statement[0].Action, \"sts:AssumeRoleWithWebIdentity\");"
+          }
+        },
+        {
+          "name": "el flujo de la rama main de la tienda asume el rol",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const asumir = (politica: any, contexto: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/ci-simulado\", accountId: \"111122223333\" },\n      action: \"sts:AssumeRoleWithWebIdentity\",\n      resource: { arn: \"arn:aws:iam::111122223333:role/despliegue-ci\", accountId: \"111122223333\" },\n      context: contexto,\n    },\n    identityPolicies: [],\n    resourcePolicy: { Version: \"2012-10-17\", Statement: politica.Statement.map((s: any) => ({ ...s, Principal: \"*\", Resource: \"*\" })) },\n  }).decision;\nconst A = \"token.actions.githubusercontent.com:aud\";\nconst S = \"token.actions.githubusercontent.com:sub\";\nassert.strictEqual(asumir(confianza, { [A]: \"sts.amazonaws.com\", [S]: \"repo:acme-corp/tienda:ref:refs/heads/main\" }), \"Allow\");"
+          }
+        },
+        {
+          "name": "otro repositorio de la organización no asume el rol",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const asumir = (politica: any, contexto: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/ci-simulado\", accountId: \"111122223333\" },\n      action: \"sts:AssumeRoleWithWebIdentity\",\n      resource: { arn: \"arn:aws:iam::111122223333:role/despliegue-ci\", accountId: \"111122223333\" },\n      context: contexto,\n    },\n    identityPolicies: [],\n    resourcePolicy: { Version: \"2012-10-17\", Statement: politica.Statement.map((s: any) => ({ ...s, Principal: \"*\", Resource: \"*\" })) },\n  }).decision;\nconst A = \"token.actions.githubusercontent.com:aud\";\nconst S = \"token.actions.githubusercontent.com:sub\";\nassert.notStrictEqual(asumir(confianza, { [A]: \"sts.amazonaws.com\", [S]: \"repo:acme-corp/prototipo:ref:refs/heads/main\" }), \"Allow\");"
+          }
+        },
+        {
+          "name": "otra rama ni una pull request de la tienda asumen el rol",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const asumir = (politica: any, contexto: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/ci-simulado\", accountId: \"111122223333\" },\n      action: \"sts:AssumeRoleWithWebIdentity\",\n      resource: { arn: \"arn:aws:iam::111122223333:role/despliegue-ci\", accountId: \"111122223333\" },\n      context: contexto,\n    },\n    identityPolicies: [],\n    resourcePolicy: { Version: \"2012-10-17\", Statement: politica.Statement.map((s: any) => ({ ...s, Principal: \"*\", Resource: \"*\" })) },\n  }).decision;\nconst A = \"token.actions.githubusercontent.com:aud\";\nconst S = \"token.actions.githubusercontent.com:sub\";\nassert.notStrictEqual(asumir(confianza, { [A]: \"sts.amazonaws.com\", [S]: \"repo:acme-corp/tienda:ref:refs/heads/prueba\" }), \"Allow\");\nassert.notStrictEqual(asumir(confianza, { [A]: \"sts.amazonaws.com\", [S]: \"repo:acme-corp/tienda:pull_request\" }), \"Allow\");"
+          }
+        },
+        {
+          "name": "una audiencia distinta o un repositorio de otra organización no asumen el rol",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const asumir = (politica: any, contexto: Record<string, string>) =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/ci-simulado\", accountId: \"111122223333\" },\n      action: \"sts:AssumeRoleWithWebIdentity\",\n      resource: { arn: \"arn:aws:iam::111122223333:role/despliegue-ci\", accountId: \"111122223333\" },\n      context: contexto,\n    },\n    identityPolicies: [],\n    resourcePolicy: { Version: \"2012-10-17\", Statement: politica.Statement.map((s: any) => ({ ...s, Principal: \"*\", Resource: \"*\" })) },\n  }).decision;\nconst A = \"token.actions.githubusercontent.com:aud\";\nconst S = \"token.actions.githubusercontent.com:sub\";\nassert.notStrictEqual(asumir(confianza, { [A]: \"otra-audiencia\", [S]: \"repo:acme-corp/tienda:ref:refs/heads/main\" }), \"Allow\");\nassert.notStrictEqual(asumir(confianza, { [A]: \"sts.amazonaws.com\", [S]: \"repo:otra-org/tienda:ref:refs/heads/main\" }), \"Allow\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-6-1-debug-01",
+      "title": "El rol de CI que asume cualquier repositorio de la organización",
+      "statement": "El equipo despliega la tienda desde el repositorio `acme-corp/tienda` con GitHub Actions. El rol `despliegue-ci` (cuenta 111122223333) tiene una política de confianza OIDC con el proveedor `token.actions.githubusercontent.com`; solo debe asumirlo el flujo de la rama `main` de ese repositorio, con la audiencia `sts.amazonaws.com`. Una revisión encontró que cualquier repositorio de la organización, incluidos prototipos y ramas de pruebas, puede asumirlo: la condición sobre `sub` usa el comodín `repo:acme-corp/*`. El código inicial exporta la política de confianza (`export const confianza = { Version, Statement }`). Para probarla, el arnés sustituye el principal por `*` y evalúa solo las condiciones con `aws.iam.evaluate`, pasando en `context` las claves `token.actions.githubusercontent.com:aud` y `token.actions.githubusercontent.com:sub`. Corrige con el cambio mínimo, conservando el principal federado y la acción, y explica por qué fallaba. Recuerda: la forma de la política es la de IAM; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "OIDC",
+        "sub",
+        "política de confianza"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de identidad del rol pipeline-servicio (cuenta de herramientas).\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    { Sid: \"Asumir\", Effect: \"Allow\", Action: \"sts:AssumeRole\", Resource: \"arn:aws:iam::*:role/*\" },\n    { Sid: \"Artefactos\", Effect: \"Allow\", Action: \"s3:*\", Resource: \"*\" },\n    { Sid: \"Clave\", Effect: \"Allow\", Action: \"kms:*\", Resource: \"*\" },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de identidad del rol pipeline-servicio (cuenta de herramientas).\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"Asumir\",\n      Effect: \"Allow\",\n      Action: \"sts:AssumeRole\",\n      Resource: [\"arn:aws:iam::444455556666:role/despliegue-pipeline\", \"arn:aws:iam::777788889999:role/despliegue-pipeline\"],\n    },\n    { Sid: \"Artefactos\", Effect: \"Allow\", Action: [\"s3:GetObject\", \"s3:PutObject\"], Resource: \"arn:aws:s3:::amzn-s3-demo-artefactos/*\" },\n    {\n      Sid: \"Clave\",\n      Effect: \"Allow\",\n      Action: [\"kms:Decrypt\", \"kms:GenerateDataKey\"],\n      Resource: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\",\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Evalúa sts:AssumeRole sobre arn:aws:iam::777788889999:role/administrador y sobre un rol de otra cuenta. ¿Qué devuelve el arnés con el código inicial?"
+        },
+        {
+          "level": 2,
+          "text": "Cada sentencia debe nombrar acciones concretas y recursos concretos: los dos ARN de rol, el bucket con /* y el ARN de la clave."
+        },
+        {
+          "level": 3,
+          "text": "Resource de la primera sentencia: los dos ARN de despliegue-pipeline; de la segunda, arn:aws:s3:::amzn-s3-demo-artefactos/*; de la tercera, el ARN de la clave KMS con las acciones Decrypt y GenerateDataKey."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(politica), []);"
+          }
+        },
+        {
+          "name": "asume los roles de despliegue de desarrollo y producción",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const KEY = \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\";\nconst decide = (politica: unknown, action: string, arn: string, cuenta = \"111122223333\") =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/pipeline-servicio\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: cuenta },\n    },\n    identityPolicies: [politica as never],\n    resourcePolicy: cuenta === \"111122223333\" ? null : { Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Principal: { AWS: \"arn:aws:iam::111122223333:root\" }, Action: \"sts:AssumeRole\", Resource: \"*\" }] },\n  }).decision;\nassert.strictEqual(decide(politica, \"sts:AssumeRole\", \"arn:aws:iam::444455556666:role/despliegue-pipeline\", \"444455556666\"), \"Allow\");\nassert.strictEqual(decide(politica, \"sts:AssumeRole\", \"arn:aws:iam::777788889999:role/despliegue-pipeline\", \"777788889999\"), \"Allow\");"
+          }
+        },
+        {
+          "name": "no asume otros roles de esas cuentas ni roles de cuentas ajenas",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const KEY = \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\";\nconst decide = (politica: unknown, action: string, arn: string, cuenta = \"111122223333\") =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/pipeline-servicio\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: cuenta },\n    },\n    identityPolicies: [politica as never],\n    resourcePolicy: cuenta === \"111122223333\" ? null : { Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Principal: { AWS: \"arn:aws:iam::111122223333:root\" }, Action: \"sts:AssumeRole\", Resource: \"*\" }] },\n  }).decision;\nassert.notStrictEqual(decide(politica, \"sts:AssumeRole\", \"arn:aws:iam::777788889999:role/administrador\", \"777788889999\"), \"Allow\");\nassert.notStrictEqual(decide(politica, \"sts:AssumeRole\", \"arn:aws:iam::999988887777:role/despliegue-pipeline\", \"999988887777\"), \"Allow\");"
+          }
+        },
+        {
+          "name": "lee y escribe artefactos y usa la clave",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const KEY = \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\";\nconst decide = (politica: unknown, action: string, arn: string, cuenta = \"111122223333\") =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/pipeline-servicio\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: cuenta },\n    },\n    identityPolicies: [politica as never],\n    resourcePolicy: cuenta === \"111122223333\" ? null : { Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Principal: { AWS: \"arn:aws:iam::111122223333:root\" }, Action: \"sts:AssumeRole\", Resource: \"*\" }] },\n  }).decision;\nfor (const a of [\"s3:GetObject\", \"s3:PutObject\"]) assert.strictEqual(decide(politica, a, \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\"), \"Allow\");\nfor (const a of [\"kms:Decrypt\", \"kms:GenerateDataKey\"]) assert.strictEqual(decide(politica, a, KEY), \"Allow\");"
+          }
+        },
+        {
+          "name": "no borra artefactos ni toca la política del bucket",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const KEY = \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\";\nconst decide = (politica: unknown, action: string, arn: string, cuenta = \"111122223333\") =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/pipeline-servicio\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: cuenta },\n    },\n    identityPolicies: [politica as never],\n    resourcePolicy: cuenta === \"111122223333\" ? null : { Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Principal: { AWS: \"arn:aws:iam::111122223333:root\" }, Action: \"sts:AssumeRole\", Resource: \"*\" }] },\n  }).decision;\nassert.notStrictEqual(decide(politica, \"s3:DeleteObject\", \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\"), \"Allow\");\nassert.notStrictEqual(decide(politica, \"s3:PutBucketPolicy\", \"arn:aws:s3:::amzn-s3-demo-artefactos\"), \"Allow\");"
+          }
+        },
+        {
+          "name": "no administra la clave ni lee otros buckets",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const KEY = \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\";\nconst decide = (politica: unknown, action: string, arn: string, cuenta = \"111122223333\") =>\n  aws.iam.evaluate({\n    request: {\n      principal: { arn: \"arn:aws:iam::111122223333:role/pipeline-servicio\", accountId: \"111122223333\" },\n      action,\n      resource: { arn, accountId: cuenta },\n    },\n    identityPolicies: [politica as never],\n    resourcePolicy: cuenta === \"111122223333\" ? null : { Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Principal: { AWS: \"arn:aws:iam::111122223333:root\" }, Action: \"sts:AssumeRole\", Resource: \"*\" }] },\n  }).decision;\nassert.notStrictEqual(decide(politica, \"kms:ScheduleKeyDeletion\", KEY), \"Allow\");\nassert.notStrictEqual(decide(politica, \"kms:PutKeyPolicy\", KEY), \"Allow\");\nassert.notStrictEqual(decide(politica, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-otros/datos.csv\"), \"Allow\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u5-6-1-lab-guiado-01",
+      "title": "Permisos mínimos del rol de la canalización para desplegar en otras cuentas",
+      "statement": "La canalización de la cuenta de herramientas (111122223333) usa el rol de servicio `pipeline-servicio`. Debe: (1) asumir solo los roles `despliegue-pipeline` de las cuentas de desarrollo (444455556666) y producción (777788889999) mediante `sts:AssumeRole`; (2) leer y escribir objetos (`s3:GetObject`, `s3:PutObject`) del bucket de artefactos `amzn-s3-demo-artefactos`; y (3) usar la clave KMS de los artefactos (`kms:Decrypt` y `kms:GenerateDataKey`). Nada más. El código inicial exporta la política de identidad del rol (`export const politica = { Version, Statement }`) con permisos demasiado amplios: déjala con el mínimo comprobando peticiones con `aws.iam.evaluate`, sin cambiar la forma ni el nombre del valor exportado. Para los roles de otra cuenta, el arnés supone que su política de confianza ya admite a la cuenta de herramientas, así que solo se prueba la parte de identidad. Recuerda: la forma de la política es la de IAM; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "sts:AssumeRole",
+        "mínimo privilegio",
+        "KMS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de recurso del bucket de artefactos.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [],\n};\n",
+      "solution": {
+        "code": "// Política de recurso del bucket de artefactos.\nexport const politica = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"RolesDeDespliegueDeLaOrganizacion\",\n      Effect: \"Allow\",\n      Principal: \"*\",\n      Action: [\"s3:GetObject\", \"s3:PutObject\"],\n      Resource: \"arn:aws:s3:::amzn-s3-demo-artefactos/*\",\n      Condition: {\n        StringEquals: { \"aws:PrincipalOrgID\": \"o-exampleorg1\" },\n        ArnLike: { \"aws:PrincipalArn\": \"arn:aws:iam::*:role/despliegue-pipeline\" },\n      },\n    },\n    {\n      Sid: \"SoloTls\",\n      Effect: \"Deny\",\n      Principal: \"*\",\n      Action: \"s3:*\",\n      Resource: [\"arn:aws:s3:::amzn-s3-demo-artefactos\", \"arn:aws:s3:::amzn-s3-demo-artefactos/*\"],\n      Condition: { Bool: { \"aws:SecureTransport\": \"false\" } },\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(politica), []);"
+          }
+        },
+        {
+          "name": "los roles de despliegue de la organización leen y escriben, incluida una cuenta nueva",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, rol: string, accion: string, arn: string, context: Record<string, string> = {}) => {\n  const cuenta = rol.split(\":\")[4];\n  return aws.iam.evaluate({\n    request: {\n      principal: { arn: rol, accountId: cuenta },\n      action: accion,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: cuenta === \"111122223333\" ? [] : [{ Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Action: \"s3:*\", Resource: \"*\" }] }],\n    resourcePolicy: politica as never,\n  }).decision;\n};\nconst DEV = \"arn:aws:iam::444455556666:role/despliegue-pipeline\";\nconst NUEVA = \"arn:aws:iam::333344445555:role/despliegue-pipeline\";\nconst ORG = { \"aws:PrincipalOrgID\": \"o-exampleorg1\", \"aws:PrincipalArn\": \"\", \"aws:SecureTransport\": \"true\" };\nconst ctx = (rol: string, extra: Record<string, string> = {}) => ({ ...ORG, \"aws:PrincipalArn\": rol, ...extra });\nfor (const rol of [DEV, NUEVA, \"arn:aws:iam::777788889999:role/despliegue-pipeline\"]) for (const a of [\"s3:GetObject\", \"s3:PutObject\"]) assert.strictEqual(decide(politica, rol, a, \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\", ctx(rol)), \"Allow\");"
+          }
+        },
+        {
+          "name": "otro rol de la organización no accede",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, rol: string, accion: string, arn: string, context: Record<string, string> = {}) => {\n  const cuenta = rol.split(\":\")[4];\n  return aws.iam.evaluate({\n    request: {\n      principal: { arn: rol, accountId: cuenta },\n      action: accion,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: cuenta === \"111122223333\" ? [] : [{ Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Action: \"s3:*\", Resource: \"*\" }] }],\n    resourcePolicy: politica as never,\n  }).decision;\n};\nconst DEV = \"arn:aws:iam::444455556666:role/despliegue-pipeline\";\nconst NUEVA = \"arn:aws:iam::333344445555:role/despliegue-pipeline\";\nconst ORG = { \"aws:PrincipalOrgID\": \"o-exampleorg1\", \"aws:PrincipalArn\": \"\", \"aws:SecureTransport\": \"true\" };\nconst ctx = (rol: string, extra: Record<string, string> = {}) => ({ ...ORG, \"aws:PrincipalArn\": rol, ...extra });\nconst otro = \"arn:aws:iam::444455556666:role/desarrollador\";\nassert.notStrictEqual(decide(politica, otro, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\", ctx(otro)), \"Allow\");"
+          }
+        },
+        {
+          "name": "un rol con ese nombre de fuera de la organización no accede",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, rol: string, accion: string, arn: string, context: Record<string, string> = {}) => {\n  const cuenta = rol.split(\":\")[4];\n  return aws.iam.evaluate({\n    request: {\n      principal: { arn: rol, accountId: cuenta },\n      action: accion,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: cuenta === \"111122223333\" ? [] : [{ Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Action: \"s3:*\", Resource: \"*\" }] }],\n    resourcePolicy: politica as never,\n  }).decision;\n};\nconst DEV = \"arn:aws:iam::444455556666:role/despliegue-pipeline\";\nconst NUEVA = \"arn:aws:iam::333344445555:role/despliegue-pipeline\";\nconst ORG = { \"aws:PrincipalOrgID\": \"o-exampleorg1\", \"aws:PrincipalArn\": \"\", \"aws:SecureTransport\": \"true\" };\nconst ctx = (rol: string, extra: Record<string, string> = {}) => ({ ...ORG, \"aws:PrincipalArn\": rol, ...extra });\nconst fuera = \"arn:aws:iam::999988887777:role/despliegue-pipeline\";\nassert.notStrictEqual(decide(politica, fuera, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\", ctx(fuera, { \"aws:PrincipalOrgID\": \"o-otraorg99\" })), \"Allow\");\nassert.notStrictEqual(decide(politica, fuera, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\", { \"aws:PrincipalArn\": fuera, \"aws:SecureTransport\": \"true\" }), \"Allow\");"
+          }
+        },
+        {
+          "name": "sin TLS la denegación es explícita, también para la cuenta del bucket",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const decide = (politica: unknown, rol: string, accion: string, arn: string, context: Record<string, string> = {}) => {\n  const cuenta = rol.split(\":\")[4];\n  return aws.iam.evaluate({\n    request: {\n      principal: { arn: rol, accountId: cuenta },\n      action: accion,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: cuenta === \"111122223333\" ? [] : [{ Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Action: \"s3:*\", Resource: \"*\" }] }],\n    resourcePolicy: politica as never,\n  }).decision;\n};\nconst DEV = \"arn:aws:iam::444455556666:role/despliegue-pipeline\";\nconst NUEVA = \"arn:aws:iam::333344445555:role/despliegue-pipeline\";\nconst ORG = { \"aws:PrincipalOrgID\": \"o-exampleorg1\", \"aws:PrincipalArn\": \"\", \"aws:SecureTransport\": \"true\" };\nconst ctx = (rol: string, extra: Record<string, string> = {}) => ({ ...ORG, \"aws:PrincipalArn\": rol, ...extra });\nassert.strictEqual(decide(politica, DEV, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\", ctx(DEV, { \"aws:SecureTransport\": \"false\" })), \"ExplicitDeny\");\nconst propio = \"arn:aws:iam::111122223333:role/pipeline-servicio\";\nassert.strictEqual(decide(politica, propio, \"s3:GetObject\", \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\", { \"aws:SecureTransport\": \"false\" }), \"ExplicitDeny\");"
+          }
+        },
+        {
+          "name": "los roles de despliegue no borran objetos ni cambian la política",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const decide = (politica: unknown, rol: string, accion: string, arn: string, context: Record<string, string> = {}) => {\n  const cuenta = rol.split(\":\")[4];\n  return aws.iam.evaluate({\n    request: {\n      principal: { arn: rol, accountId: cuenta },\n      action: accion,\n      resource: { arn, accountId: \"111122223333\" },\n      context,\n    },\n    identityPolicies: cuenta === \"111122223333\" ? [] : [{ Version: \"2012-10-17\", Statement: [{ Effect: \"Allow\", Action: \"s3:*\", Resource: \"*\" }] }],\n    resourcePolicy: politica as never,\n  }).decision;\n};\nconst DEV = \"arn:aws:iam::444455556666:role/despliegue-pipeline\";\nconst NUEVA = \"arn:aws:iam::333344445555:role/despliegue-pipeline\";\nconst ORG = { \"aws:PrincipalOrgID\": \"o-exampleorg1\", \"aws:PrincipalArn\": \"\", \"aws:SecureTransport\": \"true\" };\nconst ctx = (rol: string, extra: Record<string, string> = {}) => ({ ...ORG, \"aws:PrincipalArn\": rol, ...extra });\nassert.notStrictEqual(decide(politica, DEV, \"s3:DeleteObject\", \"arn:aws:s3:::amzn-s3-demo-artefactos/build-42/app.zip\", ctx(DEV)), \"Allow\");\nassert.notStrictEqual(decide(politica, DEV, \"s3:PutBucketPolicy\", \"arn:aws:s3:::amzn-s3-demo-artefactos\", ctx(DEV)), \"Allow\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u5-6-1-lab-autonomo-01",
+      "title": "Bucket de artefactos abierto solo a los roles de despliegue de la organización",
+      "statement": "El bucket de artefactos `amzn-s3-demo-artefactos` (cuenta 111122223333) debe poder leerse y escribirse (`s3:GetObject`, `s3:PutObject` sobre los objetos) desde los roles llamados `despliegue-pipeline` de cualquier cuenta de la organización `o-exampleorg1`, incluidas las cuentas que se creen en el futuro, sin editar la política cada vez. Ningún otro rol, aunque sea de la organización, y ningún principal de fuera de ella puede acceder. Además, toda petición que no use TLS debe quedar denegada de forma explícita, también para los principales de la propia cuenta del bucket. Escribe la política de recurso del bucket con `export const politica = { Version, Statement }`; usa las claves globales `aws:PrincipalOrgID`, `aws:PrincipalArn` (que para un rol contiene el ARN del rol) y `aws:SecureTransport`. Comprueba cada requisito con `aws.iam.evaluate`, pasando las claves en `context`. Recuerda: la forma de la política es la de IAM; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "política de recurso",
+        "aws:PrincipalOrgID",
+        "aws:SecureTransport"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Mantener el usuario de IAM y rotar sus claves cada 90 días con una regla de Config",
+            "explanation": "Descartada: las claves siguen siendo de larga duración y están fuera de AWS."
+          },
+          {
+            "id": "b",
+            "text": "Crear el proveedor OIDC y un rol que confíe en él sin condición sobre sub",
+            "explanation": "Descartada: IAM rechaza la confianza de GitHub sin sub, y sin él cualquier repositorio podría asumirla."
+          },
+          {
+            "id": "c",
+            "text": "Crear un grupo de identidades de Cognito para que el CI obtenga credenciales",
+            "explanation": "Descartada: Cognito está pensado para usuarios de aplicaciones, no para identificar un repositorio y una rama."
+          },
+          {
+            "id": "d",
+            "text": "Crear un proveedor OIDC de GitHub en IAM y un rol cuya confianza fije aud y sub al repositorio y la rama main",
+            "explanation": "Es la correcta: el token del flujo se cambia por credenciales temporales y sub limita quién asume el rol."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-01",
+      "title": "Desplegar desde GitHub Actions sin claves de larga duración",
+      "statement": "Un equipo despliega con GitHub Actions en una cuenta de producción y hoy guarda claves de acceso de un usuario de IAM como secretos del repositorio. Seguridad exige credenciales temporales y que SOLO el flujo de la rama main de un repositorio concreto pueda desplegar. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "OIDC",
+        "AssumeRoleWithWebIdentity",
+        "sub"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear un usuario de IAM en producción y guardar sus claves en la canalización",
+            "explanation": "Descartada: comparte credenciales de larga duración entre cuentas."
+          },
+          {
+            "id": "b",
+            "text": "Hacer público el bucket de artefactos para que producción lo lea sin autenticarse",
+            "explanation": "Descartada: abre el bucket al público."
+          },
+          {
+            "id": "c",
+            "text": "Una clave KMS propia que admita a producción, una política de bucket y un rol de producción asumible por la canalización",
+            "explanation": "Es la correcta: las dos cuentas pueden usar la clave y los artefactos sin credenciales compartidas."
+          },
+          {
+            "id": "d",
+            "text": "Seguir con la clave por omisión del bucket y añadir un permiso de lectura a producción",
+            "explanation": "Descartada: la clave administrada por AWS no admite que otra cuenta la use, así que el descifrado seguiría fallando."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-02",
+      "title": "Canalización de herramientas que despliega en producción en otra cuenta",
+      "statement": "Una canalización de la cuenta de herramientas cifra sus artefactos con la clave KMS por omisión del bucket y debe lanzar una acción de CloudFormation en la cuenta de producción. La acción falla con AccessDenied al descifrar los artefactos. El equipo exige no compartir credenciales entre cuentas ni abrir el bucket al público. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "CodePipeline entre cuentas",
+        "KMS",
+        "sts:AssumeRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear un rol que confíe en la cuenta del SaaS sin más condiciones, pues el ARN es secreto",
+            "explanation": "Descartada: el ARN de un rol no es secreto y otro cliente podría reutilizarlo."
+          },
+          {
+            "id": "b",
+            "text": "Crear un rol cuya confianza admita la cuenta del SaaS y exija sts:ExternalId con el valor único que el SaaS asigna a la empresa",
+            "explanation": "Es la correcta: otro cliente no controla el ID externo que el SaaS envía al asumir el rol."
+          },
+          {
+            "id": "c",
+            "text": "Compartir con el SaaS las claves de un usuario de IAM con permisos de solo lectura",
+            "explanation": "Descartada: son claves de larga duración compartidas con un tercero."
+          },
+          {
+            "id": "d",
+            "text": "Generar un ID externo propio y guardarlo en Secrets Manager para que nadie lo vea",
+            "explanation": "Descartada: el ID debe ser único entre clientes del tercero y lo controla el tercero, y AWS no lo trata como secreto."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-03",
+      "title": "Un proveedor externo que monitoriza varias cuentas de clientes",
+      "statement": "Una empresa contrata un SaaS de optimización de costos que asumirá un rol en su cuenta. El SaaS atiende a cientos de clientes con la misma cuenta de AWS y la empresa teme que otro cliente conozca el ARN del rol y lo use para acceder. Exige no compartir claves de acceso. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ID externo",
+        "suplente confuso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Asumir el rol de producción directamente con el token OIDC, sin encadenar, con un máximo de sesión de al menos tres horas",
+            "explanation": "Es la correcta: sin encadenamiento la sesión puede durar hasta el máximo del rol."
+          },
+          {
+            "id": "b",
+            "text": "Subir a 12 horas la duración máxima del rol de producción y repetir la petición",
+            "explanation": "Descartada: en un encadenamiento la sesión queda en una hora aunque el rol admita más."
+          },
+          {
+            "id": "c",
+            "text": "Pedir DurationSeconds de 43.200 al rol intermedio con credenciales de usuario de IAM",
+            "explanation": "Descartada: recurre a claves de larga duración y no cambia el límite del encadenamiento."
+          },
+          {
+            "id": "d",
+            "text": "Renovar a mano la segunda sesión desde la consola cada hora durante la compilación",
+            "explanation": "Descartada: añade una intervención manual a un flujo que debe ser automático."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-04",
+      "title": "Una compilación de tres horas que encadena roles",
+      "statement": "Un trabajo de CI se autentica con OIDC en un rol de la cuenta de herramientas y, con esas credenciales, asume un segundo rol en la cuenta de producción pidiendo DurationSeconds de tres horas, aunque ese rol admite hasta 12. La segunda asunción falla y la compilación dura unas tres horas. El equipo no puede acortar la compilación. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "encadenamiento de roles",
+        "duración de sesión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dar a cada equipo el permiso administrado AdministratorAccess en su cuenta",
+            "explanation": "Descartada: permite concederse cualquier permiso."
+          },
+          {
+            "id": "b",
+            "text": "Revisar a mano cada rol en una reunión semanal y revocar los excesos",
+            "explanation": "Descartada: es una revisión manual y posterior, no un control."
+          },
+          {
+            "id": "c",
+            "text": "Exigir que los roles se creen con la etiqueta equipo y confiar en que se respete",
+            "explanation": "Descartada: una etiqueta no limita los permisos de un rol."
+          },
+          {
+            "id": "d",
+            "text": "Permitir iam:CreateRole y adjuntar políticas solo con iam:PermissionsBoundary igual al límite, y denegar quitarlo",
+            "explanation": "Es la correcta: los roles que creen quedan acotados por el límite sin revisión manual."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-05",
+      "title": "Delegar la creación de roles a los equipos sin que escalen privilegios",
+      "statement": "Un equipo de plataforma quiere que cada equipo de producto cree los roles de sus pipelines sin pasar por seguridad, pero ninguno debe poder concederse más permisos de los previstos, ni quitar la protección a un rol ya creado. Se exige que el control funcione sin revisar cada rol a mano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "límite de permisos",
+        "delegación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear un rol y una política por cada proyecto con los ARN de sus recursos",
+            "explanation": "Descartada: obliga a crear un rol y editar políticas con cada proyecto nuevo."
+          },
+          {
+            "id": "b",
+            "text": "Dar al rol compartido acceso a todos los recursos y confiar en los nombres de los comandos",
+            "explanation": "Descartada: ignora el requisito de que cada pipeline toque solo lo suyo."
+          },
+          {
+            "id": "c",
+            "text": "Pasar el proyecto como etiqueta de sesión desde el token y permitir acciones cuando aws:PrincipalTag/proyecto coincida con aws:ResourceTag/proyecto",
+            "explanation": "Es la correcta: una sola política sirve para todos los proyectos presentes y futuros."
+          },
+          {
+            "id": "d",
+            "text": "Mantener un usuario de IAM por proyecto con sus claves en el CI",
+            "explanation": "Descartada: son credenciales de larga duración y un usuario por proyecto."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-06",
+      "title": "Un solo conjunto de roles para muchos proyectos",
+      "statement": "Una organización tiene 40 proyectos que se despliegan con el mismo CI externo vía OIDC. Cada pipeline solo debe tocar los recursos etiquetados con su proyecto, y los proyectos nuevos deben quedar cubiertos sin editar políticas ni crear un rol por proyecto. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ABAC",
+        "etiquetas de sesión",
+        "aws:PrincipalTag"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Para el proveedor de GitHub Actions, IAM exige que la confianza evalúe sub (o job_workflow_ref) y falla si falta",
+            "explanation": "Cumple: es un control exigido a los proveedores OIDC compartidos."
+          },
+          {
+            "id": "b",
+            "text": "La sesión dura siempre 15 minutos, sin posibilidad de cambiarlo",
+            "explanation": "No cumple: dura una hora por omisión y se puede pedir hasta el máximo del rol."
+          },
+          {
+            "id": "c",
+            "text": "Una política de sesión puede conceder permisos que el rol no tiene",
+            "explanation": "No cumple: las políticas de sesión solo restringen, el permiso es la intersección."
+          },
+          {
+            "id": "d",
+            "text": "Con las credenciales obtenidas se puede llamar a GetSessionToken para ampliarlas",
+            "explanation": "No cumple: esas credenciales no pueden llamar a GetSessionToken ni a GetFederationToken."
+          },
+          {
+            "id": "e",
+            "text": "Llamar a AssumeRoleWithWebIdentity no requiere credenciales de AWS del llamador",
+            "explanation": "Cumple: la identidad se valida con el token del proveedor."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-07",
+      "title": "Dos hechos sobre OIDC para un CI externo",
+      "statement": "Un equipo migra los despliegues de su CI desde claves de acceso a federación OIDC y debe documentar qué garantiza y qué no la configuración, antes de aprobarla en una revisión de seguridad con el responsable del cumplimiento. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "OIDC",
+        "sesión",
+        "proveedores compartidos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un rol de una cuenta del partition aws puede usarse desde una cuenta de la partición aws-cn",
+            "explanation": "No cumple: los roles y las políticas de recurso delegan acceso solo dentro de una partición."
+          },
+          {
+            "id": "b",
+            "text": "El ID externo no es un secreto: lo ve cualquiera con permiso para ver el rol",
+            "explanation": "Cumple: AWS no lo trata como secreto."
+          },
+          {
+            "id": "c",
+            "text": "Basta con un permiso en la cuenta del recurso para acceder entre cuentas con un rol",
+            "explanation": "No cumple: se necesita también el permiso en la identidad de la cuenta que llama, y el rol debe confiar en ella."
+          },
+          {
+            "id": "d",
+            "text": "Si el recurso admite política de recurso, el principal de otra cuenta accede sin renunciar a sus permisos originales",
+            "explanation": "Cumple: con una política de recurso el principal sigue en su cuenta, a diferencia de asumir un rol."
+          },
+          {
+            "id": "e",
+            "text": "Al asumir un rol, el principal conserva sus permisos originales y suma los del rol",
+            "explanation": "No cumple: al cambiar a un rol se renuncian los permisos originales."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 6,
+        "task": "6.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-6-1-quiz-08",
+      "title": "Dos hechos sobre el acceso entre cuentas con roles",
+      "statement": "Un equipo de plataforma prepara una guía interna para que las cuentas de aplicación accedan a recursos de la cuenta de herramientas y a terceros, y debe fijar qué afirmaciones del documento de IAM son ciertas antes de publicarla a los equipos. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "acceso entre cuentas",
+        "ID externo",
+        "política de recurso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C10"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-6-1-reflexion-01",
+      "title": "Reflexión: cómo darías identidad a un CI externo sin claves",
+      "statement": "Piensa en un equipo que despliega en varias cuentas de AWS desde un CI que no está en AWS (por ejemplo, GitHub Actions) y que hoy usa claves de acceso guardadas como secretos. Escribe un registro breve de decisión sobre cómo le darías identidad, en 5 a 7 líneas:\n\n1) Decisión: qué mecanismo eliges (federación OIDC, rol entre cuentas, usuario de IAM) y qué condiciones fijas en la política de confianza (audiencia, repositorio, rama).\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, rotar las claves o un usuario por proyecto) y por qué no la eliges.\n\n3) Consecuencia: qué riesgo asumes (por ejemplo, depender del proveedor de identidad del CI o un rol demasiado amplio) y cómo lo mitigas.\n\n4) Evidencia: qué dato concreto te ha convencido (un hallazgo, el formato del campo sub, los registros de CloudTrail de AssumeRoleWithWebIdentity) y cada cuánto lo revisarías.\n\nNo hay una única respuesta correcta: cuenta que la decisión nombre un mecanismo, una condición que limite quién asume el rol y una forma de comprobarlo. Escríbelo con tus palabras.",
+      "concepts": [
+        "OIDC",
+        "roles entre cuentas",
+        "mínimo privilegio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+        "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_aws-accounts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_terms-and-concepts.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain6.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 19
+    }
+  ]
+}
