@@ -1,0 +1,1378 @@
+{
+  "code": "AWS-U5.3.1",
+  "lessons": [
+    {
+      "slug": "aws-u5-3-1-alta-disponibilidad-multi-region",
+      "title": "Alta disponibilidad multi-región para aplicaciones",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-well-architected-varias-ubicaciones",
+          "order": 0,
+          "note": "Desplegar la carga en varias ubicaciones: zonas y regiones."
+        },
+        {
+          "resourceSlug": "aws-elb-como-funciona",
+          "order": 1,
+          "note": "Cómo funciona Elastic Load Balancing: zonas y balanceo entre zonas."
+        },
+        {
+          "resourceSlug": "aws-rds-multi-az",
+          "order": 2,
+          "note": "Despliegues Multi-AZ de Amazon RDS: instancia y clúster."
+        },
+        {
+          "resourceSlug": "aws-route53-conmutacion-activa-pasiva",
+          "order": 3,
+          "note": "Conmutación activo-activo y activo-pasivo con Route 53."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-conmutacion-por-error-de-origen",
+          "order": 4,
+          "note": "Grupos de orígenes de CloudFront y conmutación por error de origen."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-tablas-globales-como-funcionan",
+          "order": 5,
+          "note": "Tablas globales de DynamoDB: MREC, MRSC y testigo."
+        },
+        {
+          "resourceSlug": "aws-aurora-global-conmutacion",
+          "order": 6,
+          "note": "Switchover y failover en Aurora Global Database."
+        },
+        {
+          "resourceSlug": "aws-s3-puntos-de-acceso-multirregion",
+          "order": 7,
+          "note": "Puntos de acceso multirregión de S3."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-3",
+          "order": 8,
+          "note": "Guía de DOP-C02, dominio 3: tareas 3.1 a 3.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 9,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una zona de disponibilidad cae de vez en cuando; una región entera, casi nunca, pero cuando ocurre cuesta mucho. Por eso la alta disponibilidad se decide por capas: balanceadores y bases de datos en varias zonas para el día a día, y datos, objetos y tráfico en varias regiones para el desastre. Cada servicio tiene su mecanismo: Route 53 conmuta por DNS, CloudFront conmuta por petición con grupos de orígenes, DynamoDB replica con tablas globales, Aurora con bases globales y S3 con puntos de acceso multirregión. En el examen DOP-C02, dominio 3, tarea 3.1, los enunciados mezclan RPO, consistencia, tipo de petición y operación sin intervención manual, y cada detalle descarta una opción. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las piezas frente a frente",
+          "items": [
+            "Balanceador: varias zonas habilitadas (un ALB exige dos), nodo por zona y balanceo entre zonas opcional.",
+            "Route 53: política Failover (activo-pasivo) con Evaluate Target Health o comprobación de estado; latencia o ponderada con comprobaciones dan activo-activo.",
+            "CloudFront: grupo de orígenes con códigos de fallo; solo GET, HEAD y OPTIONS; por defecto hasta 30 s de espera.",
+            "DynamoDB: tabla global MREC (asíncrona, gana la última escritura) o MRSC (síncrona, exactamente tres regiones, modo fijo).",
+            "Aurora Global Database: switchover (planificado, RPO 0) frente a failover (caída, RPO de segundos), gestionado o manual.",
+            "S3: punto de acceso multirregión con replicación entre regiones y controles de conmutación.",
+            "RDS Multi-AZ: instancia con una espera que no sirve lecturas, o clúster con dos esperas que sí las sirven."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Zonas y balanceadores: la base de la alta disponibilidad",
+          "text": "Distribuir la carga entre zonas evita que una caída de infraestructura la tumbe. Al habilitar una zona en un balanceador se crea un nodo en ella; un Application Load Balancer exige habilitar al menos dos. Si una zona cae o no tiene destinos sanos, se enruta a las demás, y los destinos de una zona no habilitada no reciben tráfico aunque estén registrados. Con el balanceo entre zonas desactivado, cada nodo reparte solo entre los destinos de su zona. En datos, RDS ofrece Multi-AZ: la instancia con una espera sirve para conmutar pero no para leer, y el clúster con dos esperas también atiende lecturas. El Well-Architected recomienda al menos dos zonas y recurrir a varias regiones solo cuando los requisitos lo exijan, porque cuesta más y complica la sincronización."
+        },
+        {
+          "type": "paragraph",
+          "title": "Mover el tráfico: Route 53 y CloudFront",
+          "text": "Route 53 conmuta por DNS. Con la política Failover hay un registro primario y otro secundario del mismo nombre: mientras el primario esté sano, responde él; si no, responde el secundario. Para un alias se marca Evaluar el estado del destino; para otros recursos se asocia una comprobación. Las políticas de latencia o ponderada con comprobaciones dan activo-activo. CloudFront conmuta por petición: un grupo de orígenes tiene uno primario y otro secundario y unos códigos de estado (400, 403, 404, 416, 429, 500, 502, 503 o 504) que disparan el cambio. Solo conmuta con GET, HEAD u OPTIONS (OPTIONS exige estar en los métodos en caché), nunca con POST o PUT. Por defecto espera hasta 30 s (3 intentos de 10 s) y se acorta con un tiempo de conexión de 1 a 10 s, de 1 a 3 intentos o ambos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Mover los datos: DynamoDB, Aurora y S3",
+          "text": "Una tabla global de DynamoDB replica entre regiones, con una réplica por región y el mismo nombre y clave; su SLA es de 99,999 % frente al 99,99 % de una tabla de una región. MREC replica de forma asíncrona, normalmente en un segundo o menos, y gana la última escritura; una lectura fuerte puede ser antigua si el cambio se hizo en otra región. MRSC replica de forma síncrona a al menos otra región antes de confirmar y sus lecturas fuertes son siempre las últimas, con exactamente tres regiones (tres réplicas o dos más un testigo, que no se lee ni se escribe); el modo no se puede cambiar. En Aurora Global Database, el switchover es para operaciones planificadas con todo sano (sincroniza antes, RPO 0, mismas versiones) y el failover para una caída (RPO de segundos, pérdida posible); el gestionado reincorpora la región antigua, el manual sirve si las versiones no coinciden. En S3, un punto de acceso multirregión da un punto global sobre buckets sincronizados con replicación y conmuta con sus controles en minutos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una tienda en eu-west-1 y us-east-1 con RPO de segundos",
+          "text": "Una tienda necesita seguir vendiendo si cae una región. Paso 1: en cada región, un ALB con dos zonas habilitadas y un destino en cada una. Paso 2: Route 53 con alias Failover, primario eu-west-1 y secundario us-east-1, con Evaluar el estado del destino. Paso 3: las imágenes salen de CloudFront con un grupo de orígenes (buckets en las dos regiones, códigos 500, 502, 503 y 504) y un tiempo de conexión de 3 s con 2 intentos. Paso 4: los pedidos van en una tabla global MRSC con dos réplicas y un testigo, porque no se admite perder escrituras; las sesiones, en MREC. Paso 5: el catálogo, en Aurora Global Database, con switchover cada trimestre para ensayar y failover gestionado ante una caída. Resultado: cada capa conmuta con su mecanismo y cada requisito de RPO tiene su dato."
+        },
+        {
+          "type": "code",
+          "title": "Decidir el origen de CloudFront y la operación de Aurora (ilustrativo)",
+          "language": "typescript",
+          "code": "// CloudFront: solo GET, HEAD y OPTIONS conmutan; la espera por defecto es 3 intentos x 10 s\nexport function conmuta(metodo: string, codigo: number, codigosDeFallo: number[]): boolean {\n  return [\"GET\", \"HEAD\", \"OPTIONS\"].includes(metodo) && codigosDeFallo.includes(codigo);\n}\n\n// Aurora Global Database: planificado con todo sano = switchover (RPO 0); caída = failover\nexport function operacion(planificada: boolean, sanos: boolean): string {\n  if (planificada && sanos) return \"switchover\";\n  return planificada ? \"ninguna\" : \"failover\";\n}"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué mecanismo usar para cada capa de una aplicación multi-región",
+          "code": "flowchart TD\n  A[\"Capa a proteger\"] --> Q{\"¿Qué es?\"}\n  Q -->|\"Tráfico por DNS\"| R[\"Route 53: Failover con Evaluate Target Health\"]\n  Q -->|\"Contenido por petición\"| C[\"CloudFront: grupo de orígenes con códigos de fallo\"]\n  Q -->|\"Elementos clave-valor\"| D[\"DynamoDB: tabla global MREC o MRSC\"]\n  Q -->|\"Base relacional\"| U[\"Aurora Global: switchover o failover\"]\n  Q -->|\"Objetos\"| S[\"S3: punto de acceso multirregión con replicación\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la consistencia fuerte no es multirregión por defecto",
+          "text": "El enunciado pide lecturas siempre al día y cero pérdida de datos entre regiones. Las opciones ofrecen una tabla global con lecturas fuertes. Recuerda: en MREC una lectura fuerte puede devolver datos antiguos si el cambio se hizo en otra región; solo MRSC, con exactamente tres regiones, garantiza el último valor y no pierde escrituras confirmadas."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: usar failover de Aurora para el mantenimiento planificado",
+          "text": "Causa: elegir failover porque el nombre suena a recuperación, también para un cambio de región programado. Consecuencia: no espera a la sincronización y puede perder las transacciones que no llegaron al secundario, con un RPO distinto de cero. Solución: para operaciones planificadas con todo sano usa switchover, que sincroniza antes y da RPO 0; reserva el failover para caídas."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: esperar que CloudFront conmute las escrituras",
+          "text": "Causa: suponer que el grupo de orígenes protege cualquier petición, también las subidas con POST o PUT. Consecuencia: las escrituras no se redirigen al origen secundario y fallan durante la caída del primario. Solución: recuerda que solo conmuta con GET, HEAD y OPTIONS; protege las escrituras con otra capa, como DNS, tablas globales o la aplicación."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: crear una tabla MRSC con dos regiones",
+          "text": "Causa: pensar que dos regiones bastan para una tabla global con consistencia fuerte. Consecuencia: la tabla no se puede crear y el diseño de recuperación queda sin base. Solución: usa exactamente tres regiones: tres réplicas o dos réplicas y un testigo; si no necesitas lectura fuerte entre regiones, usa MREC."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir y configurar el mecanismo de alta disponibilidad de cada capa (balanceador, DNS, CloudFront, DynamoDB, Aurora y S3) a partir del RPO, el RTO, la consistencia y el tipo de petición del enunciado. Esta unidad prepara el examen DOP-C02, dominio 3. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el mecanismo y el dato del enunciado que lo determina. Explica con tus palabras el diagrama «Qué mecanismo usar para cada capa de una aplicación multi-región». Después responde: ¿por qué una tabla MREC no sirve cuando se exige leer siempre el último valor entre regiones?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El grupo de orígenes de CloudFront que conmuta siempre y no mide la espera»: aplica la regla del método, la del código y el cálculo de la espera. Criterio de paso: las pruebas visibles pasan y conservas la firma de la función."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el ejercicio «El plan de Aurora Global Database que ignora el estado y las versiones» y audita el plan de alta disponibilidad multi-región. Decide qué se acepta y qué se corrige y justifícalo con las páginas oficiales. Criterio de paso: las pruebas pasan y marcas los defectos reales de la auditoría."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una conmutación no ocurre o pierde datos, comprueba primero el método de la petición y los códigos de fallo, el modo de consistencia y el número de regiones de la tabla, si la operación de Aurora es la planificada o la de caída, y si cada zona habilitada tiene destinos. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: cuántas zonas exige un ALB, qué métodos conmutan en CloudFront, qué diferencia hay entre MREC y MRSC y entre switchover y failover. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la aplicación es de solo lectura para la mayoría de los usuarios y tolera minutos de datos antiguos. Decide qué simplificas (tablas MREC, región pasiva reducida) y qué sigues exigiendo. Pregunta de cierre: un compañero propone usar un failover de Aurora cada trimestre para ensayar; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Habilitar varias zonas (un Application Load Balancer exige al menos dos): cada zona habilitada recibe un nodo del balanceador y, si una zona cae o no tiene destinos sanos, se enruta a las otras. Los destinos de una zona no habilitada no reciben tráfico. Con el balanceo entre zonas activado, cada nodo reparte entre los destinos de todas las zonas habilitadas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-1-tarjeta-01",
+      "title": "Tarjeta: zonas y balanceador",
+      "statement": "¿Qué hay que habilitar en un balanceador para que sobreviva a la caída de una zona de disponibilidad?",
+      "concepts": [
+        "zonas habilitadas",
+        "balanceo entre zonas",
+        "ALB"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con la política de enrutamiento Failover: un registro primario y otro secundario del mismo nombre. Para recursos con alias, se marca Evaluar el estado del destino (Evaluate Target Health) en vez de crear comprobaciones; para los demás, se asocia una comprobación de estado. Si el primario no está sano, Route 53 responde con el secundario. Latencia o ponderada con comprobaciones dan activo-activo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-1-tarjeta-02",
+      "title": "Tarjeta: conmutación activo-pasivo con Route 53",
+      "statement": "¿Cómo se configura una conmutación activo-pasivo entre dos regiones?",
+      "concepts": [
+        "Failover",
+        "Evaluate Target Health",
+        "activo-pasivo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un grupo de orígenes con uno primario y otro secundario, y los códigos de estado que provocan el cambio (400, 403, 404, 416, 429, 500, 502, 503 o 504). Solo conmuta con GET, HEAD u OPTIONS (OPTIONS exige estar en los métodos en caché), nunca con POST o PUT. Por defecto espera hasta 30 s (3 intentos de 10 s); se acorta con un tiempo de conexión de 1 a 10 s y de 1 a 3 intentos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-1-tarjeta-03",
+      "title": "Tarjeta: grupo de orígenes de CloudFront",
+      "statement": "¿Cómo conmuta CloudFront entre dos orígenes y qué límites tiene?",
+      "concepts": [
+        "origen secundario",
+        "códigos de fallo",
+        "30 segundos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "MREC (por defecto) replica de forma asíncrona y gana la última escritura; una lectura fuerte puede devolver datos antiguos si se escribió en otra región. MRSC replica de forma síncrona a otra región antes de confirmar, sus lecturas fuertes son siempre las últimas y exige exactamente tres regiones (o dos réplicas y un testigo). El modo no se cambia después."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-1-tarjeta-04",
+      "title": "Tarjeta: tablas globales de DynamoDB",
+      "statement": "¿Qué diferencia hay entre MREC y MRSC en una tabla global?",
+      "concepts": [
+        "MREC",
+        "MRSC",
+        "testigo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Switchover es para mantenimiento y rotación de regiones con todo sano: sincroniza antes de cambiar y el RPO es 0. Failover es para una caída no planificada: el RPO es de segundos, según el retraso de réplica. El failover gestionado reincorpora la región antigua como secundaria; el manual sirve si las versiones del motor no son compatibles. Un secundario sin instancias necesita una antes."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-1-tarjeta-05",
+      "title": "Tarjeta: Aurora Global Database",
+      "statement": "¿Cuándo se usa switchover y cuándo failover?",
+      "concepts": [
+        "switchover",
+        "failover gestionado",
+        "RPO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un único punto de conexión global que enruta cada petición, con AWS Global Accelerator, al bucket activo más cercano; los datos se sincronizan con reglas de replicación entre regiones (CRR). Admite configuración activo-activo o activo-pasivo y controles de conmutación que desvían el tráfico de S3 de una región a otra en minutos, además de simular fallos para probar la recuperación."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-3-1-tarjeta-06",
+      "title": "Tarjeta: puntos de acceso multirregión de S3",
+      "statement": "¿Qué aporta un punto de acceso multirregión de S3 frente a un bucket por región?",
+      "concepts": [
+        "punto de acceso multirregión",
+        "CRR",
+        "controles de conmutación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Peticion {\n  metodo: string;\n  estadoPrimario: number | \"conexion\" | \"timeout\";\n  codigosDeFallo: number[];\n  metodosEnCache: string[];\n  intentos: number;\n  timeoutConexionS: number;\n}\nexport interface Resultado {\n  origen: \"primario\" | \"secundario\";\n  esperaS: number;\n}\nexport function decidirOrigen(p: Peticion): Resultado {\n  const falla = typeof p.estadoPrimario === \"number\" ? p.codigosDeFallo.includes(p.estadoPrimario) : true;\n  return { origen: falla ? \"secundario\" : \"primario\", esperaS: 0 };\n}\n",
+      "solution": {
+        "code": "export interface Peticion {\n  metodo: string;\n  estadoPrimario: number | \"conexion\" | \"timeout\";\n  codigosDeFallo: number[];\n  metodosEnCache: string[];\n  intentos: number;\n  timeoutConexionS: number;\n}\nexport interface Resultado {\n  origen: \"primario\" | \"secundario\";\n  esperaS: number;\n}\nconst METODOS = [\"GET\", \"HEAD\", \"OPTIONS\"];\nexport function decidirOrigen(p: Peticion): Resultado {\n  const esperaS = p.estadoPrimario === \"conexion\" ? p.intentos * p.timeoutConexionS : 0;\n  if (!METODOS.includes(p.metodo)) return { origen: \"primario\", esperaS };\n  if (p.metodo === \"OPTIONS\" && !p.metodosEnCache.includes(\"OPTIONS\")) return { origen: \"primario\", esperaS };\n  let falla: boolean;\n  if (typeof p.estadoPrimario === \"number\") falla = p.codigosDeFallo.includes(p.estadoPrimario);\n  else if (p.estadoPrimario === \"conexion\") falla = p.codigosDeFallo.includes(503);\n  else falla = p.codigosDeFallo.includes(504);\n  return { origen: falla ? \"secundario\" : \"primario\", esperaS };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba un POST con un 500 que está en los códigos de fallo: ¿qué origen devuelve ahora y cuál debería?"
+        },
+        {
+          "level": 2,
+          "text": "Faltan tres cosas: filtrar el método, exigir 503 o 504 en los códigos para la conexión y el tiempo agotado, y calcular la espera."
+        },
+        {
+          "level": 3,
+          "text": "Calcula la espera primero (solo para conexion); devuelve primario si el método no es GET, HEAD u OPTIONS (con OPTIONS exige estar en metodosEnCache); decide falla según el tipo de estadoPrimario."
+        }
+      ],
+      "tests": [
+        {
+          "name": "un POST no conmuta aunque el primario falle",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(decidirOrigen({ metodo: \"POST\", estadoPrimario: 500, codigosDeFallo: [500], metodosEnCache: [\"GET\", \"HEAD\"], intentos: 3, timeoutConexionS: 10 }).origen, \"primario\");"
+          }
+        },
+        {
+          "name": "un fallo de conexión espera los intentos por el tiempo y conmuta si 503 está configurado",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = decidirOrigen({ metodo: \"GET\", estadoPrimario: \"conexion\", codigosDeFallo: [503], metodosEnCache: [\"GET\", \"HEAD\"], intentos: 3, timeoutConexionS: 10 });\nassert.strictEqual(r.origen, \"secundario\");\nassert.strictEqual(r.esperaS, 30);"
+          }
+        },
+        {
+          "name": "un fallo de conexión sin 503 configurado no conmuta",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = decidirOrigen({ metodo: \"GET\", estadoPrimario: \"conexion\", codigosDeFallo: [500, 502], metodosEnCache: [\"GET\", \"HEAD\"], intentos: 1, timeoutConexionS: 5 });\nassert.strictEqual(r.origen, \"primario\");\nassert.strictEqual(r.esperaS, 5);"
+          }
+        },
+        {
+          "name": "un código de éxito o no configurado se sirve desde el primario",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = { metodo: \"GET\", codigosDeFallo: [500, 503], metodosEnCache: [\"GET\", \"HEAD\"], intentos: 3, timeoutConexionS: 10 };\nassert.strictEqual(decidirOrigen({ ...p, estadoPrimario: 200 }).origen, \"primario\");\nassert.strictEqual(decidirOrigen({ ...p, estadoPrimario: 404 }).origen, \"primario\");\nassert.strictEqual(decidirOrigen({ ...p, estadoPrimario: 503 }).origen, \"secundario\");"
+          }
+        },
+        {
+          "name": "OPTIONS solo conmuta si está en los métodos en caché; el tiempo agotado exige 504",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = { codigosDeFallo: [504], intentos: 3, timeoutConexionS: 10 };\nassert.strictEqual(decidirOrigen({ ...p, metodo: \"OPTIONS\", estadoPrimario: 504, metodosEnCache: [\"GET\", \"HEAD\"] }).origen, \"primario\");\nassert.strictEqual(decidirOrigen({ ...p, metodo: \"OPTIONS\", estadoPrimario: 504, metodosEnCache: [\"GET\", \"HEAD\", \"OPTIONS\"] }).origen, \"secundario\");\nassert.strictEqual(decidirOrigen({ ...p, metodo: \"HEAD\", estadoPrimario: \"timeout\", metodosEnCache: [\"GET\"] }).origen, \"secundario\");\nassert.strictEqual(decidirOrigen({ ...p, codigosDeFallo: [503], metodo: \"HEAD\", estadoPrimario: \"timeout\", metodosEnCache: [\"GET\"] }).origen, \"primario\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-3-1-debug-01",
+      "title": "El grupo de orígenes de CloudFront que conmuta siempre y no mide la espera",
+      "statement": "La función `decidirOrigen` simula la conmutación por error de un grupo de orígenes de CloudFront y devuelve el origen que atiende la petición y los segundos de espera en el primario. Reglas: (1) solo se conmuta con los métodos GET, HEAD y OPTIONS, y OPTIONS solo si está en `metodosEnCache`; con cualquier otro método (POST, PUT) se queda en el primario aunque falle; (2) si el primario responde con un código numérico, se conmuta solo cuando está en `codigosDeFallo`; (3) un fallo de conexión (`\"conexion\"`) conmuta solo si 503 está en `codigosDeFallo`, y un tiempo agotado (`\"timeout\"`) solo si está 504; (4) en un fallo de conexión se esperan `intentos` por `timeoutConexionS` segundos antes de decidir (con 3 intentos de 10 s, 30 s), y en el resto de casos 0. Hoy conmuta con cualquier método y con cualquier fallo de conexión o tiempo agotado, y no calcula la espera. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "grupo de orígenes",
+        "códigos de fallo",
+        "métodos HTTP"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Escenario {\n  interrupcion: \"planificada\" | \"no-planificada\";\n  clustersSanos: boolean;\n  versionPrimaria: string;\n  versionSecundaria: string;\n  parchesCompatibles: boolean;\n  secundarioSinInstancias: boolean;\n  lagMs: number;\n}\nexport interface Plan {\n  operacion: \"switchover\" | \"failover-gestionado\" | \"failover-manual\" | \"ninguna\";\n  rpoSegundos: number;\n  errores: string[];\n}\nexport function planAurora(e: Escenario): Plan {\n  if (e.interrupcion === \"planificada\") return { operacion: \"switchover\", rpoSegundos: 0, errores: [] };\n  return { operacion: \"failover-gestionado\", rpoSegundos: 0, errores: [] };\n}\n",
+      "solution": {
+        "code": "export interface Escenario {\n  interrupcion: \"planificada\" | \"no-planificada\";\n  clustersSanos: boolean;\n  versionPrimaria: string;\n  versionSecundaria: string;\n  parchesCompatibles: boolean;\n  secundarioSinInstancias: boolean;\n  lagMs: number;\n}\nexport interface Plan {\n  operacion: \"switchover\" | \"failover-gestionado\" | \"failover-manual\" | \"ninguna\";\n  rpoSegundos: number;\n  errores: string[];\n}\nexport function planAurora(e: Escenario): Plan {\n  const errores: string[] = [];\n  if (e.secundarioSinInstancias) errores.push(\"secundario-sin-instancia\");\n  const gestionable = e.versionPrimaria === e.versionSecundaria && e.parchesCompatibles;\n  if (e.interrupcion === \"planificada\") {\n    if (!e.clustersSanos) errores.push(\"switchover-requiere-clusteres-sanos\");\n    if (!gestionable) errores.push(\"versiones-incompatibles\");\n    if (errores.length > 0) return { operacion: \"ninguna\", rpoSegundos: 0, errores };\n    return { operacion: \"switchover\", rpoSegundos: 0, errores };\n  }\n  if (errores.length > 0) return { operacion: \"ninguna\", rpoSegundos: 0, errores };\n  return { operacion: gestionable ? \"failover-gestionado\" : \"failover-manual\", rpoSegundos: Math.ceil(e.lagMs / 1000), errores };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "un failover tras una caída tiene un RPO igual al retraso redondeado hacia arriba",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const base = { interrupcion: \"no-planificada\" as const, clustersSanos: true, versionPrimaria: \"3.09\", versionSecundaria: \"3.09\", parchesCompatibles: true, secundarioSinInstancias: false, lagMs: 4200 };\nconst r = planAurora(base);\nassert.strictEqual(r.operacion, \"failover-gestionado\");\nassert.strictEqual(r.rpoSegundos, 5);\nassert.deepStrictEqual(r.errores, []);"
+          }
+        },
+        {
+          "name": "con versiones distintas el failover es manual",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const base = { interrupcion: \"no-planificada\" as const, clustersSanos: true, versionPrimaria: \"3.09\", versionSecundaria: \"3.09\", parchesCompatibles: true, secundarioSinInstancias: false, lagMs: 4200 };\nconst r = planAurora({ ...base, versionSecundaria: \"3.08\" });\nassert.strictEqual(r.operacion, \"failover-manual\");\nassert.strictEqual(r.rpoSegundos, 5);"
+          }
+        },
+        {
+          "name": "un switchover con todo sano tiene RPO 0",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const base = { interrupcion: \"no-planificada\" as const, clustersSanos: true, versionPrimaria: \"3.09\", versionSecundaria: \"3.09\", parchesCompatibles: true, secundarioSinInstancias: false, lagMs: 4200 };\nconst r = planAurora({ ...base, interrupcion: \"planificada\" });\nassert.deepStrictEqual(r, { operacion: \"switchover\", rpoSegundos: 0, errores: [] });"
+          }
+        },
+        {
+          "name": "un switchover exige clústeres sanos y versiones compatibles, y avisa por orden",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const base = { interrupcion: \"no-planificada\" as const, clustersSanos: true, versionPrimaria: \"3.09\", versionSecundaria: \"3.09\", parchesCompatibles: true, secundarioSinInstancias: false, lagMs: 4200 };\nconst a = planAurora({ ...base, interrupcion: \"planificada\", clustersSanos: false });\nassert.deepStrictEqual(a, { operacion: \"ninguna\", rpoSegundos: 0, errores: [\"switchover-requiere-clusteres-sanos\"] });\nconst b = planAurora({ ...base, interrupcion: \"planificada\", clustersSanos: false, parchesCompatibles: false, secundarioSinInstancias: true });\nassert.deepStrictEqual(b.errores, [\"secundario-sin-instancia\", \"switchover-requiere-clusteres-sanos\", \"versiones-incompatibles\"]);"
+          }
+        },
+        {
+          "name": "un secundario sin instancias impide cualquier operación",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const base = { interrupcion: \"no-planificada\" as const, clustersSanos: true, versionPrimaria: \"3.09\", versionSecundaria: \"3.09\", parchesCompatibles: true, secundarioSinInstancias: false, lagMs: 4200 };\nconst r = planAurora({ ...base, secundarioSinInstancias: true });\nassert.deepStrictEqual(r, { operacion: \"ninguna\", rpoSegundos: 0, errores: [\"secundario-sin-instancia\"] });"
+          }
+        },
+        {
+          "name": "un retraso exacto en segundos no se redondea de más",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const base = { interrupcion: \"no-planificada\" as const, clustersSanos: true, versionPrimaria: \"3.09\", versionSecundaria: \"3.09\", parchesCompatibles: true, secundarioSinInstancias: false, lagMs: 4200 };\nassert.strictEqual(planAurora({ ...base, lagMs: 3000 }).rpoSegundos, 3);\nassert.strictEqual(planAurora({ ...base, lagMs: 0 }).rpoSegundos, 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-3-1-debug-02",
+      "title": "El plan de Aurora Global Database que ignora el estado y las versiones",
+      "statement": "La función `planAurora` elige la operación de cambio de región de una Aurora Global Database y estima la pérdida de datos. Recibe el `Escenario` y devuelve la `operacion`, el `rpoSegundos` y los `errores`. Reglas: (1) si `secundarioSinInstancias`, se añade el error `secundario-sin-instancia` (hay que crear una instancia antes); (2) la operación es gestionable solo si las versiones primaria y secundaria son iguales y `parchesCompatibles` es verdadero; (3) con interrupción `planificada` solo cabe un `switchover`, con RPO 0: si `clustersSanos` es falso se añade `switchover-requiere-clusteres-sanos` y, si no es gestionable, `versiones-incompatibles`, en este orden tras el error (1); (4) con interrupción `no-planificada` la operación es `failover-gestionado` si es gestionable o `failover-manual` si no, y el RPO es el retraso `lagMs` pasado a segundos y redondeado hacia arriba; (5) si hay algún error la operación es `ninguna` y el RPO 0. Hoy no comprueba nada de esto. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "switchover",
+        "failover",
+        "RPO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# plan-ha-multirregion.txt (borrador generado por un asistente de IA)\napp: tienda | regiones: eu-west-1 (primaria) y us-east-1 (secundaria) | objetivo: RPO de segundos y RTO de minutos\nDynamoDB: tabla global MRSC con réplicas en eu-west-1 y us-east-1, sin testigo, para los pedidos sin pérdida de datos\nAurora: ante una caída no planificada de la región primaria, failover gestionado, que reincorpora después la región antigua como secundaria\nAurora: el mantenimiento mensual planificado se hace con failover gestionado, con RPO esperado de 0\nCloudFront: grupo de orígenes con el ALB primario y el secundario, conmutación por 500, 502, 503 y 504, también para las subidas con POST\nCloudFront: tiempo de conexión de 10 s y 3 intentos por defecto, y se promete conmutar en menos de 5 s\nRoute 53: registros de alias de conmutación por error con Evaluate Target Health en el balanceador de cada región\nS3: punto de acceso multirregión sobre dos buckets con reglas de replicación entre regiones y controles de conmutación\nALB: dos zonas de disponibilidad habilitadas en cada región, cada una con al menos un destino registrado"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Tabla global MRSC con dos réplicas y sin testigo",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: una tabla global con consistencia fuerte multirregión (MRSC) debe estar en exactamente tres regiones, con tres réplicas o con dos réplicas y un testigo; con dos réplicas sin testigo no se puede crear."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Failover gestionado tras una caída no planificada",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el failover gestionado se recomienda para recuperarse de una interrupción real y reincorpora automáticamente la región antigua como secundaria cuando vuelve a estar disponible."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Mantenimiento planificado con failover y RPO 0",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: para el mantenimiento planificado con todo sano se usa un switchover, que sincroniza antes y da RPO 0; el failover no espera a la sincronización y puede perder las transacciones que no llegaron al secundario."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "POST dentro de la conmutación de CloudFront",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: CloudFront solo conmuta al origen secundario con GET, HEAD y OPTIONS; una subida con POST o PUT no se redirige, así que la protección no cubre las escrituras."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Conmutar en menos de 5 s con los valores por defecto",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: con 3 intentos de 10 s CloudFront espera hasta 30 s antes de conmutar; para acortarlo hay que reducir el tiempo de conexión (1 a 10 s), los intentos (1 a 3) o ambos."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Alias de conmutación con Evaluate Target Health",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: para recursos con alias, como un balanceador, se marca Evaluar el estado del destino en lugar de crear una comprobación de estado, y el registro primario deja de responder cuando su destino no está sano."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Punto de acceso multirregión de S3",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: da un punto de conexión global, se apoya en la replicación entre regiones para sincronizar los buckets y sus controles de conmutación desvían el tráfico entre regiones en minutos."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Dos zonas habilitadas con destinos en cada una",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un Application Load Balancer exige al menos dos zonas y conviene que cada zona habilitada tenga un destino registrado, porque los destinos de una zona no habilitada no reciben tráfico."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-3-1-auditoria-01",
+      "title": "Auditar un plan de alta disponibilidad multi-región generado por IA",
+      "statement": "Un asistente de IA redactó este plan para una tienda en línea con dos regiones, un RPO de segundos y un RTO de minutos. Audítalo contra las páginas oficiales de DynamoDB, Aurora, CloudFront, S3 y Route 53: marca los defectos reales (consistencia, operación de Aurora, métodos de CloudFront, tiempos), deja sin marcar lo correcto aunque parezca raro y decide si el plan se acepta, se corrige o se descarta.",
+      "concepts": [
+        "tablas globales",
+        "Aurora Global Database",
+        "CloudFront",
+        "Route 53"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Registros alias con política de latencia hacia ambos balanceadores",
+            "explanation": "Descartada: reparte entre ambas regiones, no designa una reserva pasiva."
+          },
+          {
+            "id": "b",
+            "text": "Registros alias con política Failover, primario y secundario, y Evaluate Target Health en Sí",
+            "explanation": "Es la correcta: usa el estado del balanceador y solo activa el secundario si el primario falla."
+          },
+          {
+            "id": "c",
+            "text": "Registros ponderados 100 y 0 que se cambian a mano durante la caída",
+            "explanation": "Descartada: exige una intervención manual que el enunciado excluye."
+          },
+          {
+            "id": "d",
+            "text": "Un registro simple con las direcciones de los dos balanceadores",
+            "explanation": "Descartada: devuelve ambas sin considerar su estado y sin prioridad."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-01",
+      "title": "Una región pasiva que toma el tráfico sola cuando la primaria cae",
+      "statement": "Una aplicación se publica con un nombre DNS delante de un balanceador de carga en eu-west-1 y otro de reserva en us-east-1. El equipo exige que toda la carga vaya a eu-west-1 mientras esté sana y pase a us-east-1 solo cuando eu-west-1 no esté disponible, sin intervención manual y sin crear comprobaciones de estado propias para los balanceadores. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Failover",
+        "Evaluate Target Health",
+        "activo-pasivo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un grupo de orígenes con códigos 503 y 504, un tiempo de conexión de 3 s y 3 intentos",
+            "explanation": "Es la correcta: conmuta por código o por conexión y 9 s caben en el límite."
+          },
+          {
+            "id": "b",
+            "text": "Un grupo de orígenes con los valores de conexión por defecto de 10 s y 3 intentos",
+            "explanation": "Descartada: conmuta, pero espera hasta 30 s y supera el límite."
+          },
+          {
+            "id": "c",
+            "text": "Un registro de conmutación de Route 53 delante de la distribución",
+            "explanation": "Descartada: depende del DNS, que el enunciado excluye, y no actúa por petición."
+          },
+          {
+            "id": "d",
+            "text": "Un grupo de orígenes que solo conmuta con el código 404",
+            "explanation": "Descartada: no cubre los códigos 503 y 504 ni el fallo de conexión."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-02",
+      "title": "Conmutar el origen de un sitio en segundos sin tocar el DNS",
+      "statement": "Una distribución de CloudFront sirve contenido con peticiones GET desde un bucket de S3 en eu-west-1 y existe una réplica en us-east-1. El equipo exige que, si el primario responde con 503 o 504 o no acepta la conexión, CloudFront sirva desde la réplica en unos 10 segundos como máximo, sin cambiar el DNS ni modificar la aplicación. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "origen secundario",
+        "tiempo de conexión",
+        "intentos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una tabla global MREC con réplicas en las dos regiones y lecturas fuertes",
+            "explanation": "Descartada: es asíncrona y una lectura fuerte puede devolver datos antiguos."
+          },
+          {
+            "id": "b",
+            "text": "Una tabla global MRSC con solo dos réplicas y sin testigo",
+            "explanation": "Descartada: MRSC exige exactamente tres regiones; no se puede crear."
+          },
+          {
+            "id": "c",
+            "text": "Una tabla MREC con tres réplicas completas, cada una en una región",
+            "explanation": "Descartada: sigue siendo asíncrona y cuesta una réplica más de la necesaria."
+          },
+          {
+            "id": "d",
+            "text": "Una tabla global MRSC con dos réplicas y un testigo en una tercera región",
+            "explanation": "Es la correcta: escritura síncrona, lecturas al día y la tercera región es solo un testigo."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-03",
+      "title": "Escrituras en dos regiones con lecturas siempre al día y cero pérdida de datos",
+      "statement": "Una aplicación de reservas escribe en DynamoDB desde dos regiones y exige que una lectura fuertemente consistente en cualquiera de ellas devuelva siempre la última versión del elemento y que un fallo regional no pierda ninguna escritura confirmada. El equipo acepta una latencia de escritura mayor, y quiere gastar lo mínimo en réplicas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "MRSC",
+        "testigo",
+        "consistencia fuerte"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un failover gestionado hacia la región secundaria",
+            "explanation": "Descartada: no espera a la sincronización y puede perder transacciones."
+          },
+          {
+            "id": "b",
+            "text": "Un failover manual tras separar el clúster secundario",
+            "explanation": "Descartada: rompe la topología y puede perder datos pendientes."
+          },
+          {
+            "id": "c",
+            "text": "Un switchover hacia la región secundaria",
+            "explanation": "Es la correcta: sincroniza antes de cambiar, RPO 0 y conserva la topología."
+          },
+          {
+            "id": "d",
+            "text": "Restaurar una instantánea del primario en la región secundaria",
+            "explanation": "Descartada: pierde lo escrito desde la instantánea y deshace la topología."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-04",
+      "title": "Rotar la región primaria de Aurora sin perder una sola transacción",
+      "statement": "Un banco debe demostrar a su regulador que su base Aurora Global Database puede operar desde la región secundaria, así que rotará la región primaria cada trimestre, en una ventana planificada, con todos los clústeres sanos y con las mismas versiones del motor. Exige no perder ninguna transacción y que la topología con las dos regiones se conserve. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "switchover",
+        "RPO 0",
+        "rotación de regiones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un switchover hacia el clúster secundario",
+            "explanation": "Descartada: exige que todos los clústeres estén sanos, y la región primaria no lo está."
+          },
+          {
+            "id": "b",
+            "text": "Un failover gestionado hacia el clúster secundario",
+            "explanation": "Es la correcta: se recomienda en una caída y reincorpora la región antigua sola."
+          },
+          {
+            "id": "c",
+            "text": "Un failover manual, separando el clúster secundario y promoviéndolo",
+            "explanation": "Descartada: funciona, pero la región antigua no se reincorpora sola."
+          },
+          {
+            "id": "d",
+            "text": "Esperar a que la región primaria se recupere sin hacer nada",
+            "explanation": "Descartada: no recupera la escritura cuanto antes."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-05",
+      "title": "Recuperar Aurora tras la caída de una región entera",
+      "statement": "La región primaria de una Aurora Global Database sufre una interrupción de servicio no planificada. Las versiones del motor de los clústeres primario y secundario son idénticas. El equipo exige recuperar la escritura cuanto antes en la región secundaria y que, cuando la región original se recupere, vuelva a formar parte del global como secundaria sin pasos manuales. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "failover gestionado",
+        "topología",
+        "RPO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un punto de acceso multirregión sobre los dos buckets, con sus controles de conmutación",
+            "explanation": "Es la correcta: es un punto global que enruta al más cercano y se desvía en minutos."
+          },
+          {
+            "id": "b",
+            "text": "El nombre propio de cada bucket, escogido por la aplicación según la región",
+            "explanation": "Descartada: obliga a cambiar la aplicación, algo que el enunciado excluye."
+          },
+          {
+            "id": "c",
+            "text": "Transfer Acceleration activada en el bucket de eu-west-1",
+            "explanation": "Descartada: acelera un solo bucket y no desvía el tráfico a otra región."
+          },
+          {
+            "id": "d",
+            "text": "Una réplica de lectura en la segunda región con un alias de DNS",
+            "explanation": "Descartada: S3 no tiene réplicas de lectura ni alias de ese tipo."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-06",
+      "title": "Un solo punto de conexión de S3 que se desvía entre regiones en minutos",
+      "statement": "Una aplicación lee y escribe objetos de S3 desde clientes de varios continentes y existen buckets en eu-west-1 y us-east-1 sincronizados por replicación entre regiones. El equipo exige un único punto de conexión que dirija cada petición al bucket activo más cercano y poder desviar todo el tráfico de S3 a la otra región en minutos durante una interrupción, sin cambiar la aplicación. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "punto de acceso multirregión",
+        "CRR",
+        "controles de conmutación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una sola zona habilitada basta para que el balanceador sobreviva a la caída de esa zona",
+            "explanation": "No cumple: se recomienda habilitar varias zonas para ello."
+          },
+          {
+            "id": "b",
+            "text": "Los destinos registrados en una zona no habilitada reciben tráfico igualmente",
+            "explanation": "No cumple: sin zona habilitada no hay nodo y no reciben tráfico."
+          },
+          {
+            "id": "c",
+            "text": "Si se deshabilita una zona, sus destinos siguen registrados, pero no reciben tráfico",
+            "explanation": "Cumple: el balanceador deja de enrutarles aunque sigan registrados."
+          },
+          {
+            "id": "d",
+            "text": "Un Application Load Balancer exige tener habilitadas al menos dos zonas de disponibilidad",
+            "explanation": "Cumple: es un requisito documentado para este tipo de balanceador."
+          },
+          {
+            "id": "e",
+            "text": "Con el balanceo entre zonas desactivado, cada nodo reparte entre los destinos de todas las zonas",
+            "explanation": "No cumple: solo reparte entre los destinos de su propia zona."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-07",
+      "title": "Dos hechos sobre balanceadores y zonas de disponibilidad",
+      "statement": "Un equipo de plataforma revisa la configuración de un Application Load Balancer que sirve una aplicación crítica en una región y quiere comprender cómo se comporta frente a la caída de una zona de disponibilidad y cómo se reparte el tráfico, antes de definir las zonas y los destinos de cada entorno. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "zonas habilitadas",
+        "balanceo entre zonas",
+        "ALB"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "En MREC una escritura simultánea en dos regiones se resuelve con la primera que llegó",
+            "explanation": "No cumple: gana la última escritura según la marca de tiempo interna."
+          },
+          {
+            "id": "b",
+            "text": "El modo de consistencia de una tabla global no se puede cambiar después de crearla",
+            "explanation": "Cumple: es una restricción documentada."
+          },
+          {
+            "id": "c",
+            "text": "Una tabla global puede mezclar réplicas MREC y MRSC",
+            "explanation": "No cumple: no admite réplicas con modos de consistencia diferentes."
+          },
+          {
+            "id": "d",
+            "text": "En MRSC se puede leer y escribir en el testigo",
+            "explanation": "No cumple: el testigo no admite lecturas ni escrituras."
+          },
+          {
+            "id": "e",
+            "text": "Cada tabla global puede tener una sola réplica por región",
+            "explanation": "Cumple: es la regla de las réplicas."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 3,
+        "task": "3.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-3-1-quiz-08",
+      "title": "Dos hechos sobre las tablas globales de DynamoDB",
+      "statement": "Un equipo diseña la capa de datos multirregión de una aplicación de misión crítica con tablas globales de DynamoDB y debe fijar de antemano el modo de consistencia, las regiones y la política de conflictos, porque algunas decisiones no se pueden cambiar después de crear la tabla. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "tablas globales",
+        "MREC",
+        "MRSC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-3-1-reflexion-01",
+      "title": "Reflexión: cómo darías alta disponibilidad multi-región a una aplicación",
+      "statement": "Elige una aplicación con usuarios en más de una región (la tuya o una conocida) y escribe un registro breve de decisión, en 5 a 7 líneas:\n\n1) Decisión: qué parte (capa web, datos, objetos) harías multi-región y con qué (Route 53 o CloudFront para el tráfico, tablas globales o Aurora Global Database para los datos, puntos de acceso multirregión para S3) y con qué RPO y RTO objetivo.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, quedarte en Multi-AZ, usar una tabla MREC cuando se necesita lectura fuerte o conmutar por DNS a mano) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (las comprobaciones de estado, los grupos de orígenes, la réplica de datos, la versión del motor igual en las dos regiones, el coste de la región pasiva).\n\n4) Riesgo y comprobación: qué podría fallar (un retraso de réplica que supere el RPO, una conmutación que no cubre las escrituras, una región pasiva sin capacidad) y cómo lo comprobarías antes de producción.\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la herramienta, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "multi-región",
+        "RPO",
+        "conmutación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_multiaz_region_system.html",
+        "https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html",
+        "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-types.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/high_availability_origin_failover.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain3.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
