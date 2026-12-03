@@ -1,0 +1,1487 @@
+{
+  "code": "AWS-U5.5.2",
+  "lessons": [
+    {
+      "slug": "aws-u5-5-2-diagnostico-de-fallos-de-despliegue-y-de-configuracion",
+      "title": "Diagnóstico de fallos de despliegue y de configuración",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-cloudformation-solucion-de-problemas",
+          "order": 0,
+          "note": "Solución de problemas de CloudFormation: eventos, estados y errores habituales."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-ver-informacion-de-pila",
+          "order": 1,
+          "note": "Información de la pila en la consola: eventos, reversión y notificaciones."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-opciones-de-fallo",
+          "order": 2,
+          "note": "Opciones de fallo de una pila: conservar lo aprovisionado o revertir."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-solucion-de-problemas-ec2",
+          "order": 3,
+          "note": "Solución de problemas de despliegues de CodeDeploy en EC2 y en local."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-ver-registros",
+          "order": 4,
+          "note": "Dónde ver los registros de un despliegue de CodeDeploy."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-eventos-de-cloudwatch",
+          "order": 5,
+          "note": "Eventos de CodeDeploy hacia EventBridge: estados de despliegue e instancia."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-reversion",
+          "order": 6,
+          "note": "Reversión y nuevo despliegue en CodeDeploy."
+        },
+        {
+          "resourceSlug": "aws-codebuild-solucion-de-problemas",
+          "order": 7,
+          "note": "Solución de problemas de CodeBuild: permisos, imágenes y buildspec."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-solucion-de-problemas",
+          "order": 8,
+          "note": "Solución de problemas de CodePipeline: permisos y orígenes."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-eventos",
+          "order": 9,
+          "note": "Eventos de CodePipeline: canalización, etapa y acción."
+        },
+        {
+          "resourceSlug": "aws-ecs-errores-de-tareas-detenidas",
+          "order": 10,
+          "note": "Errores de las tareas detenidas de Amazon ECS: stopCode y stoppedReason."
+        },
+        {
+          "resourceSlug": "aws-ecs-interruptor-de-circuito",
+          "order": 11,
+          "note": "Interruptor de circuito del despliegue de ECS."
+        },
+        {
+          "resourceSlug": "aws-cloudwatch-synthetics-canaries",
+          "order": 12,
+          "note": "Monitoreo sintético con canaries de CloudWatch Synthetics."
+        },
+        {
+          "resourceSlug": "aws-lambda-problemas-de-ejecucion",
+          "order": 13,
+          "note": "Solución de problemas de ejecución de Lambda."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-5",
+          "order": 14,
+          "note": "Guía de DOP-C02, dominio 5: tarea 5.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 15,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Cuando un despliegue falla a las tres de la madrugada, quien sabe dónde mirar tarda minutos y quien no, horas. Cada servicio deja su rastro en un sitio distinto: CloudFormation en los eventos de la pila y en los registros cfn de la instancia, CodeDeploy en los registros del agente y en el ciclo de vida, ECS en los eventos del servicio y en el motivo de parada de la tarea, CodePipeline y CodeBuild en los permisos de sus roles. El truco del profesional es leer el primer fallo, no el último, y saber qué revisión ejecuta cada script. En el examen DOP-C02, dominio 5, tarea 5.3 (solucionar fallos de sistemas y aplicaciones), los enunciados describen un síntoma con restricciones y tú eliges la comprobación que da la causa sin empeorar nada. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las fuentes de diagnóstico frente a frente",
+          "items": [
+            "Eventos de pila de CloudFormation: llevan ID de operación, se filtran por fallos y su motivo de estado trae el mensaje del servicio; lo anterior a la reversión es la causa.",
+            "Registros de EC2 en pilas: cloud-init y cfn-init en /var/log; para leerlos hay que desactivar la reversión en caso de fallo.",
+            "Pilas atascadas: UPDATE_ROLLBACK_FAILED se corrige y se continúa; DELETE_FAILED se repite con RetainResources.",
+            "Ciclo de vida de CodeDeploy: ApplicationStop, BeforeBlockTraffic y AfterBlockTraffic usan la última revisión correcta; los demás, la actual.",
+            "Síntomas de CodeDeploy: AllowTraffic sin error apunta al balanceador; todo omitido, al agente o al puerto 443; DownloadBundle, a permisos o Región del bucket.",
+            "Registros de CodeDeploy: solo EC2/local; en Lambda y ECS se usan eventos y alarmas.",
+            "ECS y Synthetics: stopCode y stoppedReason de las tareas detenidas (una hora en la consola) y canaries que prueban como un cliente."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "CloudFormation: de los eventos a la causa",
+          "text": "Una pila que falla deja una lista de eventos con un ID de operación por cada intento, que se puede filtrar para ver solo los fallos. El evento de fallo trae un motivo de estado con el mensaje del servicio afectado, y los que vienen después suelen ser consecuencia de la reversión, no la causa. Si es un problema de EC2, los registros cloud-init y cfn de /var/log cuentan qué pasó al preparar la instancia, pero con la reversión activa CloudFormation la elimina: para leerlos se desactiva la reversión en caso de fallo. Un wait condition sin señales apunta a que falten los scripts auxiliares, a que cfn-signal no se ejecutara o a que la instancia no tenga salida a Internet. Si un recurso no se estabiliza, puede ser una operación lenta, como un grupo de Auto Scaling o una instancia de RDS."
+        },
+        {
+          "type": "paragraph",
+          "title": "CodeDeploy: el ciclo de vida delata la causa",
+          "text": "En EC2, el registro del agente (/var/log/aws/codedeploy-agent/codedeploy-agent.log) y el de scripts (scripts.log) explican casi todo y se centralizan con el agente de CloudWatch; para Lambda y ECS no hay registros de despliegue. Cada evento fallido sugiere una causa: ApplicationStop, BeforeBlockTraffic y AfterBlockTraffic ejecutan los scripts de la última revisión correcta, así que corregir solo la revisión nueva no basta, y se puede crear un despliegue que ignore esos fallos (--ignore-application-stop-failures); AllowTraffic sin error en el registro suele ser una comprobación de estado del balanceador mal configurada; si todos los eventos se omiten (HEALTH_CONSTRAINTS), el agente no corre o no alcanza CodeDeploy ni S3 por el puerto 443; DownloadBundle apunta al perfil de instancia o a un bucket de otra Región. Un script que lanza un proceso largo debe redirigir stdout, stderr y stdin a /dev/null antes del &."
+        },
+        {
+          "type": "paragraph",
+          "title": "Más allá del despliegue: ECS, canalización y pruebas sintéticas",
+          "text": "Cuando una tarea de ECS aparece y desaparece, los eventos del servicio cuentan qué hizo ECS, y describe-tasks sobre las tareas detenidas da stopCode y stoppedReason (en la consola, las detenidas solo se ven durante una hora). CodePipeline y CodeBuild fallan a menudo por permisos de sus roles (acceso al origen, a S3 o a la imagen) y CodePipeline emite eventos de ejecución de canalización, de etapa y de acción que sirven para notificar. Para descubrir una regresión sin esperar a los clientes, un canary de CloudWatch Synthetics ejecuta un script, de hasta una vez por minuto, que recorre los mismos pasos que un usuario y genera métricas sobre las que alarmar."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: un despliegue que se queda sin servicio en producción",
+          "text": "Un equipo despliega una nueva versión con CodePipeline: CodeBuild compila, CodeDeploy actualiza las instancias y una pila de CloudFormation gestiona la infraestructura. El despliegue falla. Paso 1: el evento de CodePipeline indica que falló la acción de despliegue; se abre el evento del despliegue en CodeDeploy. Paso 2: falló ApplicationStop, y por eso se mira el script de la revisión anterior, no el actual. Paso 3: como el script anterior está roto, se lanza un despliegue que ignora ese fallo y se corrige el script en la revisión nueva. Paso 4: el despliegue avanza, pero falla AllowTraffic sin error en los registros; se corrige la comprobación de estado del balanceador. Paso 5: un canary programado cada minuto confirma que el flujo de compra funciona. Resultado: cada síntoma llevó a una fuente concreta."
+        },
+        {
+          "type": "code",
+          "title": "Elegir dónde mirar según el síntoma (ilustrativo)",
+          "language": "typescript",
+          "code": "export type Sintoma = \"allowtraffic-sin-error\" | \"todo-omitido\" | \"applicationstop\" | \"downloadbundle\";\n\n// El evento fallido decide la fuente de diagnóstico\nexport function dondeMirar(s: Sintoma): string {\n  switch (s) {\n    case \"allowtraffic-sin-error\": return \"comprobación de estado del balanceador\";\n    case \"todo-omitido\": return \"agente de CodeDeploy y puerto 443\";\n    case \"applicationstop\": return \"scripts de la última revisión correcta\";\n    case \"downloadbundle\": return \"perfil de instancia y Región del bucket\";\n  }\n}"
+        },
+        {
+          "type": "mermaid",
+          "title": "Del síntoma a la fuente de diagnóstico",
+          "code": "flowchart TD\n  F[\"Un despliegue falla\"] --> T{\"¿Qué servicio lo ejecuta?\"}\n  T -->|\"CloudFormation\"| P[\"Eventos de la pila: primer fallo y su motivo\"]\n  T -->|\"CodeDeploy en EC2\"| C{\"¿Qué evento falla?\"}\n  T -->|\"ECS\"| E[\"Eventos del servicio y stoppedReason\"]\n  C -->|\"ApplicationStop\"| A[\"Scripts de la última revisión correcta\"]\n  C -->|\"AllowTraffic\"| B[\"Comprobación de estado del balanceador\"]\n  C -->|\"Todos omitidos\"| G[\"Agente y puerto 443\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: corregir la revisión nueva cuando falla un script de la anterior",
+          "text": "El enunciado describe un fallo repetido en ApplicationStop tras corregir el script en la nueva revisión. Las opciones proponen corregir más o relanzar el despliegue. Recuerda: ese evento ejecuta el script de la última revisión correcta, y la salida es ignorar ese fallo en un nuevo despliegue."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: leer el último error en lugar del primero",
+          "text": "Causa: quedarse con el último evento de fallo de la pila, que casi siempre es «cancelled». Consecuencia: se persigue una consecuencia de la reversión y la causa real queda sin tratar. Solución: filtra los eventos por fallos, ordénalos y lee el motivo del primero."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: borrar la pila atascada",
+          "text": "Causa: eliminar una pila en UPDATE_ROLLBACK_FAILED para empezar de cero. Consecuencia: se destruyen los recursos que funcionaban y la causa sigue sin corregirse. Solución: corrige la causa y continúa la reversión hasta UPDATE_ROLLBACK_COMPLETE."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: buscar registros que no existen",
+          "text": "Causa: abrir los registros de despliegue de CodeDeploy para un despliegue de Lambda o ECS. Consecuencia: no se generan para esos tipos y se pierde tiempo de incidente. Solución: usa los eventos del despliegue, las alarmas y los registros propios de Lambda o de ECS."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diagnosticar un fallo de despliegue o de configuración eligiendo la fuente correcta (eventos de pila, ciclo de vida de CodeDeploy, eventos de ECS) y la acción que lo desatasca sin empeorarlo. Esta unidad prepara el examen DOP-C02, dominio 5. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el síntoma, la fuente y el dato que lo decide. Explica con tus palabras el diagrama «Del síntoma a la fuente de diagnóstico». Después responde: ¿por qué corregir solo la revisión nueva no arregla un fallo de ApplicationStop?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La causa raíz de un fallo de pila: el último evento no es el primero»: aplica las reglas por orden. Criterio de paso: las pruebas visibles pasan y conservas la firma de la función."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el ejercicio «El clasificador de fallos de CodeDeploy que culpa siempre al script actual» y audita el plan de diagnóstico. Decide qué se acepta y qué se corrige y justifícalo con las páginas oficiales. Criterio de paso: las pruebas pasan y marcas los defectos reales de la auditoría."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando un despliegue falla, identifica primero qué servicio lo ejecuta y cuál es el primer evento fallido; después busca su registro (si existe para ese tipo de despliegue) y el cambio mínimo que lo desatasca. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué revisión ejecutan ApplicationStop, BeforeBlockTraffic y AfterBlockTraffic, qué indica un AllowTraffic sin error, cómo se sale de UPDATE_ROLLBACK_FAILED, qué hace RetainResources y dónde están los registros de una tarea de ECS detenida. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Simulación de incidente: tienes los eventos de una pila y el ciclo de vida de un despliegue de CodeDeploy con tres fallos. Ordénalos por tiempo, descarta los que son consecuencia y decide la acción que desatasca. Pregunta de cierre: un compañero propone repetir el despliegue hasta que funcione; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por los eventos de la pila: llevan un ID de operación para filtrarlos y mostrar solo los fallos, y el evento de fallo trae un motivo de estado con el mensaje del servicio. Para problemas de EC2 se miran los registros cloud-init y cfn en /var/log; para leerlos hay que desactivar la reversión en caso de fallo, o CloudFormation borra la instancia."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-2-tarjeta-01",
+      "title": "Tarjeta: dónde mirar cuando falla una pila",
+      "statement": "¿Por dónde empieza el diagnóstico de una pila de CloudFormation que falla?",
+      "concepts": [
+        "eventos de pila",
+        "motivo de estado",
+        "cfn-init"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "UPDATE_ROLLBACK_FAILED ocurre cuando un recurso dependiente no puede volver a su estado anterior (por ejemplo, una base de datos borrada fuera de CloudFormation): se corrige la causa y se continúa la reversión hasta UPDATE_ROLLBACK_COMPLETE. En DELETE_FAILED se repite la eliminación con RetainResources sobre el recurso que no se puede borrar, como un bucket con objetos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-2-tarjeta-02",
+      "title": "Tarjeta: estados que atascan una pila",
+      "statement": "¿Cómo se sale de UPDATE_ROLLBACK_FAILED y de DELETE_FAILED?",
+      "concepts": [
+        "UPDATE_ROLLBACK_FAILED",
+        "RetainResources",
+        "DELETE_FAILED"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Si no llegan las señales de cfn-signal, se comprueba que la AMI tenga los scripts auxiliares, que cfn-signal se ejecutara y que la instancia tenga conexión a Internet (NAT en subred privada, puerta de enlace en pública). Si un recurso no se estabiliza, puede que la operación supere el tiempo de espera: ocurre con recursos lentos como grupos de Auto Scaling o instancias de RDS."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-2-tarjeta-03",
+      "title": "Tarjeta: señales y estabilización",
+      "statement": "¿Qué causa un wait condition sin señales o un recurso que no se estabiliza?",
+      "concepts": [
+        "wait condition",
+        "cfn-signal",
+        "estabilizar"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En las instancias: el registro del agente en /var/log/aws/codedeploy-agent/codedeploy-agent.log y el de scripts (scripts.log) bajo el directorio del despliegue; con el agente de CloudWatch se centralizan. Solo existen para despliegues de EC2/local: no se admiten para despliegues de AWS Lambda ni de Amazon ECS, que se diagnostican con los eventos y las alarmas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-2-tarjeta-04",
+      "title": "Tarjeta: registros de CodeDeploy",
+      "statement": "¿Dónde están los registros de un despliegue y cuándo no existen?",
+      "concepts": [
+        "codedeploy-agent.log",
+        "scripts.log",
+        "EC2/local"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "ApplicationStop, BeforeBlockTraffic y AfterBlockTraffic ejecutan los scripts de la última revisión correcta; si fallan, se ignora el fallo con --ignore-application-stop-failures. AllowTraffic sin error suele ser una comprobación de estado mal configurada. Todos los eventos omitidos apuntan al agente o al acceso al puerto 443. Un proceso largo redirige stdout, stderr y stdin a /dev/null."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-2-tarjeta-05",
+      "title": "Tarjeta: eventos de ciclo de vida de CodeDeploy que fallan",
+      "statement": "¿Qué indica cada patrón de fallo de un despliegue en EC2?",
+      "concepts": [
+        "ApplicationStop",
+        "AllowTraffic",
+        "HEALTH_CONSTRAINTS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los eventos del servicio explican qué hizo ECS; list-tasks con estado STOPPED y describe-tasks dan stopCode y stoppedReason (en la consola, las detenidas solo se ven una hora). Un canary de CloudWatch Synthetics ejecuta un script a intervalos de hasta un minuto y recorre los mismos pasos que un cliente, aunque no haya tráfico real."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-2-tarjeta-06",
+      "title": "Tarjeta: tareas de ECS y pruebas sintéticas",
+      "statement": "¿Cómo se investiga una tarea de ECS que desaparece y cómo se detecta una regresión sin tráfico?",
+      "concepts": [
+        "stoppedReason",
+        "eventos del servicio",
+        "canary"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface EventoPila {\n  ts: number;\n  recurso: string;\n  estado: string;\n  motivo: string;\n}\nexport interface Causa {\n  recurso: string;\n  motivo: string;\n}\nexport function causaRaiz(eventos: EventoPila[]): Causa | null {\n  const fallos = eventos.filter((e) => e.estado.endsWith(\"_FAILED\"));\n  const ultimo = fallos[fallos.length - 1];\n  return ultimo ? { recurso: ultimo.recurso, motivo: ultimo.motivo } : null;\n}\n",
+      "solution": {
+        "code": "export interface EventoPila {\n  ts: number;\n  recurso: string;\n  estado: string;\n  motivo: string;\n}\nexport interface Causa {\n  recurso: string;\n  motivo: string;\n}\nexport function causaRaiz(eventos: EventoPila[]): Causa | null {\n  const fallos = eventos\n    .filter((e) => /^(CREATE|UPDATE|DELETE)_FAILED$/.test(e.estado) && !e.motivo.toLowerCase().includes(\"cancelled\"))\n    .sort((a, b) => a.ts - b.ts);\n  const primero = fallos[0];\n  return primero ? { recurso: primero.recurso, motivo: primero.motivo } : null;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba con eventos desordenados: el fallo con menor ts, ¿es el que devuelve ahora?"
+        },
+        {
+          "level": 2,
+          "text": "Hay que filtrar por los tres estados exactos, descartar los motivos «cancelled» y ordenar por ts antes de elegir."
+        },
+        {
+          "level": 3,
+          "text": "Filtra con una expresión regular sobre CREATE, UPDATE o DELETE seguido de _FAILED, excluye los motivos con cancelled, ordena ascendente por ts y devuelve el primero."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el fallo cancelado por la reversión no es la causa",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ev = (ts: number, recurso: string, estado: string, motivo: string) => ({ ts, recurso, estado, motivo });\nassert.deepStrictEqual(causaRaiz([ev(1, \"Db\", \"CREATE_IN_PROGRESS\", \"\"), ev(3, \"App\", \"CREATE_FAILED\", \"Resource creation cancelled\"), ev(2, \"Db\", \"CREATE_FAILED\", \"The password is not valid\")]), { recurso: \"Db\", motivo: \"The password is not valid\" });"
+          }
+        },
+        {
+          "name": "la causa es el fallo más antiguo aunque no esté primero en el arreglo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const ev = (ts: number, recurso: string, estado: string, motivo: string) => ({ ts, recurso, estado, motivo });\nassert.deepStrictEqual(causaRaiz([ev(2, \"B\", \"UPDATE_FAILED\", \"Insufficient permissions\"), ev(5, \"A\", \"UPDATE_FAILED\", \"Limit exceeded\")]), { recurso: \"B\", motivo: \"Insufficient permissions\" });"
+          }
+        },
+        {
+          "name": "los estados de reversión no cuentan como fallo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ev = (ts: number, recurso: string, estado: string, motivo: string) => ({ ts, recurso, estado, motivo });\nassert.deepStrictEqual(causaRaiz([ev(1, \"A\", \"UPDATE_FAILED\", \"Bad value\"), ev(2, \"B\", \"UPDATE_ROLLBACK_FAILED\", \"Resource not found\")]), { recurso: \"A\", motivo: \"Bad value\" });"
+          }
+        },
+        {
+          "name": "«cancelled» se reconoce sin distinguir mayúsculas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ev = (ts: number, recurso: string, estado: string, motivo: string) => ({ ts, recurso, estado, motivo });\nassert.deepStrictEqual(causaRaiz([ev(1, \"A\", \"CREATE_FAILED\", \"Resource creation Cancelled\"), ev(2, \"B\", \"CREATE_FAILED\", \"Access denied\")]), { recurso: \"B\", motivo: \"Access denied\" });"
+          }
+        },
+        {
+          "name": "sin fallos de causa devuelve null",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const ev = (ts: number, recurso: string, estado: string, motivo: string) => ({ ts, recurso, estado, motivo });\nassert.strictEqual(causaRaiz([ev(1, \"A\", \"CREATE_IN_PROGRESS\", \"\"), ev(2, \"A\", \"CREATE_COMPLETE\", \"\")]), null);\nassert.strictEqual(causaRaiz([ev(1, \"A\", \"CREATE_FAILED\", \"Resource creation cancelled\")]), null);\nassert.strictEqual(causaRaiz([]), null);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-5-2-debug-01",
+      "title": "La causa raíz de un fallo de pila: el último evento no es el primero",
+      "statement": "La función `causaRaiz` recibe los eventos de una pila de CloudFormation (cada uno con su marca de tiempo `ts`, el `recurso`, el `estado` y el `motivo`), sin ordenar, y devuelve el recurso y el motivo de la causa raíz o `null`. Reglas: (1) solo cuentan como fallo los estados `CREATE_FAILED`, `UPDATE_FAILED` y `DELETE_FAILED`: los de reversión (como `UPDATE_ROLLBACK_FAILED`) y los demás no; (2) un fallo cuyo motivo contiene «cancelled» (sin distinguir mayúsculas) es consecuencia de otro, no la causa; (3) de los fallos restantes, la causa es el más antiguo (menor `ts`); (4) si no hay ninguno, devuelve `null`. Hoy devuelve el último fallo del arreglo. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "eventos de pila",
+        "causa raíz",
+        "estados de fallo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface EventoCiclo {\n  nombre: string;\n  estado: \"Succeeded\" | \"Failed\" | \"Skipped\";\n  mensaje: string;\n}\nexport type Diagnostico =\n  | \"sin-fallo\"\n  | \"agente-o-conectividad\"\n  | \"script-de-la-revision-anterior\"\n  | \"permisos-o-region-del-bucket\"\n  | \"salud-del-balanceador\"\n  | \"script-demasiado-lento\"\n  | \"script-de-la-revision-actual\";\nexport function clasificarFallo(eventos: EventoCiclo[]): Diagnostico {\n  const f = eventos.find((e) => e.estado === \"Failed\");\n  if (!f) return \"sin-fallo\";\n  return \"script-de-la-revision-actual\";\n}\n",
+      "solution": {
+        "code": "export interface EventoCiclo {\n  nombre: string;\n  estado: \"Succeeded\" | \"Failed\" | \"Skipped\";\n  mensaje: string;\n}\nexport type Diagnostico =\n  | \"sin-fallo\"\n  | \"agente-o-conectividad\"\n  | \"script-de-la-revision-anterior\"\n  | \"permisos-o-region-del-bucket\"\n  | \"salud-del-balanceador\"\n  | \"script-demasiado-lento\"\n  | \"script-de-la-revision-actual\";\nexport function clasificarFallo(eventos: EventoCiclo[]): Diagnostico {\n  if (eventos.length > 0 && eventos.every((e) => e.estado === \"Skipped\")) return \"agente-o-conectividad\";\n  const f = eventos.find((e) => e.estado === \"Failed\");\n  if (!f) return \"sin-fallo\";\n  if ([\"ApplicationStop\", \"BeforeBlockTraffic\", \"AfterBlockTraffic\"].includes(f.nombre)) return \"script-de-la-revision-anterior\";\n  if (f.nombre === \"DownloadBundle\") return \"permisos-o-region-del-bucket\";\n  if (f.nombre === \"AllowTraffic\" && f.mensaje.trim() === \"\") return \"salud-del-balanceador\";\n  if (f.mensaje.includes(\"failed to complete in\")) return \"script-demasiado-lento\";\n  return \"script-de-la-revision-actual\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "los eventos que ejecutan la revisión anterior se distinguen del resto",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const c = (nombre: string, estado: \"Succeeded\" | \"Failed\" | \"Skipped\", mensaje = \"\") => ({ nombre, estado, mensaje });\nassert.strictEqual(clasificarFallo([c(\"ApplicationStop\", \"Failed\", \"error\")]), \"script-de-la-revision-anterior\");\nassert.strictEqual(clasificarFallo([c(\"BeforeBlockTraffic\", \"Failed\", \"error\")]), \"script-de-la-revision-anterior\");\nassert.strictEqual(clasificarFallo([c(\"AfterBlockTraffic\", \"Failed\", \"error\")]), \"script-de-la-revision-anterior\");"
+          }
+        },
+        {
+          "name": "todos los eventos omitidos apuntan al agente o a la conectividad",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const c = (nombre: string, estado: \"Succeeded\" | \"Failed\" | \"Skipped\", mensaje = \"\") => ({ nombre, estado, mensaje });\nassert.strictEqual(clasificarFallo([c(\"ApplicationStop\", \"Skipped\"), c(\"DownloadBundle\", \"Skipped\")]), \"agente-o-conectividad\");"
+          }
+        },
+        {
+          "name": "un fallo de DownloadBundle apunta a permisos o Región del bucket",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const c = (nombre: string, estado: \"Succeeded\" | \"Failed\" | \"Skipped\", mensaje = \"\") => ({ nombre, estado, mensaje });\nassert.strictEqual(clasificarFallo([c(\"ApplicationStop\", \"Succeeded\"), c(\"DownloadBundle\", \"Failed\", \"UnknownError: not opened for reading\")]), \"permisos-o-region-del-bucket\");"
+          }
+        },
+        {
+          "name": "AllowTraffic sin mensaje apunta a la salud del balanceador, con mensaje no",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const c = (nombre: string, estado: \"Succeeded\" | \"Failed\" | \"Skipped\", mensaje = \"\") => ({ nombre, estado, mensaje });\nassert.strictEqual(clasificarFallo([c(\"AllowTraffic\", \"Failed\", \"  \")]), \"salud-del-balanceador\");\nassert.strictEqual(clasificarFallo([c(\"AllowTraffic\", \"Failed\", \"Script exited with code 1\")]), \"script-de-la-revision-actual\");"
+          }
+        },
+        {
+          "name": "un script que no termina a tiempo es demasiado lento",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const c = (nombre: string, estado: \"Succeeded\" | \"Failed\" | \"Skipped\", mensaje = \"\") => ({ nombre, estado, mensaje });\nassert.strictEqual(clasificarFallo([c(\"AfterInstall\", \"Failed\", \"Script at specified location: after-install.sh failed to complete in 60 seconds\")]), \"script-demasiado-lento\");"
+          }
+        },
+        {
+          "name": "se usa el primer fallo y sin fallos no hay diagnóstico",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const c = (nombre: string, estado: \"Succeeded\" | \"Failed\" | \"Skipped\", mensaje = \"\") => ({ nombre, estado, mensaje });\nassert.strictEqual(clasificarFallo([c(\"BeforeInstall\", \"Succeeded\"), c(\"AfterInstall\", \"Failed\", \"exit 1\"), c(\"ApplicationStart\", \"Failed\", \"exit 2\")]), \"script-de-la-revision-actual\");\nassert.strictEqual(clasificarFallo([c(\"ValidateService\", \"Succeeded\")]), \"sin-fallo\");\nassert.strictEqual(clasificarFallo([]), \"sin-fallo\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-5-2-debug-02",
+      "title": "El clasificador de fallos de CodeDeploy que culpa siempre al script actual",
+      "statement": "La función `clasificarFallo` recibe los eventos de ciclo de vida de un despliegue de CodeDeploy en una instancia, en orden (cada uno con `nombre`, `estado` `Succeeded`, `Failed` o `Skipped`, y `mensaje`) y devuelve un diagnóstico. Reglas: (1) si hay eventos y todos están `Skipped`, `agente-o-conectividad`; (2) en otro caso, se toma el primer evento `Failed` y, si no hay ninguno, `sin-fallo`; (3) si fallan `ApplicationStop`, `BeforeBlockTraffic` o `AfterBlockTraffic`, `script-de-la-revision-anterior` (se ejecutan con el AppSpec de la última revisión correcta); (4) si falla `DownloadBundle`, `permisos-o-region-del-bucket`; (5) si falla `AllowTraffic` con el mensaje vacío (tras recortar espacios), `salud-del-balanceador`; (6) si el mensaje contiene `failed to complete in`, `script-demasiado-lento`; (7) cualquier otro fallo, `script-de-la-revision-actual`. Hoy devuelve siempre `script-de-la-revision-actual` ante un fallo. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "CodeDeploy",
+        "ciclo de vida",
+        "diagnóstico"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# plan-diagnostico.txt (borrador generado por un asistente de IA)\nplataforma: tienda | despliegues: CodeDeploy (EC2 y Lambda) y CloudFormation | objetivo: runbook de primer diagnóstico\nSi falla ApplicationStop, corregir el script en la revisión actual: es la que ejecuta el agente\nSi AllowTraffic falla sin error en los registros, revisar la comprobación de estado del balanceador\nPara lanzar un servicio desde un script de despliegue, usar un simple & al final del comando\nRevisar el registro del agente en /var/log/aws/codedeploy-agent/codedeploy-agent.log\nPara los despliegues de Lambda, abrir los registros de despliegue de CodeDeploy en la instancia\nSi la pila queda en UPDATE_ROLLBACK_FAILED, borrar la pila entera y volver a crearla\nSi el wait condition no recibe señales, comprobar que cfn-signal se ejecutó y desactivar la reversión para poder leer los registros\nSi la pila queda en DELETE_FAILED por un bucket con objetos, repetir la eliminación con RetainResources"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Corregir ApplicationStop en la revisión actual",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: ApplicationStop, BeforeBlockTraffic y AfterBlockTraffic ejecutan los scripts del AppSpec de la última revisión correcta; si esos scripts fallan, se crea un despliegue que ignore el fallo (--ignore-application-stop-failures)."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Revisar la comprobación de estado del balanceador",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un fallo de AllowTraffic sin error en los registros suele deberse a una comprobación de estado mal configurada."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Un simple & para lanzar un servicio",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: hay que redirigir stdout, stderr y stdin a /dev/null antes del &; con un simple & el despliegue puede quedar pendiente hasta una hora."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Registro del agente en codedeploy-agent.log",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: es la ubicación del registro del agente en Amazon Linux, RHEL y Ubuntu."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Registros de despliegue de CodeDeploy para Lambda",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los registros solo existen para despliegues de EC2/local; no se admiten para Lambda ni ECS."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Borrar y recrear la pila en UPDATE_ROLLBACK_FAILED",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: se corrige la causa que impide volver al estado anterior y se continúa la reversión hasta UPDATE_ROLLBACK_COMPLETE, sin destruir la pila."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Desactivar la reversión para leer los registros",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: con la reversión activa CloudFormation elimina la instancia tras el fallo y los registros se pierden."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "RetainResources en DELETE_FAILED",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: se repite la eliminación indicando el recurso que no se puede borrar, y luego se borra a mano."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-5-2-auditoria-01",
+      "title": "Auditar un plan de diagnóstico de despliegues generado por IA",
+      "statement": "Un asistente de IA redactó este plan de diagnóstico para una plataforma con despliegues de CodeDeploy (EC2 y Lambda) y pilas de CloudFormation. Audítalo contra las páginas oficiales de solución de problemas de CodeDeploy y de CloudFormation: marca los defectos reales (qué revisión ejecuta cada script, dónde existen los registros, cómo se continúa una reversión fallida, cómo se lanza un proceso largo), deja sin marcar lo correcto aunque parezca raro y decide si el plan se acepta, se corrige o se descarta.",
+      "concepts": [
+        "CodeDeploy",
+        "CloudFormation",
+        "registros",
+        "reversión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El tiempo de espera de los scripts de ValidateService",
+            "explanation": "Descartada: AllowTraffic no ejecuta ningún script del AppSpec."
+          },
+          {
+            "id": "b",
+            "text": "La configuración de las comprobaciones de estado del grupo de destino del balanceador",
+            "explanation": "Es la correcta: es la causa habitual de un fallo de AllowTraffic sin error."
+          },
+          {
+            "id": "c",
+            "text": "Reinstalar el agente de CodeDeploy en todas las instancias",
+            "explanation": "Descartada: el agente ya ejecutó los eventos anteriores del despliegue."
+          },
+          {
+            "id": "d",
+            "text": "Aumentar el tamaño de las instancias del grupo de despliegue",
+            "explanation": "Descartada: no guarda relación con una comprobación de estado fallida."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-01",
+      "title": "Un despliegue azul/verde que falla en AllowTraffic sin dejar rastro",
+      "statement": "Un despliegue azul/verde de CodeDeploy en instancias de EC2 detrás de un Application Load Balancer falla siempre en el evento AllowTraffic, y los registros del despliegue no muestran ningún error. El equipo exige encontrar la causa sin volver a ejecutar el despliegue a ciegas y sin modificar el código de la aplicación. ¿Qué es lo MÁS adecuado comprobar primero?",
+      "concepts": [
+        "CodeDeploy",
+        "AllowTraffic",
+        "comprobación de estado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear un nuevo despliegue que ignore los fallos de ApplicationStop (--ignore-application-stop-failures)",
+            "explanation": "Es la correcta: continúa aunque el script anterior falle."
+          },
+          {
+            "id": "b",
+            "text": "Corregir el script solo en la nueva revisión y volver a desplegar",
+            "explanation": "Descartada: ApplicationStop usa el script de la última revisión correcta."
+          },
+          {
+            "id": "c",
+            "text": "Terminar y relanzar todas las instancias del grupo",
+            "explanation": "Descartada: incumple la exigencia de no terminar instancias."
+          },
+          {
+            "id": "d",
+            "text": "Revertir a la revisión anterior con una reversión de CodeDeploy",
+            "explanation": "Descartada: reutiliza justo la revisión cuyo script está roto."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-02",
+      "title": "ApplicationStop falla en todas las instancias con un script ya roto",
+      "statement": "Un despliegue de CodeDeploy a EC2 falla en ApplicationStop en todas las instancias porque el script de la revisión anterior, ya desplegada, contiene un error que no se puede corregir. El equipo debe poder desplegar la nueva revisión sin terminar las instancias y sin tener que revertir a esa revisión rota. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ApplicationStop",
+        "revisión anterior",
+        "ignorar fallos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Eliminar la pila y crearla de nuevo con la plantilla anterior",
+            "explanation": "Descartada: destruye los recursos que sí funcionan."
+          },
+          {
+            "id": "b",
+            "text": "Lanzar de inmediato otra actualización con la plantilla corregida",
+            "explanation": "Descartada: una pila en ese estado no admite una actualización nueva."
+          },
+          {
+            "id": "c",
+            "text": "Desactivar la reversión en caso de fallo y repetir la actualización",
+            "explanation": "Descartada: la reversión ya falló y esa opción no la desatasca."
+          },
+          {
+            "id": "d",
+            "text": "Corregir la causa del fallo y continuar la reversión de la actualización hasta UPDATE_ROLLBACK_COMPLETE",
+            "explanation": "Es la correcta: devuelve la pila a un estado actualizable."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-03",
+      "title": "Una reversión de pila que no puede volver atrás",
+      "statement": "Una actualización de una pila de CloudFormation falló y la reversión también (UPDATE_ROLLBACK_FAILED) porque alguien borró a mano la instancia de base de datos a la que había que volver. El equipo exige recuperar la pila a un estado en que se pueda volver a actualizar, sin eliminar la pila ni los recursos que sí funcionan. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "UPDATE_ROLLBACK_FAILED",
+        "continuar la reversión",
+        "pila"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Aumentar el tiempo de espera del wait condition a varias horas",
+            "explanation": "Descartada: incumple la exigencia de no aflojar el tiempo de espera."
+          },
+          {
+            "id": "b",
+            "text": "Consultar solo los eventos de la pila en la consola",
+            "explanation": "Descartada: el evento da el motivo, pero no los registros de la instancia."
+          },
+          {
+            "id": "c",
+            "text": "Repetir la creación con la reversión en caso de fallo desactivada y leer los registros de /var/log en la instancia",
+            "explanation": "Es la correcta: la instancia se conserva para leer los registros."
+          },
+          {
+            "id": "d",
+            "text": "Cambiar la AMI por otra sin los scripts auxiliares de CloudFormation",
+            "explanation": "Descartada: sin los scripts auxiliares no habría señales."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-04",
+      "title": "La instancia desaparece antes de poder leer sus registros",
+      "statement": "La creación de una pila con una instancia de EC2 falla porque el wait condition no recibe las señales de cfn-signal, y CloudFormation revierte y elimina la instancia antes de que nadie pueda leer sus registros. El equipo exige ver los registros de cloud-init y de cfn-init de esa instancia y no aflojar el tiempo de espera. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "wait condition",
+        "cfn-signal",
+        "reversión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Conectarse por SSH al host de contenedores para leer el registro del agente de ECS",
+            "explanation": "Descartada: en Fargate no hay hosts a los que conectarse."
+          },
+          {
+            "id": "b",
+            "text": "Revisar los eventos del servicio y consultar con describe-tasks las tareas detenidas para leer su stopCode y su stoppedReason",
+            "explanation": "Es la correcta: da el motivo exacto sin acceder a un host."
+          },
+          {
+            "id": "c",
+            "text": "Listar las tareas del clúster sin filtrar por estado",
+            "explanation": "Descartada: no muestra las tareas detenidas, que son las que interesan."
+          },
+          {
+            "id": "d",
+            "text": "Analizar los registros de acceso del balanceador de carga",
+            "explanation": "Descartada: muestran solicitudes, no por qué se detuvo cada tarea."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-05",
+      "title": "Tareas de ECS que se detienen y se reponen sin explicación",
+      "statement": "Un servicio de ECS en Fargate repone cada pocos minutos tareas que se detienen. Los eventos de hace unos 40 minutos son los que interesan, y el equipo exige conocer el motivo exacto de parada de cada tarea sin acceder a ningún host, porque en Fargate no hay hosts. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ECS",
+        "stoppedReason",
+        "eventos del servicio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un canary de CloudWatch Synthetics programado cada minuto con una alarma sobre sus métricas",
+            "explanation": "Es la correcta: recorre los pasos de un cliente sin depender del tráfico."
+          },
+          {
+            "id": "b",
+            "text": "Una alarma sobre el número de errores 5xx del balanceador de carga",
+            "explanation": "Descartada: sin clientes no hay solicitudes ni errores que contar."
+          },
+          {
+            "id": "c",
+            "text": "La comprobación de estado del grupo de destino del balanceador",
+            "explanation": "Descartada: comprueba la instancia, no el flujo de compra de principio a fin."
+          },
+          {
+            "id": "d",
+            "text": "Que una persona del equipo pruebe la compra tras cada despliegue",
+            "explanation": "Descartada: incumple la exigencia de no depender de una persona."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-06",
+      "title": "Detectar una regresión tras cada despliegue antes que los clientes",
+      "statement": "Tras cada despliegue, un equipo de comercio electrónico quiere comprobar cada minuto que el flujo de compra funciona de principio a fin, incluso de madrugada, cuando casi no hay clientes. Exige alarmar en cuanto falle, sin depender del tráfico real y sin que una persona ejecute las pruebas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "CloudWatch Synthetics",
+        "canary",
+        "alarma"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Los despliegues de Lambda generan un archivo codedeploy-agent.log en la función",
+            "explanation": "No cumple: no hay registro del agente en una función de Lambda."
+          },
+          {
+            "id": "b",
+            "text": "Todos los scripts del AppSpec se ejecutan desde la revisión que se está desplegando",
+            "explanation": "No cumple: esos tres eventos usan la revisión anterior correcta."
+          },
+          {
+            "id": "c",
+            "text": "Los registros de despliegue solo existen para los despliegues de EC2 o locales",
+            "explanation": "Cumple: no se admiten para Lambda ni ECS."
+          },
+          {
+            "id": "d",
+            "text": "Los scripts de ApplicationStop, BeforeBlockTraffic y AfterBlockTraffic se ejecutan desde el AppSpec de la última revisión correcta",
+            "explanation": "Cumple: el resto se ejecuta desde la revisión actual."
+          },
+          {
+            "id": "e",
+            "text": "Un simple & al final del comando basta para lanzar un proceso largo sin bloquear el despliegue",
+            "explanation": "No cumple: hay que redirigir stdout, stderr y stdin a /dev/null."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-07",
+      "title": "Dos hechos sobre el diagnóstico de despliegues de CodeDeploy",
+      "statement": "Un equipo prepara el runbook de primer diagnóstico para los despliegues de CodeDeploy de la plataforma, que mezcla instancias de EC2, funciones de Lambda y servicios de ECS, y debe saber qué admite cada tipo y qué revisión ejecuta cada script antes de presentarlo al responsable de operaciones. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "CodeDeploy",
+        "registros",
+        "ciclo de vida"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Los registros cfn-init solo se consultan en la consola de CloudFormation",
+            "explanation": "No cumple: están en /var/log de la instancia, salvo que se publiquen en CloudWatch."
+          },
+          {
+            "id": "b",
+            "text": "Los eventos de la pila comparten un ID de operación y se pueden filtrar por fallos para localizar la causa",
+            "explanation": "Cumple: permite aislar una operación y sus errores."
+          },
+          {
+            "id": "c",
+            "text": "Para vaciar un bucket antes de borrar la pila basta el permiso de CloudFormation",
+            "explanation": "No cumple: también hacen falta permisos sobre el servicio subyacente."
+          },
+          {
+            "id": "d",
+            "text": "Una pila en UPDATE_ROLLBACK_FAILED se desbloquea repitiendo la misma actualización",
+            "explanation": "No cumple: se corrige la causa y se continúa la reversión."
+          },
+          {
+            "id": "e",
+            "text": "En DELETE_FAILED se puede repetir la eliminación con RetainResources para el recurso que no se puede borrar",
+            "explanation": "Cumple: la pila se elimina sin ese recurso."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-2-quiz-08",
+      "title": "Dos hechos sobre el diagnóstico de pilas de CloudFormation",
+      "statement": "Un equipo de plataforma redacta la guía de resolución de problemas de las pilas de CloudFormation que gestiona y debe confirmar qué herramientas ofrece el servicio para localizar la causa y para recuperar pilas atascadas, antes de publicarla para el resto de equipos de la empresa. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "CloudFormation",
+        "eventos",
+        "DELETE_FAILED"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-5-2-reflexion-01",
+      "title": "Reflexión: mi orden de diagnóstico ante un despliegue que falla",
+      "statement": "Elige una canalización de despliegue que conozcas (por ejemplo, CodePipeline con CodeBuild, CodeDeploy en EC2 y una pila de CloudFormation) y escribe un registro breve de decisión sobre cómo diagnosticarías un fallo, en 5 a 7 líneas:\n\n1) Decisión: en qué orden mirarías las fuentes (eventos de la pila o del despliegue, registros del agente y de los scripts, eventos de ECS o de CodePipeline) y qué dato te haría pasar a la siguiente.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, repetir el despliegue a ciegas, borrar la pila o aflojar los tiempos de espera) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (el agente de CloudWatch que centraliza los registros, las alarmas asociadas al despliegue, los canaries y el runbook).\n\n4) Riesgo y comprobación: qué podría fallar (un registro que no existe para ese tipo de despliegue, una pila atascada en UPDATE_ROLLBACK_FAILED, una reversión que borra la evidencia) y cómo lo comprobarías.\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la fuente, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "diagnóstico",
+        "causa raíz",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-view-stack-data-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/troubleshooting-deployments.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-view-logs.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/troubleshooting.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/stopped-task-errors.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Synthetics_Canaries.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-execution.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
