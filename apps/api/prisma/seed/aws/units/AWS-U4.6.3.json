@@ -1,0 +1,1468 @@
+{
+  "code": "AWS-U4.6.3",
+  "lessons": [
+    {
+      "slug": "aws-u4-6-3-cloudfront-operativo-invalidaciones-comportamientos-de-cache-registros-y-errores-de-origen",
+      "title": "CloudFront operativo: invalidaciones, comportamientos de caché, registros y errores de origen",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-cloudfront-clave-de-cache",
+          "order": 0,
+          "note": "La clave de caché: qué valores identifican un objeto y cómo afectan a los aciertos."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-comportamientos-de-cache",
+          "order": 1,
+          "note": "Ajustes de un comportamiento de caché: patrón de ruta, orden de evaluación, origen y TTL."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-caducidad",
+          "order": 2,
+          "note": "Caducidad: cómo interactúan Cache-Control, Expires y los TTL mínimo, predeterminado y máximo."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-proporcion-de-aciertos",
+          "order": 3,
+          "note": "Cómo aumentar la proporción de aciertos de caché."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-invalidaciones",
+          "order": 4,
+          "note": "Invalidar archivos u optar por nombres de archivo con versión."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-rutas-de-invalidacion",
+          "order": 5,
+          "note": "Qué hay que saber al invalidar rutas: mayúsculas, comodines, cadenas de consulta y URI reescritas."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-precio-de-invalidaciones",
+          "order": 6,
+          "note": "Precio de las invalidaciones: 1.000 rutas gratuitas al mes y cómo cuentan los comodines."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-registros-de-acceso",
+          "order": 7,
+          "note": "Registros de acceso (estándar): contenido, entrega y destinos."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-metricas-cloudwatch",
+          "order": 8,
+          "note": "Métricas de CloudWatch de CloudFront, como 5xxErrorRate, y alarmas en us-east-1."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-errores-http",
+          "order": 9,
+          "note": "Resolución de problemas de códigos de error 4xx y 5xx."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-error-403",
+          "order": 10,
+          "note": "HTTP 403: CNAME, WAF, origen, S3, restricciones geográficas y URL firmadas."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-error-502",
+          "order": 11,
+          "note": "HTTP 502: fallos TLS con el origen, puertos, DNS y funciones."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-error-503",
+          "order": 12,
+          "note": "HTTP 503: capacidad del origen y límites en el borde."
+        },
+        {
+          "resourceSlug": "aws-cloudfront-error-504",
+          "order": 13,
+          "note": "HTTP 504: cortafuegos, grupos de seguridad, origen no público y respuestas lentas."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-5",
+          "order": 14,
+          "note": "Dominio 5 de SOA-C03: tareas y habilidades de redes y entrega de contenido."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 15,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "CloudFront acelera una aplicación solo si el contenido se queda en la caché y, cuando falla, hay que saber si el problema está en la caché, en el origen o en la configuración. Operarlo es decidir qué entra en la clave de caché, cuánto vive cada objeto, cómo retirar contenido antiguo y cómo leer los códigos de error. Esta unidad cubre las invalidaciones, los comportamientos y TTL, los registros y métricas, y el diagnóstico de errores 4xx y 5xx. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Qué debes saber según la documentación",
+          "items": [
+            "Clave de caché: por defecto, dominio y ruta; una política de caché añade cadenas de consulta, cabeceras y cookies.",
+            "Comportamientos: se evalúan en orden y gana el primer patrón que coincide; el predeterminado (*) atiende el resto.",
+            "TTL: max-age, s-maxage o Expires del origen, acotados entre el TTL mínimo y el máximo; sin cabeceras, el predeterminado.",
+            "Invalidar: rutas que distinguen mayúsculas, comodín al final, no se cancelan, 1.000 rutas gratis al mes; mejor versionar.",
+            "Diagnóstico: registros de acceso (mejor esfuerzo), métricas como 5xxErrorRate y errores 403, 502, 503 y 504 con causas propias."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Qué se guarda y durante cuánto tiempo",
+          "text": "La clave de caché identifica un objeto: por defecto, el dominio de la distribución y la ruta. Quien añade valores (cadenas de consulta, cabeceras, cookies) multiplica las copias y reduce los aciertos, así que solo deben entrar los que cambian la respuesta del origen. La duración depende de Cache-Control max-age, s-maxage o Expires del origen, acotada entre el TTL mínimo y el máximo del comportamiento; sin cabeceras, rige el predeterminado. Con stale-while-revalidate y stale-if-error, CloudFront puede servir contenido caducado mientras refresca o si el origen falla."
+        },
+        {
+          "type": "paragraph",
+          "title": "Retirar contenido: invalidar o versionar",
+          "text": "Una invalidación elimina un objeto del borde antes de que caduque, pero no se puede cancelar y los visitantes pueden conservar copias en cachés locales. Las rutas distinguen mayúsculas, el comodín solo vale al final, y con cadenas de consulta en la clave hay que invalidar cada variante o usar un comodín. Las primeras 1.000 rutas al mes son gratuitas y un comodín cuenta como una. Si actualizas a menudo, versiona los nombres: es más barato, más predecible y deja rastro en los registros."
+        },
+        {
+          "type": "paragraph",
+          "title": "Leer los errores y los registros",
+          "text": "Un 403 apunta a permisos (CNAME, WAF, bucket privado sin OAC, restricción geográfica o URL firmada); un 502 a la conexión con el origen (TLS, certificado, puertos o DNS); un 503 a un origen sin capacidad; un 504 a un cortafuegos o grupo de seguridad que bloquea a CloudFront, a un origen no público o a una aplicación lenta. Los registros de acceso estándar se entregan por mejor esfuerzo y sirven para entender el patrón de peticiones, no como contabilidad exacta; las métricas de CloudWatch, en us-east-1, permiten alarmas como la de 5xxErrorRate."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: qué hacer ante cada síntoma",
+          "text": "Síntoma 1: «Los usuarios ven la versión antigua del JavaScript». Revisa el TTL del objeto y publica con un nombre nuevo; invalida solo si no puedes versionar. Síntoma 2: «La proporción de aciertos es baja». Comprueba qué valores hay en la clave de caché y quita los que no cambian la respuesta. Síntoma 3: «Los visitantes reciben 504 desde esta tarde». Comprueba si el firewall o el grupo de seguridad del origen permite el tráfico de CloudFront y si el origen es accesible por Internet. Cada síntoma señala una pieza distinta."
+        },
+        {
+          "type": "code",
+          "title": "Cabeceras de caché del origen e invalidación (valores ficticios)",
+          "language": "typescript",
+          "code": "// Respuesta del origen: el borde guarda una hora y sirve contenido caducado hasta 10 minutos\n// mientras refresca; si el origen falla, hasta 24 horas.\nexport const cacheControl = \"max-age=3600, stale-while-revalidate=600, stale-if-error=86400\";\n\n// Rutas a invalidar si la clave incluye cadenas de consulta (comodín al final y sin barra final).\nexport const rutas = [\"/images/logo.png*\", \"/index.html\"];"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué ocurre con una petición a CloudFront",
+          "code": "flowchart TB\n  V[\"Petición del visitante\"] --> C{\"Comportamiento: primer patrón que coincide\"}\n  C --> K{\"¿Hay un objeto con esa clave de caché y sigue vigente?\"}\n  K -->|\"Sí\"| H[\"Acierto: responde el borde\"]\n  K -->|\"No\"| O[\"Pide al origen\"]\n  O --> R{\"¿Responde bien?\"}\n  R -->|\"Sí\"| S[\"Guarda según TTL y responde\"]\n  R -->|\"No\"| E[\"Error 502, 503 o 504 al visitante\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: invalidar en lugar de versionar o ajustar el TTL",
+          "text": "Las opciones ofrecen invalidar, bajar el TTL o cambiar la clave. Si el enunciado habla de actualizar a menudo y de cachés locales, la respuesta es versionar; si habla de pocos aciertos, es la clave de caché; y si habla de retirar un archivo concreto ya, es invalidar."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: invalidar todo con /* tras cada publicación",
+          "text": "Causa: usar una invalidación general para evitar pensar en qué cambió. Consecuencia: se vacía la caché, suben las peticiones al origen y puede haber costo. Solución: versiona los archivos y reserva la invalidación para casos puntuales."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: poner patrones de ruta sin pensar en el orden",
+          "text": "Causa: creer que se aplica el más específico en vez del primero que coincide. Consecuencia: un patrón amplio anterior se salta reglas como las URL firmadas. Solución: ordena de lo más específico a lo más general y comprueba el resultado."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: tratar los registros de acceso como un recuento exacto",
+          "text": "Causa: esperar que lleguen en segundos y completos. Consecuencia: las cifras no cuadran con la facturación y se concluye mal. Solución: úsalos para entender patrones y usa las métricas de CloudWatch para totales."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Decidir qué ajustar en CloudFront (clave de caché, TTL, comportamiento, invalidación o origen) ante un síntoma, y razonar qué comportamiento y qué TTL se aplican a una petición. Criterio: las pruebas de los ejercicios pasan y al menos 6 de las 8 preguntas. Esta unidad prepara el examen SOA-C03, dominio 5. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz el ejemplo «qué hacer ante cada síntoma» con tres síntomas nuevos inventados por ti. Explica con tus palabras el diagrama «Qué ocurre con una petición a CloudFront»."
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El comportamiento que gana no es el primero»: escribe antes tus propios casos de prueba con tres patrones que se solapen. Criterio de paso: las pruebas visibles pasan y conservas el nombre de la función exportada."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Resuelve el ejercicio «El TTL que ignora s-maxage y el mínimo» sin mirar las pistas; comprueba los casos de máximo, mínimo, ausencia de cabeceras y no-store."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Si una prueba falla, imprime el valor intermedio que usa tu función (por ejemplo, la cabecera elegida) y compáralo con la tabla de la documentación. Pide a una IA que revise tu código y comprueba cada afirmación suya con un caso de prueba."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué forma la clave de caché por defecto, qué comportamiento se aplica si coinciden varios, cómo se calcula el TTL efectivo y qué indica cada error 403, 502, 503 y 504. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un sitio con contenido estático en S3 y una API en un balanceador quiere reducir costos y errores. Decide los comportamientos, los TTL, qué se versiona y qué alarma configuras. Pregunta de cierre: ¿por qué una invalidación no sustituye a un TTL bien elegido?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por defecto, el nombre de dominio de la distribución y la ruta de la URL; nada más de la petición. Con una política de caché añades cadenas de consulta, cabeceras y cookies. Incluir solo los valores que cambian la respuesta del origen aumenta la proporción de aciertos; un valor innecesario crea copias duplicadas y más fallos de caché."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-3-tarjeta-01",
+      "title": "Tarjeta: clave de caché",
+      "statement": "¿Qué forma la clave de caché de una distribución y cómo mejorar los aciertos?",
+      "concepts": [
+        "clave de caché",
+        "política de caché"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Compara la ruta con los patrones de ruta en el orden de la lista y aplica el primero que coincide; si ninguno coincide, el comportamiento predeterminado (patrón *). Cada comportamiento usa un solo origen. Un orden incorrecto puede saltarse reglas, por ejemplo URL firmadas, si un patrón anterior más amplio no las exige."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-3-tarjeta-02",
+      "title": "Tarjeta: comportamientos de caché",
+      "statement": "¿Cómo elige CloudFront el comportamiento de caché de una petición?",
+      "concepts": [
+        "patrón de ruta",
+        "primera coincidencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con Cache-Control max-age, s-maxage (que manda en CloudFront) o Expires del origen, acotados entre el TTL mínimo y el máximo del comportamiento. Si no hay cabeceras, usa el TTL predeterminado (24 horas sin política). Con max-age y Expires, solo cuenta max-age. Con un mínimo mayor que 0, incluso no-cache o no-store se guardan el mínimo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-3-tarjeta-03",
+      "title": "Tarjeta: TTL y cabeceras",
+      "statement": "¿Cómo se calcula cuánto tiempo guarda CloudFront un objeto?",
+      "concepts": [
+        "TTL mínimo y máximo",
+        "max-age"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Si actualizas con frecuencia, conviene versionar el nombre del archivo: controlas qué versión recibe cada visitante, incluso con cachés locales, y no pagas invalidaciones. Invalidar elimina el objeto del borde antes de que caduque; las rutas distinguen mayúsculas, el * va al final y no se cancela. Las primeras 1.000 rutas al mes son gratuitas y un comodín cuenta como una."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-3-tarjeta-04",
+      "title": "Tarjeta: invalidar o versionar",
+      "statement": "¿Cuándo conviene invalidar y cuándo usar nombres de archivo versionados?",
+      "concepts": [
+        "invalidación",
+        "versionado de archivos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los registros de acceso estándar detallan cada petición (hora, ruta, respuesta, tiempo) y se entregan por mejor esfuerzo, a veces con retraso; la versión heredada solo envía a S3 y la v2 admite más destinos. Los registros en tiempo real llegan en segundos. Las métricas de CloudWatch, como 5xxErrorRate, están en us-east-1 y las adicionales cuestan aparte."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-3-tarjeta-05",
+      "title": "Tarjeta: registros y métricas",
+      "statement": "¿Qué registros y métricas ofrece CloudFront para diagnosticar?",
+      "concepts": [
+        "registros de acceso",
+        "5xxErrorRate"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "502: CloudFront no pudo conectar con el origen, por ejemplo fallo TLS o certificado que no coincide, puertos o error de DNS. 503: origen sin capacidad o límites en el borde. 504: cortafuegos o grupo de seguridad que bloquea a CloudFront, origen no accesible por Internet o aplicación lenta. 403: CNAME mal configurado, WAF, falta de OAC en un bucket privado, restricción geográfica o URL firmada."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-3-tarjeta-06",
+      "title": "Tarjeta: errores de origen",
+      "statement": "¿Qué suele indicar un 502, un 503, un 504 o un 403 de CloudFront?",
+      "concepts": [
+        "502 y 504",
+        "403"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Comportamiento {\n  patron: string;\n  origen: string;\n}\n\nfunction aRegex(patron: string): RegExp {\n  const escapado = patron.replace(/[.+^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\").replace(/\\?/g, \".\");\n  return new RegExp(\"^\" + escapado + \"$\");\n}\n\nexport function elegir(comportamientos: Comportamiento[], origenPorDefecto: string, ruta: string): string {\n  let elegido = origenPorDefecto;\n  for (const c of comportamientos) {\n    if (aRegex(c.patron).test(ruta)) elegido = c.origen;\n  }\n  return elegido;\n}\n",
+      "solution": {
+        "code": "export interface Comportamiento {\n  patron: string;\n  origen: string;\n}\n\nconst sinBarra = (texto: string): string => texto.replace(/^\\//, \"\");\n\nfunction aRegex(patron: string): RegExp {\n  const escapado = sinBarra(patron).replace(/[.+^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\").replace(/\\?/g, \".\");\n  return new RegExp(\"^\" + escapado + \"$\");\n}\n\nexport function elegir(comportamientos: Comportamiento[], origenPorDefecto: string, ruta: string): string {\n  const destino = sinBarra(ruta);\n  for (const c of comportamientos) {\n    if (aRegex(c.patron).test(destino)) return c.origen;\n  }\n  return origenPorDefecto;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba `elegir(comportamientos, \"s3-web\", \"images/foto.jpg\")` con los patrones `images/*.jpg` e `images/*`. ¿Qué origen devuelve y cuál debería?"
+        },
+        {
+          "level": 2,
+          "text": "CloudFront aplica el primer comportamiento que coincide, no el último. Además, `/images/a.jpg` y `images/a.jpg` deben tratarse igual."
+        },
+        {
+          "level": 3,
+          "text": "Quita la barra inicial de la ruta y del patrón antes de compararlos y devuelve el origen en cuanto un patrón coincida, en lugar de seguir recorriendo la lista."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la primera coincidencia gana sobre las siguientes",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const comportamientos = [\n  { patron: \"images/*.jpg\", origen: \"s3-imagenes\" },\n  { patron: \"images/*\", origen: \"s3-estaticos\" },\n  { patron: \"*.gif\", origen: \"s3-gifs\" },\n  { patron: \"api/*\", origen: \"alb\" },\n];\nassert.strictEqual(elegir(comportamientos, \"s3-web\", \"images/foto.jpg\"), \"s3-imagenes\");"
+          }
+        },
+        {
+          "name": "el orden de la lista decide aunque otro patrón también coincida",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const comportamientos = [\n  { patron: \"images/*.jpg\", origen: \"s3-imagenes\" },\n  { patron: \"images/*\", origen: \"s3-estaticos\" },\n  { patron: \"*.gif\", origen: \"s3-gifs\" },\n  { patron: \"api/*\", origen: \"alb\" },\n];\nassert.strictEqual(elegir(comportamientos, \"s3-web\", \"/images/sample.gif\"), \"s3-estaticos\");\nassert.strictEqual(elegir(comportamientos, \"s3-web\", \"logos/sample.gif\"), \"s3-gifs\");"
+          }
+        },
+        {
+          "name": "una barra inicial no cambia el resultado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const comportamientos = [\n  { patron: \"images/*.jpg\", origen: \"s3-imagenes\" },\n  { patron: \"images/*\", origen: \"s3-estaticos\" },\n  { patron: \"*.gif\", origen: \"s3-gifs\" },\n  { patron: \"api/*\", origen: \"alb\" },\n];\nassert.strictEqual(elegir(comportamientos, \"s3-web\", \"/api/pedidos\"), \"alb\");\nassert.strictEqual(elegir(comportamientos, \"s3-web\", \"api/pedidos\"), \"alb\");"
+          }
+        },
+        {
+          "name": "sin coincidencia se usa el origen por defecto",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const comportamientos = [\n  { patron: \"images/*.jpg\", origen: \"s3-imagenes\" },\n  { patron: \"images/*\", origen: \"s3-estaticos\" },\n  { patron: \"*.gif\", origen: \"s3-gifs\" },\n  { patron: \"api/*\", origen: \"alb\" },\n];\nassert.strictEqual(elegir(comportamientos, \"s3-web\", \"index.html\"), \"s3-web\");\nassert.strictEqual(elegir([], \"s3-web\", \"/cualquier/cosa\"), \"s3-web\");"
+          }
+        },
+        {
+          "name": "un patrón con ? y puntos se interpreta literalmente",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const lista = [{ patron: \"v?/app.js\", origen: \"o1\" }];\nassert.strictEqual(elegir(lista, \"d\", \"v1/app.js\"), \"o1\");\nassert.strictEqual(elegir(lista, \"d\", \"v1/appXjs\"), \"d\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-6-3-debug-01",
+      "title": "El comportamiento que gana no es el primero",
+      "statement": "La función `elegir` simula cómo CloudFront decide a qué origen envía una petición. Recibe la lista `comportamientos` (cada uno con un `patron` y un `origen`, en el orden de la distribución), el `origenPorDefecto` del comportamiento predeterminado y la `ruta` pedida. Debe devolver el origen del primer comportamiento cuyo patrón coincida (`*` sustituye a cualquier secuencia de caracteres y `?` a uno solo), tratando igual una ruta o un patrón con barra inicial o sin ella; si ninguno coincide, devuelve `origenPorDefecto`. El código inicial se queda con el último que coincide y no ignora la barra inicial. Corrígelo.",
+      "concepts": [
+        "patrón de ruta",
+        "primera coincidencia",
+        "comportamiento predeterminado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Origen {\n  maxAge?: number;\n  sMaxAge?: number;\n  expires?: number;\n  sinCache?: boolean;\n}\n\nexport interface Ttl {\n  min: number;\n  predeterminado: number;\n  max: number;\n}\n\nexport function segundosEnCache(origen: Origen, ttl: Ttl): number {\n  if (origen.maxAge !== undefined) return Math.min(origen.maxAge, ttl.max);\n  return ttl.predeterminado;\n}\n",
+      "solution": {
+        "code": "export interface Origen {\n  maxAge?: number;\n  sMaxAge?: number;\n  expires?: number;\n  sinCache?: boolean;\n}\n\nexport interface Ttl {\n  min: number;\n  predeterminado: number;\n  max: number;\n}\n\nconst acotar = (valor: number, ttl: Ttl): number => Math.min(Math.max(valor, ttl.min), ttl.max);\n\nexport function segundosEnCache(origen: Origen, ttl: Ttl): number {\n  if (origen.sinCache) return ttl.min;\n  const indicado = origen.sMaxAge ?? origen.maxAge ?? origen.expires;\n  if (indicado !== undefined) return acotar(indicado, ttl);\n  return Math.max(ttl.min, ttl.predeterminado);\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "max-age dentro de los límites se respeta",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "const ttl = { min: 0, predeterminado: 86400, max: 7200 };\nassert.strictEqual(segundosEnCache({ maxAge: 3600 }, ttl), 3600);"
+          }
+        },
+        {
+          "name": "max-age mayor que el máximo se acota",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "const ttl = { min: 0, predeterminado: 86400, max: 7200 };\nassert.strictEqual(segundosEnCache({ maxAge: 90000 }, ttl), 7200);"
+          }
+        },
+        {
+          "name": "max-age menor que el mínimo sube al mínimo",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const ttl = { min: 60, predeterminado: 86400, max: 7200 };\nassert.strictEqual(segundosEnCache({ maxAge: 10 }, ttl), 60);"
+          }
+        },
+        {
+          "name": "s-maxage manda sobre max-age en CloudFront",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const ttl = { min: 0, predeterminado: 86400, max: 7200 };\nassert.strictEqual(segundosEnCache({ maxAge: 60, sMaxAge: 600 }, ttl), 600);"
+          }
+        },
+        {
+          "name": "sin cabeceras usa el mayor entre el mínimo y el predeterminado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ttl = { min: 0, predeterminado: 86400, max: 7200 };\nassert.strictEqual(segundosEnCache({}, ttl), 86400);\nassert.strictEqual(segundosEnCache({}, { min: 300, predeterminado: 60, max: 7200 }), 300);"
+          }
+        },
+        {
+          "name": "Expires cuenta solo si no hay max-age y se acota",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const ttl = { min: 0, predeterminado: 86400, max: 7200 };\nassert.strictEqual(segundosEnCache({ expires: 1000 }, ttl), 1000);\nassert.strictEqual(segundosEnCache({ expires: 99999 }, ttl), 7200);\nassert.strictEqual(segundosEnCache({ maxAge: 30, expires: 5000 }, ttl), 30);"
+          }
+        },
+        {
+          "name": "no-store usa el TTL mínimo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(segundosEnCache({ sinCache: true, maxAge: 3600 }, { min: 0, predeterminado: 86400, max: 7200 }), 0);\nassert.strictEqual(segundosEnCache({ sinCache: true }, { min: 120, predeterminado: 86400, max: 7200 }), 120);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u4-6-3-debug-02",
+      "title": "El TTL que ignora s-maxage y el mínimo",
+      "statement": "La función `segundosEnCache` calcula cuántos segundos guarda CloudFront un objeto. Recibe lo que envía el origen (`maxAge`, `sMaxAge` y `expires` —segundos hasta la fecha de Expires—, todos opcionales, y `sinCache` para no-cache, no-store o private) y los TTL del comportamiento (`min`, `predeterminado`, `max`). Reglas: con `sinCache`, el TTL mínimo; si no, se usa `sMaxAge`, o `maxAge` si no hay, o `expires` si no hay ninguno, acotado entre el mínimo y el máximo; sin ninguna cabecera, el mayor entre el mínimo y el predeterminado. El código inicial solo mira `maxAge` y lo acota por el máximo. Corrígelo.",
+      "concepts": [
+        "TTL mínimo y máximo",
+        "s-maxage",
+        "Cache-Control"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía operativa de CloudFront (borrador generado por un asistente)\nEscenario: un sitio web con contenido estático en S3, una API detrás de un balanceador y varios comportamientos de caché.\n1. Las rutas de invalidación distinguen mayúsculas y minúsculas: /images/a.jpg y /images/A.jpg son archivos distintos.\n2. Una ruta con comodín, como /imagenes/*, cuenta como una sola ruta de invalidación para la facturación.\n3. Si una invalidación se lanzó con rutas equivocadas, se puede cancelar desde la consola mientras esté en curso.\n4. Si varios comportamientos coinciden, CloudFront aplica el de patrón más específico, sin importar el orden de la lista.\n5. Un 504 puede deberse a que un cortafuegos o un grupo de seguridad bloquea el tráfico de CloudFront hacia el origen.\n6. Los registros de acceso estándar se entregan en segundos y reflejan siempre todas las peticiones.\n7. Si el origen envía Cache-Control max-age y Expires, CloudFront usa solo el valor de max-age."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Mayúsculas en las rutas",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: las rutas de invalidación distinguen mayúsculas y minúsculas, por lo que /images/a.jpg y /images/A.jpg son dos archivos distintos."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Comodín y facturación",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: una ruta con comodín cuenta como una sola ruta aunque invalide miles de archivos; las primeras 1.000 rutas al mes son gratuitas."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Cancelar una invalidación",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: una invalidación no se puede cancelar tras enviarla, porque CloudFront la reenvía a todas las ubicaciones en segundos; hay que especificar las rutas con cuidado."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Orden de los comportamientos",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: CloudFront aplica el primer comportamiento cuyo patrón coincide, en el orden de la lista; el orden incorrecto puede saltarse reglas como las URL firmadas."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Causa de un 504",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: un cortafuegos o un grupo de seguridad que bloquea a CloudFront, o un origen no accesible por Internet, produce un 504."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Entrega de los registros estándar",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los registros estándar se entregan por mejor esfuerzo, pueden llegar mucho después y, en raros casos, no llegar; los registros en tiempo real sí llegan en segundos."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "max-age frente a Expires",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: si se especifican Cache-Control max-age y Expires, CloudFront usa solo el valor de max-age."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u4-6-3-auditoria-01",
+      "title": "Auditar una guía de CloudFront generada por IA",
+      "statement": "Un asistente de IA redactó esta guía operativa de CloudFront. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "invalidaciones",
+        "comportamientos de caché",
+        "registros de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Invalidar la ruta /app.js con cada publicación",
+            "explanation": "Descartada: puede dejar versiones antiguas en cachés ajenas y, pasadas las 1.000 rutas, se paga."
+          },
+          {
+            "id": "b",
+            "text": "Poner un TTL máximo de cero en todo el sitio",
+            "explanation": "Descartada: elimina el beneficio de la caché para todos los archivos."
+          },
+          {
+            "id": "c",
+            "text": "Desactivar los registros de acceso para ahorrar costos",
+            "explanation": "Descartada: no cambia qué versión se sirve ni lo que cuestan las invalidaciones."
+          },
+          {
+            "id": "d",
+            "text": "Publicar cada versión con un nombre de archivo distinto",
+            "explanation": "Es la correcta: el versionado fija qué archivo recibe cada visitante y no se factura."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-01",
+      "title": "Publicar una nueva versión cada día",
+      "statement": "Un sitio publica una nueva versión de app.js cada día y quiere que los visitantes la reciban siempre, incluso con cachés locales, sin pagar por invalidaciones. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "versionado de archivos",
+        "invalidación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Consultar la métrica 5xxErrorRate en CloudWatch",
+            "explanation": "Descartada: mide errores del servidor, no las rutas pedidas."
+          },
+          {
+            "id": "b",
+            "text": "Revisar la política de caché del comportamiento predeterminado",
+            "explanation": "Descartada: dice qué valores entran en la clave, no cuáles se piden."
+          },
+          {
+            "id": "c",
+            "text": "Activar los registros de acceso de la distribución y consultar las rutas pedidas",
+            "explanation": "Es la correcta: registran la ruta de cada petición, con su cadena de consulta."
+          },
+          {
+            "id": "d",
+            "text": "Crear una regla de WAF que cuente las peticiones con cadena",
+            "explanation": "Descartada: bloquea o cuenta peticiones, pero no es la forma de listar rutas."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-02",
+      "title": "Qué cadenas de consulta piden los visitantes",
+      "statement": "Antes de invalidar un archivo que se pide con varias cadenas de consulta, un administrador necesita saber cuáles se están usando. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "registros de acceso",
+        "cadenas de consulta"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Reducir el TTL máximo del comportamiento a unos pocos segundos",
+            "explanation": "Descartada: hace caducar antes los objetos y aumenta los fallos."
+          },
+          {
+            "id": "b",
+            "text": "Ajustar la política de caché para incluir solo las cadenas que cambian la respuesta",
+            "explanation": "Es la correcta: menos valores en la clave producen más aciertos."
+          },
+          {
+            "id": "c",
+            "text": "Invalidar toda la distribución con /* una vez al día",
+            "explanation": "Descartada: vacía la caché y no corrige una clave demasiado amplia."
+          },
+          {
+            "id": "d",
+            "text": "Añadir más cabeceras a la clave para distinguir mejor las peticiones",
+            "explanation": "Descartada: más valores en la clave crean más copias y menos aciertos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-03",
+      "title": "Pocos aciertos de caché por la clave",
+      "statement": "La proporción de aciertos de una distribución es baja porque la clave incluye todas las cadenas de consulta, aunque el origen devuelve lo mismo para casi todas. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "proporción de aciertos",
+        "política de caché"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Las primeras 1.000 rutas al mes son gratuitas y un comodín cuenta como una",
+            "explanation": "Cumple: el cobro es por ruta enviada, no por archivo invalidado."
+          },
+          {
+            "id": "b",
+            "text": "Se puede invalidar solo la versión de un archivo con una cookie concreta",
+            "explanation": "No cumple: se invalidan todas las versiones guardadas, sea cual sea la cookie."
+          },
+          {
+            "id": "c",
+            "text": "El comodín * debe ser el último carácter de la ruta de invalidación",
+            "explanation": "Cumple: en otra posición se trata como un carácter literal."
+          },
+          {
+            "id": "d",
+            "text": "Las rutas de invalidación no distinguen mayúsculas de minúsculas",
+            "explanation": "No cumple: sí las distinguen: son rutas de archivos distintos."
+          },
+          {
+            "id": "e",
+            "text": "Una invalidación en curso se puede cancelar desde la consola",
+            "explanation": "No cumple: no se puede cancelar tras enviarla."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-04",
+      "title": "Dos hechos sobre las invalidaciones",
+      "statement": "Un equipo planifica invalidar contenido en CloudFront. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "invalidación",
+        "rutas con comodín"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Que la política de caché incluya la cabecera Host en la clave",
+            "explanation": "Descartada: afecta a los aciertos, no a la conexión con el origen."
+          },
+          {
+            "id": "b",
+            "text": "Que el comodín de invalidación esté al final de la ruta",
+            "explanation": "Descartada: una invalidación no produce errores de conexión al origen."
+          },
+          {
+            "id": "c",
+            "text": "Que el registro de consultas del Resolver esté activo",
+            "explanation": "Descartada: no tiene relación con la conexión entre CloudFront y el origen."
+          },
+          {
+            "id": "d",
+            "text": "Que los grupos de seguridad del balanceador permitan el tráfico de CloudFront",
+            "explanation": "Es la correcta: un bloqueo del tráfico hacia el origen causa un 504."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-05",
+      "title": "Un 504 desde el origen",
+      "statement": "Los visitantes reciben errores 504 de CloudFront tras abrir el tráfico del origen a una lista de direcciones. El origen es un balanceador de carga. ¿Qué es lo MÁS adecuado comprobar primero?",
+      "concepts": [
+        "HTTP 504",
+        "grupos de seguridad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Invalidar la ruta /* para vaciar la caché de todos los bordes",
+            "explanation": "Descartada: el fallo es de conexión con el origen y no de caché."
+          },
+          {
+            "id": "b",
+            "text": "Aumentar el TTL predeterminado del comportamiento",
+            "explanation": "Descartada: no afecta a la negociación TLS con el origen."
+          },
+          {
+            "id": "c",
+            "text": "Usar un certificado que incluya el dominio del origen o la cabecera Host",
+            "explanation": "Es la correcta: con un dominio que no coincide falla la negociación TLS."
+          },
+          {
+            "id": "d",
+            "text": "Restringir la distribución con una restricción geográfica",
+            "explanation": "Descartada: limita a los visitantes y no corrige la conexión al origen."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-06",
+      "title": "Un 502 con certificado distinto",
+      "statement": "CloudFront devuelve 502 y la cabecera X-Cache indica Error from cloudfront. El origen personalizado exige HTTPS y su certificado no incluye el dominio del origen configurado. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "HTTP 502",
+        "certificado del origen"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Si max-age es menor que el TTL mínimo, CloudFront guarda el objeto el TTL mínimo",
+            "explanation": "Cumple: el mínimo actúa como suelo de la caducidad."
+          },
+          {
+            "id": "b",
+            "text": "Con un mínimo mayor que 0, no-store impide guardar el objeto",
+            "explanation": "No cumple: con un mínimo mayor que 0, CloudFront usa ese mínimo igualmente."
+          },
+          {
+            "id": "c",
+            "text": "Si hay max-age y Expires, CloudFront usa Expires",
+            "explanation": "No cumple: con ambos usa solo el valor de max-age."
+          },
+          {
+            "id": "d",
+            "text": "Una cabecera Cache-Control del visitante obliga a ir al origen",
+            "explanation": "No cumple: CloudFront ignora Cache-Control y Pragma de las peticiones de los visitantes."
+          },
+          {
+            "id": "e",
+            "text": "s-maxage fija la duración en CloudFront y max-age la del navegador",
+            "explanation": "Cumple: así se puede cachear distinto en el borde y en el navegador."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-07",
+      "title": "Dos hechos sobre TTL y cabeceras",
+      "statement": "Un equipo configura TTL en un comportamiento de CloudFront. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "TTL mínimo",
+        "s-maxage"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "CloudFront aplica el primer comportamiento que coincide, el que no exige firma",
+            "explanation": "Es la correcta: el orden de la lista decide qué comportamiento se aplica."
+          },
+          {
+            "id": "b",
+            "text": "Las URL firmadas solo se comprueban en el comportamiento predeterminado",
+            "explanation": "Descartada: se configuran en cualquier comportamiento de la distribución."
+          },
+          {
+            "id": "c",
+            "text": "El TTL máximo del segundo comportamiento es demasiado alto",
+            "explanation": "Descartada: los TTL no determinan si se exige una firma."
+          },
+          {
+            "id": "d",
+            "text": "La métrica 4xxErrorRate está desactivada en CloudWatch",
+            "explanation": "Descartada: una métrica no cambia qué comportamiento se aplica."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-3-quiz-08",
+      "title": "Acceso sin URL firmada por el orden",
+      "statement": "Dos comportamientos coinciden con /privado/informe.pdf: el primero, sin URL firmadas, y el segundo, con ellas. Los visitantes acceden sin firmar. ¿Cuál es la causa MÁS probable?",
+      "concepts": [
+        "patrón de ruta",
+        "URL firmadas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-6-3-reflexion-01",
+      "title": "Reflexión: cómo reducirías los fallos de caché de una distribución",
+      "statement": "Piensa en una distribución de CloudFront con una proporción de aciertos baja y muchas invalidaciones manuales cada semana, y escribe un registro breve de decisión sobre cómo lo mejorarías, en 5 a 7 líneas:\n\n1) Decisión: qué cambias primero (los valores de la clave de caché, los TTL o el versionado de archivos) y qué dato del problema te lleva a esa elección.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, invalidar /* tras cada publicación) y por qué no la eliges.\n\n3) Consecuencia: qué asumes (por ejemplo, cambiar la forma de publicar los archivos o servir contenido algo desactualizado durante un tiempo) y cómo lo mitigas.\n\n4) Evidencia: qué dato concreto te confirma la mejora (la proporción de aciertos, el número de rutas invalidadas o el 5xxErrorRate).\n\n5) Revisión: cuándo volverías a decidir y qué cambio de la aplicación lo motivaría.\n\nCriterio: una decisión justificada en un dato del problema, una alternativa descartada con motivo, un costo asumido y una evidencia concreta.",
+      "concepts": [
+        "clave de caché",
+        "TTL",
+        "invalidaciones"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-hit-ratio.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/invalidation-specifying-objects.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/AccessLogs.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/monitoring-using-cloudwatch.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/troubleshooting-response-errors.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-403-permission-denied.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-502-bad-gateway.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-503-service-unavailable.html",
+        "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/http-504-gateway-timeout.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    }
+  ]
+}
