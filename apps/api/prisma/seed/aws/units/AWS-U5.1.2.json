@@ -1,0 +1,1476 @@
+{
+  "code": "AWS-U5.1.2",
+  "lessons": [
+    {
+      "slug": "aws-u5-1-2-builds-reproducibles-codebuild-caches-artefactos-y-codeartifact",
+      "title": "Builds reproducibles: CodeBuild, cachés, artefactos y CodeArtifact",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-codebuild-buildspec",
+          "order": 0,
+          "note": "Referencia del buildspec: env, fases, artefactos y caché."
+        },
+        {
+          "resourceSlug": "aws-codebuild-variables-de-entorno",
+          "order": 1,
+          "note": "Variables de entorno de CodeBuild: texto plano, Parameter Store y Secrets Manager."
+        },
+        {
+          "resourceSlug": "aws-codebuild-fases-de-compilacion",
+          "order": 2,
+          "note": "Transiciones entre fases: UPLOAD_ARTIFACTS se intenta siempre."
+        },
+        {
+          "resourceSlug": "aws-codebuild-cache",
+          "order": 3,
+          "note": "Cachés de CodeBuild: Amazon S3 y local."
+        },
+        {
+          "resourceSlug": "aws-codebuild-cache-s3",
+          "order": 4,
+          "note": "Caché en S3: claves dinámicas, versión y uso compartido."
+        },
+        {
+          "resourceSlug": "aws-codebuild-cache-local",
+          "order": 5,
+          "note": "Caché local: modos source, Docker layer y custom."
+        },
+        {
+          "resourceSlug": "aws-codebuild-lotes",
+          "order": 6,
+          "note": "Compilaciones por lotes: grafo, lista, matriz y despliegue en abanico."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-que-es",
+          "order": 7,
+          "note": "Qué es CodeArtifact: dominios y repositorios."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-repositorios-upstream",
+          "order": 8,
+          "note": "Repositorios upstream: hasta 10 por repositorio."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-conexion-externa",
+          "order": 9,
+          "note": "Conexión externa a repositorios públicos: una por repositorio."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-controles-de-origen",
+          "order": 10,
+          "note": "Controles de origen de paquetes: Publish y Upstream, ALLOW o BLOCK."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-sustitucion-de-dependencias",
+          "order": 11,
+          "note": "Ataques de sustitución de dependencias."
+        },
+        {
+          "resourceSlug": "aws-codeartifact-tokens",
+          "order": 12,
+          "note": "Autenticación y tokens de CodeArtifact: 12 horas por defecto."
+        },
+        {
+          "resourceSlug": "aws-secrets-manager-que-es",
+          "order": 13,
+          "note": "Qué es Secrets Manager."
+        },
+        {
+          "resourceSlug": "aws-parameter-store-que-es",
+          "order": 14,
+          "note": "Qué es Parameter Store."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-1",
+          "order": 15,
+          "note": "Dominio 1 de la guía de DOP-C02."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 16,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una compilación reproducible produce el mismo resultado desde el mismo commit, hoy y dentro de un año, y no filtra nada que no deba salir. Lo difícil es que casi todo juega en contra: las dependencias sin versión fija cambian, los runtimes con latest se mueven, un echo olvidado escribe una contraseña en el registro y un paquete público con el nombre de uno interno puede colarse en la instalación. En el examen DOP-C02, dominio 1, tareas 1.1 y 1.3 (compilaciones, secretos y artefactos), el enunciado describe esas restricciones y tú eliges el buildspec, la caché o el control de origen que las cumple. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Secretos: env/variables está en texto plano; parameter-store y secrets-manager (secret-id:json-key:version-stage:version-id, por defecto AWSCURRENT) son la vía para valores sensibles.",
+            "Reproducibilidad: versiones exactas de runtimes y dependencias, archivo de bloqueo con npm ci, sin scripts remotos sin verificar.",
+            "Caché de S3: disponible en varios hosts, con claves dinámicas (codebuild-hash-files) y hasta cinco claves de respaldo.",
+            "Caché local: un solo host, modos source, Docker layer (privilegiado, Linux) y custom (solo directorios); no con VPC.",
+            "Fases: finally siempre corre; on-failure con ABORT, CONTINUE o RETRY; UPLOAD_ARTIFACTS se intenta aunque BUILD falle.",
+            "CodeArtifact: hasta 10 upstream y una conexión externa por repositorio; controles de origen Publish y Upstream con ALLOW o BLOCK.",
+            "Tokens de CodeArtifact: 12 horas por defecto, entre 15 minutos y 12 horas; la raíz no los puede pedir."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "El buildspec y sus secretos",
+          "text": "El buildspec define el proceso: variables en env, fases (install, pre_build, build y post_build), artefactos y caché. Las variables de env/variables se guardan en texto plano y se muestran en la consola y en la CLI, por eso para valores sensibles se usan parameter-store, que exige ssm:GetParameters en el rol de servicio, o secrets-manager, con la forma secret-id:json-key:version-stage:version-id. Si no se indica etapa ni versión se toma AWSCURRENT, que sigue la rotación; fijar un version-id congela el valor. Para un secreto de otra cuenta se usa el ARN. Los secretos no se pueden exportar con exported-variables, y exportar variables que empiecen por AWS_ tampoco. Además, no hay que imprimir un secreto con echo: el valor quedaría escrito en el registro de la compilación. En la versión 0.2 todos los comandos corren en la misma instancia de la shell, finally se ejecuta aunque falle un comando de commands y UPLOAD_ARTIFACTS se intenta incluso si BUILD falla."
+        },
+        {
+          "type": "paragraph",
+          "title": "Reproducibilidad y cachés",
+          "text": "Fijar versiones es la mitad de la reproducibilidad: runtime-versions admite una versión exacta, una mayor con .x o latest, y latest cambia con el tiempo; los paquetes se instalan desde un archivo de bloqueo (npm ci o pip con ==) y no se ejecutan scripts remotos sin fijar. La otra mitad es la velocidad sin perder el control: la caché de S3 se comparte entre hosts y sirve para artefactos pequeños o medianos más caros de construir que de descargar; la caché local está en un solo host y sirve para artefactos intermedios o grandes, con modos source (metadatos de Git), Docker layer (Linux y con modo privilegiado) y custom (solo directorios, con enlaces simbólicos). La caché local no se admite con VPC. En S3, una clave dinámica como npm-$(codebuild-hash-files package-lock.json) crea una caché nueva cuando cambia el archivo, una caché con clave no se actualiza una vez creada y fallback-keys admite hasta cinco claves por prefijo. action: restore solo restaura y action: save solo guarda."
+        },
+        {
+          "type": "paragraph",
+          "title": "CodeArtifact: un único punto y orígenes controlados",
+          "text": "CodeArtifact organiza los paquetes en dominios y repositorios. Un repositorio puede tener hasta 10 upstream y una sola conexión externa a un repositorio público; la forma prevista es un repositorio por dominio con la conexión externa a cada público y el resto de repositorios con él como upstream, así los paquetes ya traídos se reutilizan. Si un paquete puede entrar tanto por publicación directa como desde un público, aparece el riesgo de sustitución de dependencias: una versión pública con el mismo nombre y un número mayor podría instalarse en lugar de la interna. Los controles de origen lo evitan: Publish y Upstream, cada uno ALLOW o BLOCK, y BLOCK gana. Por defecto, si la primera versión se publica directamente, queda Publish ALLOW y Upstream BLOCK; si se ingiere de un público, queda al revés. Para instalar, las compilaciones piden un token con aws codeartifact login; dura 12 horas por defecto y el usuario raíz no puede pedirlo."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una API de Node.js que compila igual cada vez",
+          "text": "Un equipo compila una API con CodeBuild. Paso 1: mueve la contraseña de la base de datos a Secrets Manager y la lee con secrets-manager en env, sin versión para seguir la rotación. Paso 2: cambia nodejs: latest por una versión mayor concreta, confirma package-lock.json y usa npm ci. Paso 3: crea un repositorio de CodeArtifact con la conexión externa a npm, deja acme-utils con Publish ALLOW y Upstream BLOCK y hace aws codeartifact login en pre_build. Paso 4: añade una caché de S3 con key por hash del archivo de bloqueo y una clave de respaldo. Paso 5: etiqueta la imagen con el commit en lugar de latest. Resultado: el mismo commit produce el mismo artefacto, nada sensible llega al registro y cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Un buildspec reproducible como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const buildspec = [\n  \"version: 0.2\",\n  \"env:\",\n  \"  secrets-manager:\",\n  \"    DB_PASSWORD: prod/api/db:password\",\n  \"phases:\",\n  \"  install:\",\n  \"    runtime-versions: { nodejs: 20.x }\",\n  \"  pre_build:\",\n  \"    commands:\",\n  \"      - aws codeartifact login --tool npm --domain acme --repository api\",\n  \"  build:\",\n  \"    commands: [ npm ci, npm test -- --ci, npm run build ]\",\n  \"cache:\",\n  \"  key: npm-$(codebuild-hash-files package-lock.json)\",\n  \"  fallback-keys: [ npm- ]\",\n  \"  paths: [ node_modules/**/* ]\",\n].join(\"\\n\");"
+        },
+        {
+          "type": "mermaid",
+          "title": "De la compilación a un artefacto reproducible",
+          "code": "flowchart LR\n  G[\"Commit con package-lock.json\"] --> B[\"CodeBuild con runtime fijo\"]\n  SM[\"Secrets Manager: AWSCURRENT\"] -.->|\"Variable secreta\"| B\n  CA[\"CodeArtifact: repositorio con controles de origen\"] -->|\"Token temporal\"| B\n  EX[\"Conexión externa a npm\"] --> CA\n  C[\"Caché de S3 con clave por hash\"] <--> B\n  B --> A[\"Artefacto y etiqueta única\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la caché local que no sirve con VPC",
+          "text": "El enunciado pide reutilizar capas o dependencias y menciona que el proyecto se ejecuta dentro de una VPC. Las opciones ofrecen la caché local. Comprueba el requisito: la caché local no se admite cuando CodeBuild se configura con una VPC, así que la respuesta correcta suele ser la caché de S3."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: secretos en variables de texto plano",
+          "text": "Causa: guardar una contraseña o un token en env/variables del buildspec o del proyecto. Consecuencia: el valor se ve en la consola y en la CLI, y queda en el repositorio. Solución: usa secrets-manager o parameter-store y da al rol de servicio solo el permiso de lectura de ese secreto."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: latest y descargas sin versión",
+          "text": "Causa: usar nodejs: latest, paquetes globales sin versión o curl | bash en el buildspec. Consecuencia: el mismo commit compila distinto con el tiempo y se ejecuta código remoto sin verificar. Solución: fija runtimes y dependencias, instala con un archivo de bloqueo y descarga scripts con una versión y una comprobación."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: dejar ambos orígenes abiertos en CodeArtifact",
+          "text": "Causa: mantener Publish ALLOW y Upstream ALLOW en un paquete interno. Consecuencia: una versión pública con el mismo nombre y un número mayor puede sustituir al paquete interno. Solución: configura Publish ALLOW y Upstream BLOCK en los paquetes internos y revisa los paquetes anteriores a mayo de 2022."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Escribir un buildspec reproducible que lea secretos con secrets-manager, fije versiones, use una caché con clave dinámica y tome los paquetes de un repositorio de CodeArtifact con controles de origen. Esta unidad prepara el examen DOP-C02, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el bloque del buildspec o el control que lo determina. Explica con tus palabras el diagrama «De la compilación a un artefacto reproducible». Después responde: ¿qué diferencia hay entre env/variables y secrets-manager?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El linter de comandos que no ve los secretos ni las versiones sueltas»: solo detecta echo $NOMBRE. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El repositorio que acepta la versión pública de un paquete interno». Decide qué origen puede entrar según el primero. Criterio de paso: las pruebas pasan y justificas cada regla con la página de controles de origen."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó un buildspec que imprime un secreto y descarga sin versión. Audítalo en «Auditar un buildspec generado por IA que imprime secretos y no fija versiones»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: dónde se guardan los secretos de una compilación, cómo se invalida una caché de S3, cuándo falla una caché local y qué hacen los controles de origen de CodeArtifact. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: un proyecto de Python en una VPC necesita paquetes privados de CodeArtifact y una caché de dependencias. Decide qué caché usas y cómo pides el token. Pregunta de cierre: un compañero propone fijar un version-id de Secrets Manager en el buildspec para que no cambie; ¿qué le explicas sobre la rotación?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "No en env/variables: esas variables se ven en texto plano en la consola y en la CLI. Se usan parameter-store (el rol de servicio necesita ssm:GetParameters) o secrets-manager con el patrón secret-id:json-key:version-stage:version-id; sin etapa ni versión se toma AWSCURRENT. Para un secreto de otra cuenta se indica su ARN. Estos secretos no se pueden exportar con exported-variables."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-2-tarjeta-01",
+      "title": "Tarjeta: secretos en el buildspec",
+      "statement": "¿Dónde se guardan los valores sensibles de una compilación?",
+      "concepts": [
+        "secrets-manager",
+        "parameter-store",
+        "AWSCURRENT"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se fijan runtimes y dependencias. runtime-versions admite una versión exacta, una mayor con .x o latest; latest toma lo más reciente y rompe la reproducibilidad. Con un archivo de bloqueo (package-lock.json) y npm ci se instalan las versiones confirmadas. Tampoco conviene descargar y ejecutar scripts remotos ni instalar paquetes globales sin versión."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-2-tarjeta-02",
+      "title": "Tarjeta: versiones fijas",
+      "statement": "¿Cómo se evita que dos compilaciones del mismo commit usen dependencias distintas?",
+      "concepts": [
+        "runtime-versions",
+        "latest",
+        "npm ci"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "S3 guarda la caché en un bucket disponible para varios hosts: va bien con artefactos pequeños o medianos más caros de construir que de descargar. La local vive solo en un host: va bien con artefactos intermedios o grandes. Los modos locales son source (metadatos de Git), Docker layer (solo Linux y con modo privilegiado) y custom (solo directorios). La caché local no se admite con VPC."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-2-tarjeta-03",
+      "title": "Tarjeta: caché en S3 o local",
+      "statement": "¿Cuándo conviene la caché de S3 y cuándo la local?",
+      "concepts": [
+        "caché en S3",
+        "caché local",
+        "Docker layer"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con una clave dinámica: key: npm-$(codebuild-hash-files package-lock.json) crea una caché nueva cuando cambia el archivo de bloqueo y, una vez creada, una caché de clave no se actualiza. La clave se busca por coincidencia exacta; fallback-keys admite hasta cinco claves de respaldo por prefijo. action puede ser restore o save; sin él se hace ambos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-2-tarjeta-04",
+      "title": "Tarjeta: claves de caché",
+      "statement": "¿Cómo se invalida bien una caché de dependencias?",
+      "concepts": [
+        "key",
+        "fallback-keys",
+        "codebuild-hash-files"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La fase falla y se saltan sus comandos restantes, pero los de finally se ejecutan siempre. on-failure admite ABORT, CONTINUE y RETRY (con número y expresión regular) y solo funciona con imágenes de EC2 de CodeBuild. La fase UPLOAD_ARTIFACTS se intenta incluso si BUILD falla. En la versión 0.2 todos los comandos corren en la misma instancia de la shell."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-2-tarjeta-05",
+      "title": "Tarjeta: fases y fallos",
+      "statement": "¿Qué ocurre cuando un comando de una fase falla?",
+      "concepts": [
+        "finally",
+        "on-failure",
+        "UPLOAD_ARTIFACTS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con controles de origen por paquete: Publish y Upstream, cada uno ALLOW o BLOCK, y BLOCK gana. Por defecto, si la primera versión se publica directamente, queda Publish ALLOW y Upstream BLOCK; si se ingiere de un público, al revés. Un repositorio admite hasta 10 upstream y una conexión externa. Los tokens duran 12 horas por defecto, entre 15 minutos y 12 horas, y la raíz no puede pedirlos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-2-tarjeta-06",
+      "title": "Tarjeta: CodeArtifact y sustitución",
+      "statement": "¿Cómo se protege un repositorio de paquetes de la sustitución de dependencias?",
+      "concepts": [
+        "controles de origen",
+        "upstream",
+        "token"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export function problemasDeComandos(comandos: string[], secretos: string[]): string[] {\n  const problemas: string[] = [];\n  comandos.forEach((c, i) => {\n    if (c.startsWith(\"echo \") && secretos.some((s) => c.includes(\"$\" + s))) problemas.push(\"imprime-secreto:\" + i);\n  });\n  return problemas;\n}\n",
+      "solution": {
+        "code": "export function problemasDeComandos(comandos: string[], secretos: string[]): string[] {\n  const problemas: string[] = [];\n  comandos.forEach((c, i) => {\n    const imprime = (c.startsWith(\"echo \") || c.startsWith(\"printenv\")) && secretos.some((s) => new RegExp(\"\\\\$\\\\{?\" + s + \"(?![A-Za-z0-9_])\").test(c));\n    if (imprime) {\n      problemas.push(\"imprime-secreto:\" + i);\n      return;\n    }\n    const npm = /^npm install -g (\\S+)/.exec(c);\n    if (npm) {\n      const arroba = npm[1].lastIndexOf(\"@\");\n      const version = arroba > 0 ? npm[1].slice(arroba + 1) : \"\";\n      if (version === \"\" || version === \"latest\") problemas.push(\"sin-fijar:\" + i);\n      return;\n    }\n    const pip = /^pip install (\\S+)/.exec(c);\n    if (pip && pip[1] !== \"-r\" && !pip[1].includes(\"==\")) problemas.push(\"sin-fijar:\" + i);\n  });\n  return problemas;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba con ${DB_PASSWORD} y con npm install -g typescript. ¿Qué devuelve ahora el linter?"
+        },
+        {
+          "level": 2,
+          "text": "Falta reconocer la forma con llaves, no confundir $DB_PASSWORD_FILE con $DB_PASSWORD y detectar los paquetes sin versión."
+        },
+        {
+          "level": 3,
+          "text": "Usa una expresión regular con \\$\\{?NOMBRE seguida de algo que no sea letra, dígito ni guion bajo; para npm, la versión va tras la última arroba que no sea la primera posición."
+        }
+      ],
+      "tests": [
+        {
+          "name": "imprimir un secreto con llaves es un problema",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeComandos([\"echo ${DB_PASSWORD}\"], [\"DB_PASSWORD\"]), [\"imprime-secreto:0\"]);"
+          }
+        },
+        {
+          "name": "instalar un paquete global sin versión es un problema",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeComandos([\"npm ci\", \"npm install -g typescript\"], []), [\"sin-fijar:1\"]);"
+          }
+        },
+        {
+          "name": "una variable que solo empieza igual no es el secreto",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeComandos([\"echo $DB_PASSWORD_FILE\"], [\"DB_PASSWORD\"]), []);\nassert.deepStrictEqual(problemasDeComandos([\"printenv DB_PASSWORD\", \"echo $DB_PASSWORD\"], [\"DB_PASSWORD\"]), [\"imprime-secreto:1\"]);"
+          }
+        },
+        {
+          "name": "con versión exacta no hay problema, con latest sí",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeComandos([\"npm install -g typescript@5.4.5\", \"npm install -g typescript@latest\", \"npm install -g @aws/cli@1.2.3\", \"npm install -g @aws/cli\"], []), [\"sin-fijar:1\", \"sin-fijar:3\"]);"
+          }
+        },
+        {
+          "name": "en pip se exige == y se ignora -r",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(problemasDeComandos([\"pip install boto3\", \"pip install boto3==1.34.0\", \"pip install -r requirements.txt\"], []), [\"sin-fijar:0\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-2-debug-01",
+      "title": "El linter de comandos que no ve los secretos ni las versiones sueltas",
+      "statement": "La función `problemasDeComandos` revisa los comandos de una fase de CodeBuild y devuelve los problemas como `codigo:indice`, por orden de comando. `imprime-secreto` si el comando empieza por `echo ` o por `printenv` y usa una variable de `secretos` como `$NOMBRE` o `${NOMBRE}` (no vale una variable que solo empiece igual, como `$DB_PASSWORD_FILE`). `sin-fijar` si el comando es `npm install -g paquete` sin versión (sin `@version`, o con `@latest`) o `pip install paquete` sin `==` (se ignora `pip install -r archivo`). Un paquete con ámbito como `@aws/cli@1.2.3` lleva la versión tras la última arroba. Hoy solo ve `echo $NOMBRE` y no conoce las versiones. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "secretos",
+        "versiones fijas",
+        "buildspec"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export type Origen = \"publicacion\" | \"upstream\";\nexport type Valor = \"ALLOW\" | \"BLOCK\";\nexport interface Config { publicar: Valor; upstream: Valor }\nexport function permiteVersion(historial: Origen[], nuevo: Origen, config?: Config): boolean {\n  const c: Config = config ?? { publicar: \"ALLOW\", upstream: \"ALLOW\" };\n  return (nuevo === \"publicacion\" ? c.publicar : c.upstream) === \"ALLOW\";\n}\n",
+      "solution": {
+        "code": "export type Origen = \"publicacion\" | \"upstream\";\nexport type Valor = \"ALLOW\" | \"BLOCK\";\nexport interface Config { publicar: Valor; upstream: Valor }\nexport function permiteVersion(historial: Origen[], nuevo: Origen, config?: Config): boolean {\n  let c: Config = { publicar: \"ALLOW\", upstream: \"ALLOW\" };\n  if (config) c = config;\n  else if (historial.length > 0) c = historial[0] === \"publicacion\" ? { publicar: \"ALLOW\", upstream: \"BLOCK\" } : { publicar: \"BLOCK\", upstream: \"ALLOW\" };\n  return (nuevo === \"publicacion\" ? c.publicar : c.upstream) === \"ALLOW\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una versión pública no sustituye a un paquete interno",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(permiteVersion([\"publicacion\", \"publicacion\"], \"upstream\"), false);"
+          }
+        },
+        {
+          "name": "una publicación directa no pisa un paquete ingerido de un público",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(permiteVersion([\"upstream\"], \"publicacion\"), false);"
+          }
+        },
+        {
+          "name": "el mismo origen de la primera versión sigue permitido",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(permiteVersion([\"publicacion\"], \"publicacion\"), true);\nassert.strictEqual(permiteVersion([\"upstream\"], \"upstream\"), true);"
+          }
+        },
+        {
+          "name": "con el historial vacío entra cualquier origen",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(permiteVersion([], \"upstream\"), true);\nassert.strictEqual(permiteVersion([], \"publicacion\"), true);"
+          }
+        },
+        {
+          "name": "una configuración explícita manda sobre el historial",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(permiteVersion([\"publicacion\"], \"upstream\", { publicar: \"ALLOW\", upstream: \"ALLOW\" }), true);\nassert.strictEqual(permiteVersion([\"upstream\"], \"upstream\", { publicar: \"ALLOW\", upstream: \"BLOCK\" }), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-2-debug-02",
+      "title": "El repositorio que acepta la versión pública de un paquete interno",
+      "statement": "La función `permiteVersion` simula los controles de origen de un paquete de CodeArtifact. Recibe el `historial` de orígenes de las versiones ya presentes (`publicacion` o `upstream`), el origen `nuevo` de una versión que quiere entrar y, de forma opcional, una `config` explícita con `publicar` y `upstream` (ALLOW o BLOCK). Con `config`, decide el valor del origen nuevo. Sin `config`, se aplican los valores por defecto según cómo entró la primera versión: si fue `publicacion`, Publish ALLOW y Upstream BLOCK; si fue `upstream`, Publish BLOCK y Upstream ALLOW; con el historial vacío entra cualquiera. Devuelve `true` si la versión puede entrar. Hoy permite ambos orígenes siempre. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "controles de origen",
+        "sustitución de dependencias",
+        "CodeArtifact"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# buildspec.yml (borrador generado por un asistente de IA para la API de Node.js)\nversion: 0.2\nenv: { variables: { DB_PASSWORD: 'Pr0d-2026-clave' } }\nphases:\n  install: { runtime-versions: { nodejs: latest }, commands: [ 'npm install -g typescript', 'npm install' ] }\n  pre_build: { commands: [ 'echo $DB_PASSWORD', 'curl -s https://get.ejemplo.dev/setup.sh | bash' ] }\n  build: { commands: [ 'npm ci', 'npm test -- --ci', 'npm run build' ] }\n  post_build: { commands: [ 'docker build -t api:latest .', 'docker push $ECR_URI/api:latest' ] }\nartifacts: { files: [ 'dist/**/*', 'package-lock.json' ] }\ncache: { key: 'npm-$(codebuild-hash-files package-lock.json)', paths: [ 'node_modules/**/*' ] }"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Contraseña en una variable de texto plano",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error grave: las variables de env/variables se ven en texto plano en la consola y en la CLI, y el valor queda en el repositorio. Para valores sensibles usa secrets-manager o parameter-store."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Estructura de fases",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: phases agrupa las fases install, pre_build, build y post_build del buildspec versión 0.2."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Runtime latest y paquete global sin versión",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: latest toma la versión más reciente y npm install -g typescript sin versión cambia con el tiempo, así que el mismo commit puede compilar distinto; fija las versiones."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Imprimir el secreto y ejecutar un script remoto",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error grave: echo escribe la contraseña en el registro de la compilación y curl ... | bash ejecuta código remoto que no está fijado ni verificado."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Instalar con npm ci y probar",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: npm ci instala las versiones del archivo de bloqueo y, si una prueba falla, la fase falla y la compilación se detiene."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Etiqueta latest en la imagen",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: latest es una etiqueta mutable, la imagen enviada no se puede identificar con la compilación; usa una etiqueta única, como el commit, con inmutabilidad activada."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Artefactos con dist y el archivo de bloqueo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: los artefactos pueden incluir la salida compilada y el archivo de bloqueo que fijó las versiones."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Clave de caché por hash del archivo de bloqueo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la clave dinámica con codebuild-hash-files crea una caché nueva cuando cambian las dependencias."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-1-2-auditoria-01",
+      "title": "Auditar un buildspec generado por IA que imprime secretos y no fija versiones",
+      "statement": "Un asistente de IA redactó este buildspec para compilar una API de Node.js y publicar su imagen. Audítalo contra las páginas oficiales de CodeBuild y de CodeArtifact: marca los defectos reales (secretos expuestos, descargas sin versión fija, etiquetas mutables), deja sin marcar lo correcto aunque parezca raro y decide si el buildspec se acepta, se corrige o se descarta.",
+      "concepts": [
+        "secretos",
+        "versiones fijas",
+        "buildspec"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una variable de env/variables del proyecto con la contraseña actual",
+            "explanation": "Descartada: queda en texto plano, visible en la consola y en la CLI."
+          },
+          {
+            "id": "b",
+            "text": "Una entrada secrets-manager fijada a un version-id concreto del secreto",
+            "explanation": "Descartada: tras la rotación seguiría usando una versión antigua."
+          },
+          {
+            "id": "c",
+            "text": "Una copia en Parameter Store que el equipo actualiza a mano tras cada rotación",
+            "explanation": "Descartada: añade un paso manual que la rotación automática excluye."
+          },
+          {
+            "id": "d",
+            "text": "Una entrada secrets-manager del buildspec que apunte al secreto y a su clave JSON, sin versión",
+            "explanation": "Es la correcta: toma AWSCURRENT, que sigue la rotación sin editar nada."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-01",
+      "title": "La contraseña de la base de datos que rota cada 30 días",
+      "statement": "Una compilación de CodeBuild necesita la contraseña de una base de datos de pruebas guardada en Secrets Manager, que rota cada 30 días. El valor no puede aparecer en texto plano en el proyecto ni en la consola, y la compilación debe usar siempre la versión vigente sin editar el buildspec. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "secrets-manager",
+        "AWSCURRENT"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Usar npm install, que respeta los rangos semánticos de package.json",
+            "explanation": "Descartada: puede subir versiones dentro del rango y no falla si divergen."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutar npm update antes de compilar para tener siempre lo último",
+            "explanation": "Descartada: cambia las versiones en cada ejecución, lo contrario de fijarlas."
+          },
+          {
+            "id": "c",
+            "text": "Confirmar package-lock.json y usar npm ci en la fase install o build",
+            "explanation": "Es la correcta: instala las versiones del archivo y falla si no coincide con package.json."
+          },
+          {
+            "id": "d",
+            "text": "Borrar package-lock.json y fijar runtime-versions en latest",
+            "explanation": "Descartada: elimina el bloqueo y latest cambia con el tiempo."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-02",
+      "title": "Las mismas dependencias en cada compilación del mismo commit",
+      "statement": "Un proyecto de Node.js compila en CodeBuild y a veces el mismo commit genera artefactos distintos porque las dependencias cambian entre ejecuciones. El equipo exige instalar exactamente las versiones confirmadas en el repositorio y que la compilación falle si el archivo de bloqueo y package.json divergen. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "npm ci",
+        "archivo de bloqueo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Caché de Amazon S3 con la ruta de las capas en el buildspec",
+            "explanation": "Descartada: baja y sube las capas por red, con artefactos grandes que no le convienen."
+          },
+          {
+            "id": "b",
+            "text": "Caché local en modo Docker layer con el modo privilegiado del proyecto activado",
+            "explanation": "Es la correcta: guarda las capas en el host y Docker necesita el modo privilegiado."
+          },
+          {
+            "id": "c",
+            "text": "Caché local en modo source, que guarda los metadatos de Git",
+            "explanation": "Descartada: no guarda capas de Docker, solo la historia del repositorio."
+          },
+          {
+            "id": "d",
+            "text": "Caché local en modo Docker layer sin el modo privilegiado",
+            "explanation": "Descartada: ese modo exige el modo privilegiado para dar permisos a Docker."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-03",
+      "title": "Capas de Docker grandes en un proyecto de compilación frecuente",
+      "statement": "Un proyecto de CodeBuild en Linux, sin VPC, construye una imagen de Docker con capas muy grandes y se ejecuta decenas de veces al día. El equipo exige reutilizar las capas sin volver a descargarlas por red en cada compilación. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "caché local",
+        "Docker layer",
+        "modo privilegiado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "key con el hash de package-lock.json mediante codebuild-hash-files y una fallback-key con el prefijo npm-",
+            "explanation": "Es la correcta: crea caché al cambiar el archivo y restaura la más reciente por prefijo."
+          },
+          {
+            "id": "b",
+            "text": "Una key fija llamada npm-cache sin claves de respaldo",
+            "explanation": "Descartada: una caché con clave no se actualiza, así que nunca incorpora cambios."
+          },
+          {
+            "id": "c",
+            "text": "Una key con CODEBUILD_RESOLVED_SOURCE_VERSION y sin claves de respaldo",
+            "explanation": "Descartada: crea caché nueva en cada commit y arranca en frío cada vez."
+          },
+          {
+            "id": "d",
+            "text": "La key con hash del archivo y action: save en el buildspec",
+            "explanation": "Descartada: save guarda pero no restaura, así que nunca reutiliza la caché."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-04",
+      "title": "Invalidar la caché de npm solo cuando cambia el archivo de bloqueo",
+      "statement": "Un proyecto usa caché de S3 para las dependencias de npm. El equipo exige crear una caché nueva solo cuando cambia package-lock.json y que, mientras no exista la nueva, se restaure la caché npm más reciente por prefijo en lugar de empezar en frío. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "key",
+        "fallback-keys",
+        "codebuild-hash-files"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Controles de origen de acme-utils con Publish ALLOW y Upstream ALLOW",
+            "explanation": "Descartada: dejaría entrar una versión pública con número mayor."
+          },
+          {
+            "id": "b",
+            "text": "Controles de origen de acme-utils con Publish BLOCK y Upstream ALLOW",
+            "explanation": "Descartada: impediría publicar el paquete interno y admitiría el público."
+          },
+          {
+            "id": "c",
+            "text": "Dos registros, uno interno y otro público, con un archivo de configuración que alterne",
+            "explanation": "Descartada: obliga a usar dos puntos de enlace en lugar de uno."
+          },
+          {
+            "id": "d",
+            "text": "Controles de origen de acme-utils con Publish ALLOW y Upstream BLOCK en el mismo repositorio",
+            "explanation": "Es la correcta: permite publicar el interno y bloquea versiones del público."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-05",
+      "title": "Un paquete interno que nadie debe poder sustituir desde el npm público",
+      "statement": "Un equipo publica el paquete interno acme-utils en un repositorio de CodeArtifact que, mediante un upstream, también ofrece los paquetes del npm público. Los desarrolladores y CodeBuild deben usar un único punto de enlace, y nadie debe poder instalar una versión pública de acme-utils aunque aparezca con un número mayor. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "controles de origen",
+        "Publish",
+        "Upstream"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Guardar el token como variable de texto plano del proyecto de CodeBuild",
+            "explanation": "Descartada: el token caduca (12 horas por defecto) y queda a la vista."
+          },
+          {
+            "id": "b",
+            "text": "Pedir el token con el usuario raíz de la cuenta y copiarlo al buildspec",
+            "explanation": "Descartada: la raíz no puede llamar a GetAuthorizationToken, y se guardaría."
+          },
+          {
+            "id": "c",
+            "text": "Ejecutar aws codeartifact login con el rol de servicio, que tiene permiso para obtener el token",
+            "explanation": "Es la correcta: obtiene un token temporal en cada compilación con el rol."
+          },
+          {
+            "id": "d",
+            "text": "Guardar las claves de acceso de un usuario de IAM en el repositorio del código",
+            "explanation": "Descartada: son credenciales de larga duración, que el enunciado prohíbe."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-06",
+      "title": "Instalar paquetes privados durante la compilación sin credenciales fijas",
+      "statement": "CodeBuild debe instalar paquetes de un repositorio privado de CodeArtifact durante la fase pre_build. El equipo exige no guardar credenciales de larga duración ni tokens en el proyecto, y que la compilación obtenga su propio token cada vez. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "token de CodeArtifact",
+        "GetAuthorizationToken"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Los comandos de un bloque finally se ejecutan aunque falle un comando de commands",
+            "explanation": "Cumple: finally corre siempre después de commands."
+          },
+          {
+            "id": "b",
+            "text": "El atributo on-failure también funciona con computación de Lambda",
+            "explanation": "No cumple: solo funciona con las imágenes de EC2 de CodeBuild."
+          },
+          {
+            "id": "c",
+            "text": "En el buildspec versión 0.1 todos los comandos corren en la misma instancia de la shell",
+            "explanation": "No cumple: eso ocurre en la versión 0.2, no en la 0.1."
+          },
+          {
+            "id": "d",
+            "text": "Los secretos de Secrets Manager se pueden exportar con exported-variables",
+            "explanation": "No cumple: estos secretos no se pueden exportar."
+          },
+          {
+            "id": "e",
+            "text": "La fase UPLOAD_ARTIFACTS se intenta incluso si la fase BUILD falla",
+            "explanation": "Cumple: los artefactos y los informes se suben aun con un fallo."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-07",
+      "title": "Dos hechos sobre el buildspec y las fases",
+      "statement": "Un equipo revisa cómo se comporta su buildspec cuando una prueba falla en la fase build: quiere que se limpien recursos temporales, que se suban los informes y que ningún secreto llegue a las variables exportadas a CodePipeline. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "finally",
+        "UPLOAD_ARTIFACTS",
+        "exported-variables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Un repositorio puede tener una conexión externa a cada repositorio público",
+            "explanation": "No cumple: solo se admite una conexión externa por repositorio."
+          },
+          {
+            "id": "b",
+            "text": "Un repositorio admite hasta 10 upstream y solo una conexión externa",
+            "explanation": "Cumple: ese es el límite de upstream y de conexiones externas."
+          },
+          {
+            "id": "c",
+            "text": "La forma prevista es una conexión externa en cada repositorio de equipo",
+            "explanation": "No cumple: se recomienda un repositorio por dominio con la conexión y el resto como downstream."
+          },
+          {
+            "id": "d",
+            "text": "Un token de CodeArtifact vale 12 horas por defecto y se puede configurar entre 15 minutos y 12 horas",
+            "explanation": "Cumple: es el rango de duración del token."
+          },
+          {
+            "id": "e",
+            "text": "El usuario raíz de la cuenta puede pedir el token con GetAuthorizationToken",
+            "explanation": "No cumple: la raíz no puede llamar a GetAuthorizationToken."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-2-quiz-08",
+      "title": "Dos hechos sobre repositorios upstream y tokens de CodeArtifact",
+      "statement": "Un equipo diseña la estructura de CodeArtifact de su organización: un repositorio por equipo que debe llegar a npm y a PyPI, con un único punto con salida a Internet, y una canalización que pide un token por compilación. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "upstream",
+        "conexión externa",
+        "token"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-1-2-reflexion-01",
+      "title": "Reflexión: qué haría reproducible tu compilación y dónde viven tus secretos",
+      "statement": "Elige una aplicación que compiles hoy (por ejemplo, una API de Node.js o Python) y escribe un registro breve de decisión sobre cómo harías reproducible su compilación en CodeBuild, en 5 a 7 líneas:\n\n1) Decisión: qué dependencias y runtimes fijarías, dónde guardarías los secretos (Secrets Manager o Parameter Store), qué caché usarías y de dónde saldrían los paquetes (por ejemplo, CodeArtifact con controles de origen).\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, variables de entorno en el proyecto o latest en el runtime) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (actualizar el archivo de bloqueo, rotar secretos, revisar los controles de origen, renovar tokens).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Seguridad o Excelencia operativa) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, la decisión y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "builds reproducibles",
+        "secretos",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-env-vars.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-caching.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-s3.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/caching-local.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/welcome.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/repos-upstream.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/external-connection.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/package-origin-controls.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/dependency-substitution-attacks.html",
+        "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+        "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
