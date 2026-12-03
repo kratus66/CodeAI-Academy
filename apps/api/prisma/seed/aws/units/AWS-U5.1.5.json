@@ -1,0 +1,1454 @@
+{
+  "code": "AWS-U5.1.5",
+  "lessons": [
+    {
+      "slug": "aws-u5-1-5-artefactos-e-imagenes-ecr-escaneo-y-firma-de-imagenes",
+      "title": "Artefactos e imágenes: ECR, escaneo y firma de imágenes",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-ecr-que-es",
+          "order": 0,
+          "note": "Qué es Amazon ECR: registros, repositorios e imágenes."
+        },
+        {
+          "resourceSlug": "aws-ecr-inmutabilidad-de-etiquetas",
+          "order": 1,
+          "note": "Inmutabilidad de etiquetas y exclusiones."
+        },
+        {
+          "resourceSlug": "aws-ecr-politicas-de-ciclo-de-vida",
+          "order": 2,
+          "note": "Políticas de ciclo de vida: reglas, prioridad y evaluación."
+        },
+        {
+          "resourceSlug": "aws-ecr-escaneo-de-imagenes",
+          "order": 3,
+          "note": "Escaneo de imágenes: básico y mejorado."
+        },
+        {
+          "resourceSlug": "aws-ecr-escaneo-basico",
+          "order": 4,
+          "note": "Escaneo básico: sistema operativo, al subir o a mano, una vez cada 24 horas."
+        },
+        {
+          "resourceSlug": "aws-ecr-escaneo-mejorado",
+          "order": 5,
+          "note": "Escaneo mejorado con Amazon Inspector: paquetes de sistema y de lenguajes."
+        },
+        {
+          "resourceSlug": "aws-ecr-filtros-de-escaneo",
+          "order": 6,
+          "note": "Filtros que eligen qué repositorios se escanean."
+        },
+        {
+          "resourceSlug": "aws-ecr-firma-de-imagenes",
+          "order": 7,
+          "note": "Firma de imágenes en ECR: administrada y manual."
+        },
+        {
+          "resourceSlug": "aws-ecr-firma-administrada",
+          "order": 8,
+          "note": "Firma administrada: perfil de Signer, reglas y permisos."
+        },
+        {
+          "resourceSlug": "aws-ecr-verificacion-de-firmas",
+          "order": 9,
+          "note": "Verificación de firmas: EKS, ECS con Lambda y Notation."
+        },
+        {
+          "resourceSlug": "aws-ecr-replicacion",
+          "order": 10,
+          "note": "Replicación entre Regiones y cuentas."
+        },
+        {
+          "resourceSlug": "aws-ecr-pull-through-cache",
+          "order": 11,
+          "note": "Caché de extracción (pull through cache) de registros externos."
+        },
+        {
+          "resourceSlug": "aws-signer-que-es",
+          "order": 12,
+          "note": "Qué es AWS Signer."
+        },
+        {
+          "resourceSlug": "aws-inspector-que-es",
+          "order": 13,
+          "note": "Qué es Amazon Inspector."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-1",
+          "order": 14,
+          "note": "Dominio 1 de la guía de DOP-C02."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 15,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una imagen de contenedor es un artefacto que acaba ejecutándose en producción, así que debe poder responder tres preguntas: qué contiene, quién la construyó y si es la que se probó. Amazon ECR da las herramientas: etiquetas inmutables para que un nombre no cambie de contenido, escaneo para saber qué vulnerabilidades tiene, firma para saber quién la produjo y reglas de replicación y de ciclo de vida para moverla y limpiarla. En el examen DOP-C02, dominio 1, tarea 1.3 (construir y gestionar artefactos), el enunciado describe una restricción de seguridad o de operación y tú eliges la configuración del repositorio, del registro o de la firma que la cumple. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Escaneo básico: sistema operativo, al subir o manual, una vez cada 24 horas por imagen; mejorado: Amazon Inspector, sistema operativo y paquetes de lenguajes, al subir o continuo.",
+            "Filtros de escaneo: sin comodín coincide el que contiene el filtro; con * sustituye cero o más caracteres; en el mejorado lo que no coincide queda desactivado.",
+            "Inmutabilidad: ImageTagAlreadyExistsException al repetir una etiqueta; afecta a todas, con exclusiones por comodín.",
+            "Firma administrada (recomendada) con un perfil de Signer y hasta 10 reglas por registro; manual con Notation; las firmas cuentan para la cuota de imágenes.",
+            "Verificación: EKS de forma nativa, ECS con una función de Lambda en los ganchos del ciclo de vida, Notation a mano.",
+            "Replicación entre Regiones y cuentas: política de permisos del registro en el destino con ecr:ReplicateImage y ecr:CreateRepository.",
+            "Ciclo de vida: reglas por prioridad (menor número gana), una imagen la expira una regla o ninguna, en 24 horas."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Etiquetas, escaneo y ciclo de vida",
+          "text": "Un repositorio de ECR puede ser inmutable: subir una imagen con una etiqueta ya existente devuelve ImageTagAlreadyExistsException, y la restricción afecta a todas las etiquetas, aunque se pueden definir exclusiones con comodines para dejar alguna actualizable (por ejemplo, una etiqueta stable que se promueve). Un repositorio de caché de extracción se recomienda mutable para que ECR pueda refrescar la imagen. El escaneo se configura mejor en el registro, con filtros: el básico analiza el sistema operativo, al subir o a mano, y una imagen se escanea como máximo una vez cada 24 horas; el mejorado integra Amazon Inspector, analiza también paquetes de lenguajes, puede ser al subir o continuo y emite eventos cuando aparecen nuevas vulnerabilidades. Con el mejorado no hay escaneos manuales, lo que no coincide con un filtro queda desactivado y el filtro continuo prevalece. Las políticas de ciclo de vida aplican reglas por prioridad, y una imagen la expira exactamente una regla o ninguna, dentro de las 24 horas siguientes."
+        },
+        {
+          "type": "paragraph",
+          "title": "Firma y verificación con AWS Signer",
+          "text": "Firmar una imagen demuestra quién la produjo y que no cambió. ECR se integra con AWS Signer de dos maneras: la firma administrada (recomendada), que genera la firma al subir la imagen con un perfil de Signer y se gobierna como configuración del registro, con hasta 10 reglas y filtros de repositorios, y la firma manual con la CLI de Notation y el complemento de AWS Signer. Quien sube la imagen necesita permisos de ECR y signer:SignPayload sobre el perfil, y si varias reglas coinciden se generan varias firmas. Las firmas ocupan cuota de imágenes por repositorio. Pero firmar no impide ejecutar una imagen sin firma: hay que verificar. Amazon EKS verifica de forma nativa antes de ejecutar los contenedores, Amazon ECS usa una función de Lambda como controlador de admisión en los ganchos del ciclo de vida del servicio y Notation permite verificar a mano."
+        },
+        {
+          "type": "paragraph",
+          "title": "Mover imágenes: replicación y caché de extracción",
+          "text": "La replicación copia las imágenes entre Regiones y entre cuentas con reglas del registro. En el origen solo se configuran las reglas; en el destino debe haber una política de permisos del registro que conceda al origen ecr:ReplicateImage y ecr:CreateRepository (y ecr:ReplicateImageDelete si se replican los borrados); sin ecr:CreateRepository hay que crear antes los repositorios con el mismo nombre. La caché de extracción sincroniza un registro externo con tu registro privado: Docker Hub y otros requieren un secreto de Secrets Manager, ECR de otra cuenta exige un rol, la imagen se refresca al menos cada 24 horas y AWS Lambda no admite imágenes obtenidas por esta vía. Juntas, estas piezas forman la cadena de suministro: construir con versiones fijas, subir con etiquetas inmutables, escanear, firmar, verificar al desplegar y limpiar con el ciclo de vida."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una imagen que llega a producción solo si está escaneada y firmada",
+          "text": "Un equipo construye una API en contenedor. Paso 1: crea el repositorio con inmutabilidad y una exclusión para stable. Paso 2: activa el escaneo mejorado en el registro con un filtro continuo para los repositorios de producción. Paso 3: configura la firma administrada con un perfil de Signer y el filtro prod/*, y da signer:SignPayload al rol de la canalización. Paso 4: replica los repositorios a la cuenta de recuperación con una política de permisos en el destino. Paso 5: en ECS, una función de Lambda en los ganchos verifica la firma y detiene el despliegue si falla. Paso 6: una política de ciclo de vida expira las imágenes de desarrollo antiguas sin tocar las de producción. Resultado: una imagen solo llega a producción si es la que se probó y está firmada, y cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Un repositorio, un filtro de escaneo y una política de ciclo de vida como valores (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const repositorio = { name: \"prod/api\", imageTagMutability: \"IMMUTABLE_WITH_EXCLUSION\", exclusiones: [\"stable\"] };\nexport const escaneo = { tipo: \"ENHANCED\", reglas: [{ frecuencia: \"CONTINUOUS_SCAN\", filtro: \"prod/*\" }, { frecuencia: \"SCAN_ON_PUSH\", filtro: \"dev/*\" }] };\nexport const cicloDeVida = {\n  rules: [\n    { rulePriority: 1, description: \"Conserva un año las etiquetas prod\", selection: { tagStatus: \"tagged\", tagPrefixList: [\"prod\"], countType: \"sinceImagePushed\", countUnit: \"days\", countNumber: 365 }, action: { type: \"expire\" } },\n    { rulePriority: 2, description: \"Expira lo demás a los 30 días\", selection: { tagStatus: \"any\", countType: \"sinceImagePushed\", countUnit: \"days\", countNumber: 30 }, action: { type: \"expire\" } },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "La cadena de suministro de una imagen",
+          "code": "flowchart LR\n  B[\"Compilación\"] --> P[\"Subida a ECR: etiqueta inmutable\"]\n  P --> S[\"Escaneo mejorado con Inspector\"]\n  P --> F[\"Firma administrada con AWS Signer\"]\n  S --> V{\"Verificación al desplegar\"}\n  F --> V\n  V -->|\"Firma válida\"| D[\"Despliegue en ECS o EKS\"]\n  V -->|\"Sin firma\"| X[\"Despliegue detenido\"]\n  P --> R[\"Replicación al destino\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: firmar sin verificar",
+          "text": "El enunciado exige que solo se ejecuten imágenes firmadas. Las opciones configuran la firma administrada y dan por hecho que con eso basta. Comprueba qué falta: firmar solo genera la firma; la verificación debe hacerla EKS, una función de Lambda en los ganchos de ECS o Notation, o una imagen sin firma se ejecutaría igual."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: usar latest como etiqueta de despliegue",
+          "text": "Causa: desplegar siempre la etiqueta latest, que se sobrescribe en cada subida. Consecuencia: no se puede saber qué imagen se probó ni volver a la anterior con certeza. Solución: etiqueta con el commit o un número de versión, activa la inmutabilidad y usa exclusiones solo para etiquetas de promoción."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: la política de permisos en el origen de la replicación",
+          "text": "Causa: poner la política de permisos del registro en la cuenta de origen y no en la de destino. Consecuencia: la replicación entre cuentas no funciona porque el destino no concede el permiso. Solución: configura la política en el destino con ecr:ReplicateImage y ecr:CreateRepository y deja solo las reglas en el origen."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: escaneo manual con el escaneo mejorado",
+          "text": "Causa: planificar escaneos manuales con el escaneo mejorado o dar por analizadas las imágenes que no coinciden con un filtro. Consecuencia: el mejorado no admite escaneos manuales y los repositorios fuera de los filtros quedan desactivados. Solución: define los filtros de subida y continuo en el registro para todos los repositorios que quieras analizar."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Configurar un repositorio de ECR con etiquetas inmutables, escaneo con filtros, firma administrada y verificación al desplegar, y replicar y limpiar las imágenes con la política correcta. Esta unidad prepara el examen DOP-C02, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la configuración y el dato que la determina. Explica con tus palabras el diagrama «La cadena de suministro de una imagen». Después responde: ¿qué diferencia hay entre firmar y verificar una imagen?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El filtro de escaneo que ignora los comodines y el tipo de escaneo»: la función trata todo como escaneo básico. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La política de ciclo de vida que borra imágenes protegidas por otra regla». Decide qué reglas se aplican y a qué imágenes. Criterio de paso: las pruebas pasan y justificas la regla con la página de políticas de ciclo de vida."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó una guía de imágenes, escaneo y firma. Audítala en «Auditar una guía de imágenes, escaneo y firma generada por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué diferencia hay entre el escaneo básico y el mejorado, qué hace la inmutabilidad y qué excepción devuelve, cómo se firma y quién verifica, y qué política necesita una replicación entre cuentas. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una empresa con diez cuentas quiere que todas las imágenes de producción estén firmadas y escaneadas. Decide si firmas en cada cuenta o replicas, cómo verificas en EKS y cómo evitas que se sobrescriban etiquetas. Pregunta de cierre: un compañero propone usar latest en producción para simplificar; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El básico analiza vulnerabilidades del sistema operativo con bases de CVE, al subir o a mano. El mejorado usa Amazon Inspector, analiza el sistema operativo y los paquetes de lenguajes, y puede ser al subir o continuo: avisa con eventos cuando aparecen nuevas vulnerabilidades. Inspector se cobra aparte. Cambiar de uno a otro oculta los escaneos anteriores."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-5-tarjeta-01",
+      "title": "Tarjeta: escaneo básico y mejorado",
+      "statement": "¿En qué se diferencian el escaneo básico y el mejorado de ECR?",
+      "concepts": [
+        "escaneo básico",
+        "escaneo mejorado",
+        "Inspector"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con filtros del registro. Un filtro sin comodín coincide con cualquier nombre que lo contenga y * sustituye cero o más caracteres. En el básico, lo que no coincide con un filtro al subir queda en manual y una imagen se escanea como máximo una vez cada 24 horas. En el mejorado, lo que no coincide queda desactivado, no hay escaneos manuales y el filtro continuo prevalece sobre el de subida."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-5-tarjeta-02",
+      "title": "Tarjeta: filtros y frecuencia de escaneo",
+      "statement": "¿Cómo se elige qué repositorios se escanean y cuándo?",
+      "concepts": [
+        "filtros",
+        "SCAN_ELIGIBILITY_EXPIRED",
+        "continuo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Impide sobrescribir una etiqueta: subir una imagen con una etiqueta existente devuelve ImageTagAlreadyExistsException. Afecta a todas las etiquetas del repositorio, aunque se pueden definir exclusiones con comodines (IMMUTABLE_WITH_EXCLUSION) para dejar algunas actualizables. Para un repositorio de caché de extracción se recomienda mutable, para que ECR actualice la imagen."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-5-tarjeta-03",
+      "title": "Tarjeta: inmutabilidad de etiquetas",
+      "statement": "¿Qué hace la inmutabilidad de etiquetas?",
+      "concepts": [
+        "inmutabilidad",
+        "exclusiones",
+        "ImageTagAlreadyExistsException"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con AWS Signer, de dos formas: firma administrada (recomendada), que firma sola al subir la imagen con un perfil de Signer, con hasta 10 reglas por registro y filtros de repositorios; y firma manual con la CLI de Notation y el complemento de AWS Signer. Quien sube necesita signer:SignPayload y los permisos de ECR. Cada firma cuenta contra la cuota de imágenes por repositorio."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-5-tarjeta-04",
+      "title": "Tarjeta: firmar imágenes",
+      "statement": "¿Cómo se firman las imágenes en ECR?",
+      "concepts": [
+        "AWS Signer",
+        "firma administrada",
+        "Notation"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Firmar no basta: hay que verificar. Amazon EKS puede verificar de forma nativa antes de ejecutar los contenedores. En Amazon ECS se usa una función de Lambda como controlador de admisión en los ganchos del ciclo de vida del servicio. También se puede verificar a mano con la CLI de Notation, que reutiliza la autenticación de Docker."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-5-tarjeta-05",
+      "title": "Tarjeta: verificar firmas",
+      "statement": "¿Quién verifica la firma antes de ejecutar una imagen?",
+      "concepts": [
+        "verificación",
+        "EKS",
+        "ganchos de ECS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La replicación entre cuentas exige política de permisos del registro solo en el destino (ecr:ReplicateImage y ecr:CreateRepository). La caché de extracción sincroniza registros externos; Docker Hub requiere un secreto de Secrets Manager. El ciclo de vida aplica reglas por prioridad (el número menor gana), una imagen la expira una regla o ninguna, en 24 horas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-5-tarjeta-06",
+      "title": "Tarjeta: replicar, cachear y limpiar",
+      "statement": "¿Qué hay que saber de replicación, caché de extracción y ciclo de vida?",
+      "concepts": [
+        "replicación",
+        "pull through cache",
+        "ciclo de vida"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Registro { tipo: \"BASIC\" | \"ENHANCED\"; filtrosPush: string[]; filtrosContinuo: string[] }\nexport type Frecuencia = \"manual\" | \"push\" | \"continuo\" | \"off\";\nfunction coincide(filtro: string, repo: string): boolean {\n  return repo.includes(filtro);\n}\nexport function frecuenciaDeEscaneo(registro: Registro, repo: string): Frecuencia {\n  const push = registro.filtrosPush.some((f) => coincide(f, repo));\n  return push ? \"push\" : \"manual\";\n}\n",
+      "solution": {
+        "code": "export interface Registro { tipo: \"BASIC\" | \"ENHANCED\"; filtrosPush: string[]; filtrosContinuo: string[] }\nexport type Frecuencia = \"manual\" | \"push\" | \"continuo\" | \"off\";\nfunction coincide(filtro: string, repo: string): boolean {\n  if (!filtro.includes(\"*\")) return repo.includes(filtro);\n  const partes = filtro.split(\"*\");\n  let pos = 0;\n  for (let i = 0; i < partes.length; i++) {\n    const p = partes[i];\n    if (i === 0) {\n      if (!repo.startsWith(p)) return false;\n      pos = p.length;\n    } else if (i === partes.length - 1) {\n      return repo.length - p.length >= pos && repo.endsWith(p);\n    } else {\n      const idx = repo.indexOf(p, pos);\n      if (idx < 0) return false;\n      pos = idx + p.length;\n    }\n  }\n  return true;\n}\nexport function frecuenciaDeEscaneo(registro: Registro, repo: string): Frecuencia {\n  const push = registro.filtrosPush.some((f) => coincide(f, repo));\n  if (registro.tipo === \"BASIC\") return push ? \"push\" : \"manual\";\n  if (registro.filtrosContinuo.some((f) => coincide(f, repo))) return \"continuo\";\n  return push ? \"push\" : \"off\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba un registro ENHANCED con un repositorio que no coincide con ningún filtro. ¿Qué frecuencia devuelve ahora y cuál debería ser?"
+        },
+        {
+          "level": 2,
+          "text": "Faltan dos cosas: distinguir el tipo de escaneo (off frente a manual) y evaluar los comodines con el nombre completo."
+        },
+        {
+          "level": 3,
+          "text": "Si el filtro lleva *, divide por * y comprueba el prefijo, los trozos intermedios en orden y el sufijo; con ENHANCED mira primero los filtros continuos."
+        }
+      ],
+      "tests": [
+        {
+          "name": "con escaneo mejorado, un repositorio sin filtro queda desactivado",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(frecuenciaDeEscaneo({ tipo: \"ENHANCED\", filtrosPush: [\"api\"], filtrosContinuo: [] }, \"web\"), \"off\");"
+          }
+        },
+        {
+          "name": "prod* coincide con el nombre completo y no con repo-prod",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = { tipo: \"BASIC\" as const, filtrosPush: [\"prod*\"], filtrosContinuo: [] };\nassert.strictEqual(frecuenciaDeEscaneo(r, \"prod-api\"), \"push\");\nassert.strictEqual(frecuenciaDeEscaneo(r, \"repo-prod\"), \"manual\");"
+          }
+        },
+        {
+          "name": "el filtro continuo prevalece sobre el de subida",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(frecuenciaDeEscaneo({ tipo: \"ENHANCED\", filtrosPush: [\"api\"], filtrosContinuo: [\"api\"] }, \"api\"), \"continuo\");\nassert.strictEqual(frecuenciaDeEscaneo({ tipo: \"ENHANCED\", filtrosPush: [\"api\"], filtrosContinuo: [\"pagos*\"] }, \"api-web\"), \"push\");"
+          }
+        },
+        {
+          "name": "los comodines al inicio y en medio se evalúan completos",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const a = { tipo: \"BASIC\" as const, filtrosPush: [\"*prod\"], filtrosContinuo: [] };\nassert.strictEqual(frecuenciaDeEscaneo(a, \"repo-prod\"), \"push\");\nassert.strictEqual(frecuenciaDeEscaneo(a, \"prod-repo\"), \"manual\");\nconst b = { tipo: \"BASIC\" as const, filtrosPush: [\"prod*repo\"], filtrosContinuo: [] };\nassert.strictEqual(frecuenciaDeEscaneo(b, \"prod-repo\"), \"push\");\nassert.strictEqual(frecuenciaDeEscaneo(b, \"prodrepo\"), \"push\");\nassert.strictEqual(frecuenciaDeEscaneo(b, \"prod\"), \"manual\");"
+          }
+        },
+        {
+          "name": "un filtro sin comodín coincide con cualquier nombre que lo contenga",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(frecuenciaDeEscaneo({ tipo: \"BASIC\", filtrosPush: [\"prod\"], filtrosContinuo: [] }, \"repo-prod-repo\"), \"push\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-5-debug-01",
+      "title": "El filtro de escaneo que ignora los comodines y el tipo de escaneo",
+      "statement": "La función `frecuenciaDeEscaneo` decide cómo se escanea un repositorio de ECR. Recibe el `registro` (con `tipo` BASIC o ENHANCED, `filtrosPush` y `filtrosContinuo`) y el nombre del `repo`. Un filtro sin `*` coincide con cualquier nombre que lo contenga; con `*`, el comodín sustituye cero o más caracteres y el filtro debe coincidir con el nombre completo (por ejemplo, `prod*` coincide con `prod-api` pero no con `repo-prod`). La función auxiliar `coincide` ya implementa esta regla en la solución. Con BASIC devuelve `push` si algún filtro de subida coincide y `manual` en otro caso. Con ENHANCED devuelve `continuo` si coincide un filtro continuo (prevalece sobre el de subida), `push` si coincide uno de subida y `off` en otro caso. Hoy trata todo como BASIC y compara solo por contenido. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "filtros de escaneo",
+        "escaneo básico",
+        "escaneo mejorado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Imagen { id: string; tags: string[]; edadDias: number }\nexport interface Regla { prioridad: number; tagStatus: \"tagged\" | \"untagged\" | \"any\"; prefijo?: string; tipo: \"imageCountMoreThan\" | \"sinceImagePushed\"; numero: number }\nfunction cumpleEtiquetas(r: Regla, i: Imagen): boolean {\n  if (r.tagStatus === \"untagged\") return i.tags.length === 0;\n  if (r.tagStatus === \"tagged\") return i.tags.length > 0 && (r.prefijo === undefined || i.tags.some((t) => t.startsWith(r.prefijo as string)));\n  return true;\n}\nfunction seleccionadas(r: Regla, candidatas: Imagen[]): Imagen[] {\n  if (r.tipo === \"sinceImagePushed\") return candidatas.filter((i) => i.edadDias > r.numero);\n  return [...candidatas].sort((a, b) => a.edadDias - b.edadDias).slice(r.numero);\n}\nexport function imagenesAExpirar(imagenes: Imagen[], reglas: Regla[]): string[] {\n  const expiradas = new Set<string>();\n  for (const r of reglas) {\n    const candidatas = imagenes.filter((i) => cumpleEtiquetas(r, i));\n    for (const i of seleccionadas(r, candidatas)) expiradas.add(i.id);\n  }\n  return imagenes.filter((i) => expiradas.has(i.id)).map((i) => i.id);\n}\n",
+      "solution": {
+        "code": "export interface Imagen { id: string; tags: string[]; edadDias: number }\nexport interface Regla { prioridad: number; tagStatus: \"tagged\" | \"untagged\" | \"any\"; prefijo?: string; tipo: \"imageCountMoreThan\" | \"sinceImagePushed\"; numero: number }\nfunction cumpleEtiquetas(r: Regla, i: Imagen): boolean {\n  if (r.tagStatus === \"untagged\") return i.tags.length === 0;\n  if (r.tagStatus === \"tagged\") return i.tags.length > 0 && (r.prefijo === undefined || i.tags.some((t) => t.startsWith(r.prefijo as string)));\n  return true;\n}\nfunction seleccionadas(r: Regla, candidatas: Imagen[]): Imagen[] {\n  if (r.tipo === \"sinceImagePushed\") return candidatas.filter((i) => i.edadDias > r.numero);\n  return [...candidatas].sort((a, b) => a.edadDias - b.edadDias).slice(r.numero);\n}\nexport function imagenesAExpirar(imagenes: Imagen[], reglas: Regla[]): string[] {\n  const ordenadas = [...reglas].sort((a, b) => a.prioridad - b.prioridad);\n  const cubiertas = new Set<string>();\n  const expiradas = new Set<string>();\n  for (const r of ordenadas) {\n    const candidatas = imagenes.filter((i) => !cubiertas.has(i.id) && cumpleEtiquetas(r, i));\n    for (const i of seleccionadas(r, candidatas)) expiradas.add(i.id);\n    for (const i of candidatas) cubiertas.add(i.id);\n  }\n  return imagenes.filter((i) => expiradas.has(i.id)).map((i) => i.id);\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una imagen de producción joven no la expira la regla general",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const imgs = [{ id: \"a\", tags: [\"prod-1\"], edadDias: 90 }, { id: \"b\", tags: [\"dev-1\"], edadDias: 90 }, { id: \"c\", tags: [], edadDias: 40 }, { id: \"d\", tags: [\"prod-2\"], edadDias: 400 }];\nconst reglas = [{ prioridad: 1, tagStatus: \"tagged\" as const, prefijo: \"prod\", tipo: \"sinceImagePushed\" as const, numero: 365 }, { prioridad: 2, tagStatus: \"any\" as const, tipo: \"sinceImagePushed\" as const, numero: 30 }];\nassert.deepStrictEqual(imagenesAExpirar(imgs, reglas), [\"b\", \"c\", \"d\"]);"
+          }
+        },
+        {
+          "name": "el orden de la lista de reglas no importa, manda la prioridad",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const imgs = [{ id: \"a\", tags: [\"prod-1\"], edadDias: 90 }, { id: \"b\", tags: [\"dev-1\"], edadDias: 90 }];\nconst reglas = [{ prioridad: 2, tagStatus: \"any\" as const, tipo: \"sinceImagePushed\" as const, numero: 30 }, { prioridad: 1, tagStatus: \"tagged\" as const, prefijo: \"prod\", tipo: \"sinceImagePushed\" as const, numero: 365 }];\nassert.deepStrictEqual(imagenesAExpirar(imgs, reglas), [\"b\"]);"
+          }
+        },
+        {
+          "name": "imageCountMoreThan conserva las más jóvenes",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const imgs = [{ id: \"u1\", tags: [], edadDias: 5 }, { id: \"u2\", tags: [], edadDias: 10 }, { id: \"u3\", tags: [], edadDias: 20 }, { id: \"u4\", tags: [], edadDias: 1 }];\nassert.deepStrictEqual(imagenesAExpirar(imgs, [{ prioridad: 1, tagStatus: \"untagged\" as const, tipo: \"imageCountMoreThan\" as const, numero: 2 }]), [\"u2\", \"u3\"]);"
+          }
+        },
+        {
+          "name": "una imagen la expira una sola regla y sin reglas no se expira nada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const imgs = [{ id: \"x\", tags: [\"v1\"], edadDias: 100 }];\nassert.deepStrictEqual(imagenesAExpirar(imgs, []), []);\nassert.deepStrictEqual(imagenesAExpirar(imgs, [{ prioridad: 1, tagStatus: \"tagged\" as const, tipo: \"sinceImagePushed\" as const, numero: 30 }, { prioridad: 2, tagStatus: \"any\" as const, tipo: \"sinceImagePushed\" as const, numero: 10 }]), [\"x\"]);"
+          }
+        },
+        {
+          "name": "las imágenes sin etiquetas no cumplen una regla con etiquetas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const imgs = [{ id: \"s\", tags: [], edadDias: 100 }, { id: \"t\", tags: [\"prod-9\"], edadDias: 100 }];\nassert.deepStrictEqual(imagenesAExpirar(imgs, [{ prioridad: 1, tagStatus: \"tagged\" as const, prefijo: \"prod\", tipo: \"sinceImagePushed\" as const, numero: 30 }]), [\"t\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-5-debug-02",
+      "title": "La política de ciclo de vida que borra imágenes protegidas por otra regla",
+      "statement": "La función `imagenesAExpirar` simula una política de ciclo de vida de ECR. Recibe `imagenes` (con `id`, `tags` y `edadDias`) y `reglas` (con `prioridad`, `tagStatus`, un `prefijo` opcional, `tipo` y `numero`). Las auxiliares `cumpleEtiquetas` y `seleccionadas` son correctas: la primera dice si una imagen cumple los requisitos de etiquetas de una regla y la segunda elige qué candidatas expira (`sinceImagePushed` expira las de más de `numero` días; `imageCountMoreThan` conserva las `numero` más jóvenes). Las reglas se aplican por prioridad (el número menor primero), una imagen la expira una regla o ninguna y una imagen que cumple los requisitos de etiquetas de una regla de mayor prioridad no puede ser expirada por una de menor prioridad, aunque la regla de mayor prioridad no la expire. Devuelve los `id` expirados en el orden de entrada. Hoy cada regla actúa por su cuenta. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "ciclo de vida",
+        "prioridad de reglas",
+        "ECR"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Guía de la cadena de suministro de contenedores con ECR (borrador generado por un asistente)\nEscenario: una canalización construye imágenes, las sube a ECR, las escanea, las firma y las despliega en dos cuentas.\n1. Con el escaneo mejorado se puede iniciar un escaneo manual de una imagen concreta.\n2. Con el escaneo básico, una imagen se analiza como máximo una vez cada 24 horas, incluido el escaneo al subirla.\n3. Con la inmutabilidad activada, subir una etiqueta que ya existe devuelve ImageTagAlreadyExistsException.\n4. La inmutabilidad de etiquetas solo protege la etiqueta latest.\n5. La replicación entre cuentas exige una política de permisos del registro en la cuenta de origen.\n6. La firma administrada firma las imágenes al subirlas con un perfil de AWS Signer, y quien sube necesita signer:SignPayload.\n7. Una imagen firmada en ECR se verifica automáticamente en cualquier servicio que la ejecute."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Escaneo manual con el mejorado",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: con el escaneo mejorado no se admiten escaneos manuales; la frecuencia es al subir o continua según los filtros."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Una vez cada 24 horas en el básico",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: una imagen se escanea una vez cada 24 horas, incluido el escaneo inicial al subirla si está configurado."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "ImageTagAlreadyExistsException",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: con la inmutabilidad activada, subir una etiqueta existente devuelve esa excepción."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Inmutabilidad solo en latest",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la inmutabilidad afecta a todas las etiquetas del repositorio, con la salvedad de las exclusiones que se definan."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Política en la cuenta de origen",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la política de permisos del registro va en la cuenta de destino; el origen solo configura las reglas de replicación."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Firma administrada y signer:SignPayload",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la firma administrada usa un perfil de Signer y quien sube necesita signer:SignPayload además de los permisos de ECR."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Verificación automática en todo servicio",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la verificación la hacen EKS de forma nativa, una función de Lambda en los ganchos de ECS o la CLI de Notation; no es automática en todos los servicios."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-1-5-auditoria-01",
+      "title": "Auditar una guía de imágenes, escaneo y firma generada por IA",
+      "statement": "Un asistente de IA redactó esta guía sobre la cadena de suministro de contenedores en ECR. Audítala contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si la guía se acepta, se corrige o se descarta.",
+      "concepts": [
+        "escaneo",
+        "inmutabilidad",
+        "firma de imágenes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Escaneo mejorado con Amazon Inspector y un filtro de escaneo continuo para esos repositorios",
+            "explanation": "Es la correcta: cubre paquetes de lenguajes y reevalúa al aparecer CVE nuevos."
+          },
+          {
+            "id": "b",
+            "text": "Escaneo básico con un filtro de escaneo al subir para esos repositorios",
+            "explanation": "Descartada: solo analiza el sistema operativo y una vez, al subir."
+          },
+          {
+            "id": "c",
+            "text": "Escaneo básico con un escaneo manual semanal lanzado por una persona",
+            "explanation": "Descartada: no cubre paquetes de lenguajes y depende de una acción manual."
+          },
+          {
+            "id": "d",
+            "text": "Escaneo mejorado con un filtro solo de escaneo al subir",
+            "explanation": "Descartada: analiza al subir, pero no reevalúa las imágenes ante CVE nuevos."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-01",
+      "title": "Vulnerabilidades de paquetes npm y avisos de nuevos CVE sin volver a subir la imagen",
+      "statement": "Un equipo guarda imágenes de Node.js en ECR. Exige detectar vulnerabilidades tanto del sistema operativo como de los paquetes npm y que, cuando se publique un CVE nuevo que afecte a una imagen ya subida, se genere un aviso sin volver a subirla. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "escaneo mejorado",
+        "escaneo continuo",
+        "Inspector"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Repositorio mutable, sin exclusiones, y confiar en la disciplina del equipo",
+            "explanation": "Descartada: una etiqueta de commit podría sobrescribirse, que se prohíbe."
+          },
+          {
+            "id": "b",
+            "text": "Repositorio con inmutabilidad y sin exclusiones",
+            "explanation": "Descartada: la promoción a stable fallaría con ImageTagAlreadyExistsException."
+          },
+          {
+            "id": "c",
+            "text": "Repositorio mutable con una exclusión para la etiqueta stable",
+            "explanation": "Descartada: dejaría stable protegida y sin poder actualizarse, lo contrario."
+          },
+          {
+            "id": "d",
+            "text": "Repositorio con inmutabilidad y una exclusión para la etiqueta stable",
+            "explanation": "Es la correcta: protege las etiquetas de commit y deja stable actualizable."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-02",
+      "title": "Etiquetas por commit que no se sobrescriben y una etiqueta estable que se promueve",
+      "statement": "Una canalización sube a ECR imágenes con la etiqueta del commit y, tras las pruebas, promueve una a la etiqueta stable. El equipo exige que ninguna etiqueta de commit pueda sobrescribirse nunca, pero que stable siga pudiendo actualizarse en cada promoción. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "inmutabilidad",
+        "exclusión de etiquetas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Firma manual con Notation y el complemento de Signer instalados en cada compilación",
+            "explanation": "Descartada: obliga a instalar herramientas en cada compilación."
+          },
+          {
+            "id": "b",
+            "text": "Firma administrada con una regla sin filtro de repositorios",
+            "explanation": "Descartada: firmaría también las imágenes de otros repositorios."
+          },
+          {
+            "id": "c",
+            "text": "Firma administrada con un perfil de Signer, un filtro prod/* y signer:SignPayload en el rol que sube",
+            "explanation": "Es la correcta: firma al subir, solo en prod/ y sin herramientas en la compilación."
+          },
+          {
+            "id": "d",
+            "text": "Firma administrada con el filtro prod/*, pero sin signer:SignPayload en el rol",
+            "explanation": "Descartada: sin ese permiso el rol no puede generar la firma."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-03",
+      "title": "Firmar solo las imágenes de producción sin instalar herramientas en la compilación",
+      "statement": "Un equipo exige que toda imagen que se suba a los repositorios cuyo nombre empieza por prod/ quede firmada de forma automática, que las imágenes de otros repositorios no se firmen y que las compilaciones no instalen herramientas de firma. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "firma administrada",
+        "AWS Signer",
+        "signer:SignPayload"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El escaneo mejorado de ECR con un filtro continuo sobre el repositorio",
+            "explanation": "Descartada: detecta vulnerabilidades, pero no comprueba la firma."
+          },
+          {
+            "id": "b",
+            "text": "Una función de Lambda en los ganchos del ciclo de vida del servicio que verifique la firma",
+            "explanation": "Es la correcta: valida la firma antes de que el servicio empiece a funcionar."
+          },
+          {
+            "id": "c",
+            "text": "La inmutabilidad de etiquetas en el repositorio de la imagen",
+            "explanation": "Descartada: impide sobrescribir etiquetas, pero no verifica el origen."
+          },
+          {
+            "id": "d",
+            "text": "Verificar con la CLI de Notation en un portátil antes de cada despliegue",
+            "explanation": "Descartada: es una verificación manual, que el enunciado excluye."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-04",
+      "title": "Que ECS no arranque un servicio con una imagen sin firma válida",
+      "statement": "Un servicio de Amazon ECS despliega imágenes firmadas con AWS Signer. El equipo exige que cada despliegue verifique la firma de la imagen antes de que el servicio empiece a funcionar y que ninguna persona tenga que comprobarlo a mano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "verificación de firmas",
+        "ganchos de ciclo de vida",
+        "Lambda"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una regla de replicación en el registro de A y, en B, una política de permisos del registro con ecr:ReplicateImage y ecr:CreateRepository",
+            "explanation": "Es la correcta: replica y crea los repositorios del destino sin intervención."
+          },
+          {
+            "id": "b",
+            "text": "Una regla de replicación en A y una política de permisos del registro solo en la cuenta A",
+            "explanation": "Descartada: el destino es quien debe conceder el permiso, no el origen."
+          },
+          {
+            "id": "c",
+            "text": "Una regla de replicación en A y en B una política con solo ecr:ReplicateImage",
+            "explanation": "Descartada: sin ecr:CreateRepository los repositorios tendrían que crearse a mano."
+          },
+          {
+            "id": "d",
+            "text": "Un guion que haga docker pull y docker push de cada imagen entre las dos cuentas",
+            "explanation": "Descartada: no es automático ni nativo de ECR."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-05",
+      "title": "Replicar imágenes a otra cuenta y Región creando los repositorios solos",
+      "statement": "Una empresa debe replicar automáticamente las imágenes de un repositorio de la cuenta A en us-east-1 hacia la cuenta B en eu-west-1 para recuperación ante desastres. Los repositorios no existen aún en B y nadie debe crearlos a mano. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "replicación",
+        "política de permisos del registro",
+        "ecr:CreateRepository"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una regla de caché de extracción hacia Docker Hub sin credenciales",
+            "explanation": "Descartada: Docker Hub exige un secreto para autenticarse."
+          },
+          {
+            "id": "b",
+            "text": "La regla con las credenciales como variable de texto plano del proyecto de CodeBuild",
+            "explanation": "Descartada: deja las credenciales en texto plano, que se prohíbe."
+          },
+          {
+            "id": "c",
+            "text": "La regla con el secreto, pero con repositorios de caché inmutables",
+            "explanation": "Descartada: con etiquetas inmutables ECR no podría actualizar la imagen."
+          },
+          {
+            "id": "d",
+            "text": "Una regla de caché de extracción hacia Docker Hub con las credenciales en un secreto de Secrets Manager y repositorios mutables",
+            "explanation": "Es la correcta: autentica con el secreto y permite refrescar la imagen."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-06",
+      "title": "Imágenes base de Docker Hub servidas desde ECR con refresco automático",
+      "statement": "Un equipo quiere que sus compilaciones obtengan las imágenes base de Docker Hub a través de su registro privado de ECR. Docker Hub exige autenticación, las credenciales no pueden guardarse en texto plano y las imágenes en caché deben refrescarse solas cuando cambie la etiqueta de origen. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "pull through cache",
+        "Secrets Manager",
+        "mutabilidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Las imágenes se expiran en las 24 horas siguientes a cumplir el criterio",
+            "explanation": "Cumple: es el plazo en que se aplica la política."
+          },
+          {
+            "id": "b",
+            "text": "Una regla puede usar tagPatternList y tagPrefixList a la vez",
+            "explanation": "No cumple: una regla admite una de las dos listas, no ambas."
+          },
+          {
+            "id": "c",
+            "text": "Un número de prioridad menor significa mayor prioridad",
+            "explanation": "Cumple: la regla de prioridad 1 prevalece sobre la de prioridad 2."
+          },
+          {
+            "id": "d",
+            "text": "Una imagen de una lista de manifiestos puede expirarse sin tocar la lista",
+            "explanation": "No cumple: no puede expirarse sin eliminar antes la lista."
+          },
+          {
+            "id": "e",
+            "text": "Una imagen puede ser expirada por varias reglas a la vez",
+            "explanation": "No cumple: una imagen la expira exactamente una regla o ninguna."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-07",
+      "title": "Dos hechos sobre las políticas de ciclo de vida de ECR",
+      "statement": "Un equipo limpia un repositorio de ECR con una política de ciclo de vida que combina una regla para las imágenes de producción y otra general. Antes de aplicarla quiere saber qué garantías ofrece la evaluación y qué restricciones tiene. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "ciclo de vida",
+        "prioridad",
+        "vista previa"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La firma administrada admite una sola regla de firma por registro",
+            "explanation": "No cumple: admite hasta 10 reglas por registro."
+          },
+          {
+            "id": "b",
+            "text": "Con el escaneo mejorado se pueden lanzar escaneos manuales",
+            "explanation": "No cumple: el escaneo mejorado no admite escaneos manuales."
+          },
+          {
+            "id": "c",
+            "text": "Cada firma almacenada cuenta como un artefacto contra la cuota de imágenes por repositorio",
+            "explanation": "Cumple: las firmas ocupan cuota del repositorio."
+          },
+          {
+            "id": "d",
+            "text": "Con el escaneo básico una imagen se analiza como máximo una vez cada 24 horas",
+            "explanation": "Cumple: el límite incluye el escaneo al subir y los manuales."
+          },
+          {
+            "id": "e",
+            "text": "Cambiar de escaneo mejorado a básico conserva los resultados anteriores",
+            "explanation": "No cumple: los escaneos establecidos dejan de estar disponibles."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-5-quiz-08",
+      "title": "Dos hechos sobre el escaneo y la firma en ECR",
+      "statement": "Un equipo diseña la cadena de suministro de sus contenedores con escaneo y firma de imágenes en ECR y revisa los límites que le afectan antes de automatizar la canalización con firmas en cada subida. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "escaneo básico",
+        "cuota de imágenes",
+        "firma administrada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-1-5-reflexion-01",
+      "title": "Reflexión: qué debe cumplir una imagen para llegar a producción",
+      "statement": "Elige una aplicación en contenedores que conozcas y escribe un registro breve de decisión sobre cómo gestionarías sus imágenes en ECR, en 5 a 7 líneas:\n\n1) Decisión: qué tipo de escaneo y con qué filtros, qué política de etiquetas (inmutabilidad y exclusiones), cómo firmarías las imágenes y dónde se verificarían antes de ejecutarse.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, la etiqueta latest o el escaneo manual) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (los perfiles de Signer, las reglas de ciclo de vida, el coste de Amazon Inspector, la replicación a otras cuentas o Regiones).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Seguridad o Excelencia operativa) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, la decisión y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "cadena de suministro",
+        "escaneo",
+        "firma",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-enhanced.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-filters.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/managed-signing.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-signing-verification.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/replication.html",
+        "https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html",
+        "https://docs.aws.amazon.com/signer/latest/developerguide/Welcome.html",
+        "https://docs.aws.amazon.com/inspector/latest/user/what-is-inspector.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
