@@ -1,0 +1,1425 @@
+{
+  "code": "AWS-U6.2.4",
+  "lessons": [
+    {
+      "slug": "aws-u6-2-4-datos-nativos-consistencia-y-activo-activo",
+      "title": "Datos para arquitecturas nativas: persistencia políglota, consistencia y activo-activo multi-región",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-guia-de-decision-bases-de-datos",
+          "order": 0,
+          "note": "Guía de decisión de bases de datos: modelos de datos, servicios y cuándo encaja cada uno."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-consistencia-de-lectura",
+          "order": 1,
+          "note": "Consistencia de lectura: eventual por defecto, fuerte solo en tablas e índices locales."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-tablas-globales-como-funcionan",
+          "order": 2,
+          "note": "Tablas globales: modos MREC y MRSC, testigo, conflictos y RPO."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-indices",
+          "order": 3,
+          "note": "Índices secundarios globales y locales."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-query",
+          "order": 4,
+          "note": "Query: condición de clave sobre tabla o índice."
+        },
+        {
+          "resourceSlug": "aws-aurora-dsql-que-es",
+          "order": 5,
+          "note": "Aurora DSQL: base relacional distribuida, activo-activo y fuertemente consistente."
+        },
+        {
+          "resourceSlug": "aws-aurora-global-database",
+          "order": 6,
+          "note": "Aurora Global Database: clúster primario y secundarios de solo lectura en otras Regiones."
+        },
+        {
+          "resourceSlug": "aws-aurora-escritura-reenviada",
+          "order": 7,
+          "note": "Reenvío de escrituras: el secundario reenvía las escrituras al primario."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-dominio-1",
+          "order": 8,
+          "note": "Guía de SAP-C03, dominio 1: tarea 1.5 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-guia-de-examen",
+          "order": 9,
+          "note": "Guía de SAP-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Los datos son la parte de una arquitectura nativa de la nube que más cuesta cambiar después, y la consistencia es donde chocan los requisitos: cuanto más fuerte se exige entre Regiones, más se espera a otra Región y más depende la escritura de que haya quórum. Un arquitecto profesional elige cada almacén por su patrón de acceso (persistencia políglota), sabe en qué lecturas de DynamoDB puede pedir consistencia fuerte y decide, con un RPO y una latencia concretos, entre MREC, MRSC, Aurora Global Database y Aurora DSQL. En el examen SAP-C03, dominio 1, tarea 1.5 (determinar la solución de almacenamiento y datos óptima), cada enunciado fija restricciones de consistencia, de latencia, de recuperación y de operación, y cada opción incumple al menos una. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las opciones frente a frente",
+          "items": [
+            "Persistencia políglota: más de 15 bases de datos con modelos distintos; se elige por patrón de acceso, escala y consistencia, a cambio de operar más sistemas.",
+            "Lecturas en DynamoDB: eventual por defecto (la mitad de coste); fuerte con ConsistentRead solo en tablas e índices locales, nunca en índices globales ni flujos.",
+            "Tablas globales MREC: replicación asíncrona, RPO de unos segundos, última escritura gana por elemento, escritura local de baja latencia.",
+            "Tablas globales MRSC: replicación síncrona, RPO cero, lecturas fuertes en cualquier réplica, exactamente tres Regiones (con testigo opcional), más latencia.",
+            "Aurora Global Database: un primario que escribe y hasta 10 secundarios de solo lectura, replicación normalmente inferior a un segundo, extensiones de PostgreSQL.",
+            "Aurora DSQL: relacional distribuido y sin servidores, activo-activo con consistencia fuerte, PostgreSQL sin sus extensiones, control de concurrencia optimista."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Persistencia políglota: cada dato en el almacén que su patrón pide",
+          "text": "Un carrito que se lee por usuario, un pedido con transacciones relacionales y un índice de búsqueda semántica no piden lo mismo. La guía de decisión de AWS lista modelos relacional, clave-valor, documento, en memoria, grafo, series temporales, vectorial y de columnas anchas, y distingue dos sentidos de «sin servidores»: sin instancias que operar (DynamoDB, Aurora DSQL) o capacidad que escala sola en un clúster que sigues operando (Aurora Serverless v2). Elegir varios almacenes optimiza cada uno, pero multiplica lo que hay que asegurar, respaldar y vigilar, y obliga a decidir quién es la fuente de verdad de un dato duplicado."
+        },
+        {
+          "type": "paragraph",
+          "title": "Consistencia de lectura en DynamoDB: dónde se puede ser fuerte",
+          "text": "DynamoDB ofrece aislamiento de lectura confirmada y dos modos de lectura: eventual (predeterminada, la mitad de coste) y fuerte, que se pide con ConsistentRead en GetItem, Query o Scan. La lectura fuerte solo existe sobre tablas e índices locales; un índice global y un flujo son siempre eventuales. De ahí una regla de diseño: los patrones que deben ver su propia escritura se resuelven en la tabla o en un índice local, y los índices globales se reservan para búsquedas que toleran un retraso. Subir capacidad o añadir reintentos no cambia el modelo de consistencia."
+        },
+        {
+          "type": "paragraph",
+          "title": "Activo-activo entre Regiones: qué se cede en cada opción",
+          "text": "MREC deja escribir en cualquier Región con baja latencia y replica de forma asíncrona (RPO de unos segundos); si dos Regiones modifican el mismo elemento, gana la última escritura, y una lectura fuerte solo es la última si el elemento se escribió en esa Región. MRSC replica de forma síncrona a otra Región antes de confirmar (RPO cero, lecturas fuertes en cualquier réplica) con tres Regiones exactas y más latencia; el modo no se cambia tras crear la tabla. Aurora Global Database mantiene un único primario que escribe (con reenvío de escrituras, el secundario reenvía al primario) y ofrece switchover sin pérdida de datos y failover con posible pérdida. Aurora DSQL permite escribir en las dos Regiones peer con consistencia fuerte y 99,999 %, a cambio de un subconjunto de PostgreSQL y de reintentar las transacciones en conflicto."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: registro de pedidos de una tienda con clientes en tres Regiones",
+          "text": "Una tienda guarda pedidos y exige que un cliente vea su pedido nada más escribirlo y que una caída regional no pierda pedidos confirmados. Paso 1: el dato es clave-valor con acceso por cliente, así que DynamoDB. Paso 2: RPO cero y lectura fuerte en cualquier Región imponen MRSC con dos réplicas y un testigo, y se acepta la mayor latencia de escritura. Paso 3: los patrones que deben ver su escritura (pedidos de un cliente, un pedido, pedidos desde una fecha) se resuelven en la tabla y en un índice local con ConsistentRead; la búsqueda por estado, que tolera retraso, va a un índice global. Paso 4: se vigila el comportamiento ante la caída de una Región con pruebas de conmutación. Compensación aceptada: latencia de escritura entre Regiones y dependencia de tres Regiones, a cambio de RPO cero."
+        },
+        {
+          "type": "code",
+          "title": "Un modelo de tabla con la lectura fuerte en un índice local y la búsqueda eventual en un índice global (nombres ficticios)",
+          "language": "typescript",
+          "code": "export const tabla = {\n  partitionKey: \"clienteId\",\n  sortKey: \"pedidoId\",\n  lsis: [\n    { name: \"FechaIndex\", sortKey: \"fecha\", projection: { type: \"INCLUDE\", attributes: [\"total\"] } },\n  ],\n  gsis: [\n    { name: \"EstadoFechaIndex\", partitionKey: \"estado\", sortKey: \"fecha\", projection: { type: \"INCLUDE\", attributes: [\"clienteId\"] } },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Decisión de datos multirregión según RPO y modelo",
+          "code": "flowchart TD\n  A[\"Datos con usuarios en varias Regiones\"] --> B{\"Modelo\"}\n  B -->|\"Clave-valor\"| C{\"RPO cero y lectura fuerte global\"}\n  C -->|\"Si\"| D[\"DynamoDB MRSC: tres Regiones, mayor latencia\"]\n  C -->|\"No\"| E[\"DynamoDB MREC: escritura local, RPO de segundos\"]\n  B -->|\"Relacional\"| F{\"Escritura en varias Regiones\"}\n  F -->|\"Si\"| G[\"Aurora DSQL: activo-activo\"]\n  F -->|\"No, con extensiones\"| H[\"Aurora Global Database: un primario\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: MREC con ConsistentRead no es consistencia fuerte entre Regiones",
+          "text": "El enunciado exige RPO cero y que una lectura fuerte devuelva siempre lo último desde cualquier Región. Una opción propone una tabla global MREC con ConsistentRead activado, que suena a consistencia fuerte. Comprueba el alcance: en MREC la lectura fuerte solo es la última si el elemento se escribió en esa Región, y el RPO es el retraso de réplica; solo MRSC (o Aurora DSQL, si es relacional) cumple las dos restricciones."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: pedir lectura fuerte sobre un índice global",
+          "text": "Causa: suponer que ConsistentRead funciona en cualquier consulta de DynamoDB. Consecuencia: los índices globales y los flujos solo admiten lecturas eventuales, así que la aplicación no ve su propia escritura. Solución: resuelve los patrones que exigen lectura fuerte en la tabla o en un índice local, y deja los índices globales para búsquedas tolerantes."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: elegir MRSC con dos Regiones o con cuatro",
+          "text": "Causa: olvidar que MRSC exige exactamente tres Regiones. Consecuencia: el despliegue es inválido: dos réplicas necesitan un testigo y tres réplicas no admiten testigo. Solución: usa tres réplicas, o dos réplicas y un testigo en una tercera Región."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: esperar escritura multirregión de Aurora Global Database",
+          "text": "Causa: confundir los secundarios con réplicas que aceptan escrituras propias. Consecuencia: solo el primario escribe; el reenvío de escrituras añade la latencia de ir al primario y la caída de su Región exige un failover. Solución: si hacen falta escrituras simultáneas en dos Regiones con consistencia fuerte, evalúa Aurora DSQL (o MREC si el dato es clave-valor y tolera conflictos)."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir almacenes de datos por patrón de acceso y decidir entre MREC, MRSC, Aurora Global Database y Aurora DSQL según RPO, consistencia y latencia, y defender por escrito la compensación aceptada. Esta unidad prepara el examen SAP-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la restricción del enunciado que lo justifica. Explica con tus palabras el diagrama «Decisión de datos multirregión según RPO y modelo». Después responde: ¿por qué un índice global no sirve para un patrón que debe ver su propia escritura?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La tabla global que ignora la lectura fuerte entre Regiones» y después el laboratorio guiado «Pedidos en una tabla global»: usa el arnés para validar la tabla y comprobar en qué índice se resuelve cada patrón. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Inventario por almacén». Decide qué patrones piden lectura fuerte (tabla o índice local) y cuál tolera un índice global. Criterio de paso: las pruebas pasan y justificas cada índice con las páginas oficiales de DynamoDB."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una lectura no ve su propia escritura, comprueba si se resuelve en un índice global o en un flujo. Cuando un diseño multirregión no cumple el RPO, mira el modo (MREC o MRSC) y las Regiones. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: dónde se admite ConsistentRead, qué garantiza MREC y qué MRSC, cuántas Regiones exige MRSC y quién escribe en una base global de Aurora. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: el sistema pasa de tres Regiones en tres continentes a dos Regiones a 20 ms entre sí y el RPO exigido baja de segundos a cero. Decide qué cambia (modo, testigo, latencia de escritura) y qué pierdes. Pregunta de cierre: un compañero propone MREC y «resolver los conflictos en la aplicación»; ¿qué ganas, qué pierdes y cuándo lo aceptas en tu ADR?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "AWS ofrece más de 15 bases de datos con modelos relacional, clave-valor, documento, en memoria, grafo, series temporales, vectorial y de columnas anchas. Se elige cada una según el patrón de acceso, la escala y la consistencia del dato. Cuesta más sistemas que operar, asegurar y respaldar, y los datos duplicados entre ellos pueden divergir."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-4-tarjeta-01",
+      "title": "Tarjeta: persistencia políglota",
+      "statement": "¿Qué significa elegir varias bases de datos y qué cuesta?",
+      "concepts": [
+        "persistencia políglota",
+        "patrón de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La lectura eventual es la predeterminada y cuesta la mitad. La fuerte se pide con ConsistentRead en GetItem, Query o Scan, pero solo sobre tablas e índices locales (LSI). Las lecturas de un índice global (GSI) y de un flujo son siempre eventuales. DynamoDB ofrece aislamiento de lectura confirmada."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-4-tarjeta-02",
+      "title": "Tarjeta: consistencia de lectura en DynamoDB",
+      "statement": "¿Dónde se pueden hacer lecturas fuertemente consistentes?",
+      "concepts": [
+        "ConsistentRead",
+        "GSI",
+        "LSI"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es el modo predeterminado: las escrituras se replican de forma asíncrona, normalmente en menos de un segundo, y el RPO es el retraso de réplica (unos segundos). Si se modifica el mismo elemento en dos Regiones, gana la última escritura por marca de tiempo interna. Una lectura fuerte solo es la última si el elemento se escribió en esa Región."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-4-tarjeta-03",
+      "title": "Tarjeta: tablas globales MREC",
+      "statement": "¿Qué garantiza el modo MREC de una tabla global?",
+      "concepts": [
+        "MREC",
+        "última escritura gana"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Replica de forma síncrona a otra Región antes de confirmar: RPO cero y lecturas fuertes que devuelven siempre lo último en cualquier réplica. Exige exactamente tres Regiones (tres réplicas, o dos réplicas y un testigo que no admite lecturas ni escrituras). Las escrituras y lecturas fuertes tienen más latencia y el modo no se cambia después de crear la tabla."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-4-tarjeta-04",
+      "title": "Tarjeta: tablas globales MRSC",
+      "statement": "¿Qué exige y qué ofrece el modo MRSC?",
+      "concepts": [
+        "MRSC",
+        "testigo",
+        "RPO cero"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Un clúster primario, en una Región, recibe todas las escrituras; hasta 10 secundarios de solo lectura en otras Regiones replican con latencia normalmente inferior a un segundo. Con reenvío de escrituras, un secundario reenvía las suyas al primario. El switchover planificado no pierde datos; el failover tras una caída de Región sí puede perder los últimos cambios."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-4-tarjeta-05",
+      "title": "Tarjeta: Aurora Global Database",
+      "statement": "¿Cómo funciona una base global de Aurora?",
+      "concepts": [
+        "Aurora Global Database",
+        "reenvío de escrituras"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Base relacional distribuida sin servidores, compatible con PostgreSQL, con transacciones ACID, aislamiento de instantánea y consistencia fuerte. Sus clústeres multirregión son activo-activo: dos puntos de enlace regionales con lecturas y escrituras simultáneas y una Región testigo; 99,999 % de disponibilidad. Usa control de concurrencia optimista: un conflicto devuelve un error al confirmar."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-4-tarjeta-06",
+      "title": "Tarjeta: Aurora DSQL",
+      "statement": "¿Cuándo encaja Aurora DSQL?",
+      "concepts": [
+        "Aurora DSQL",
+        "activo-activo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Más consistencia entre Regiones obliga a esperar a otra Región: sube la latencia de escritura y depende de que haya quórum. MREC gana latencia y sigue escribiendo en cualquier Región, pero acepta un RPO mayor que cero y conflictos. MRSC o DSQL dan RPO cero y lecturas coherentes, a cambio de latencia entre Regiones."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-4-tarjeta-07",
+      "title": "Tarjeta: consistencia frente a latencia y disponibilidad",
+      "statement": "¿Qué se cede al subir la consistencia entre Regiones?",
+      "concepts": [
+        "compensación",
+        "RPO",
+        "latencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Elige el modo de consistencia de una tabla global de DynamoDB.\n// MREC replica de forma asíncrona (RPO mayor que cero); MRSC replica de forma síncrona (RPO cero).\n// MRSC exige exactamente tres Regiones: tres réplicas, o dos réplicas y un testigo.\nexport interface Requisitos {\n  rpoCero: boolean;\n  lecturaFuerteEntreRegiones: boolean;\n  replicas: number;\n  testigo: boolean;\n}\nexport type Modo = \"MREC\" | \"MRSC\";\n\nexport function elegirModo(r: Requisitos): Modo {\n  if (r.rpoCero) {\n    return \"MRSC\";\n  }\n  return \"MREC\";\n}\n",
+      "solution": {
+        "code": "// Elige el modo de consistencia de una tabla global de DynamoDB.\n// MREC replica de forma asíncrona (RPO mayor que cero); MRSC replica de forma síncrona (RPO cero).\n// MRSC exige exactamente tres Regiones: tres réplicas, o dos réplicas y un testigo.\nexport interface Requisitos {\n  rpoCero: boolean;\n  lecturaFuerteEntreRegiones: boolean;\n  replicas: number;\n  testigo: boolean;\n}\nexport type Modo = \"MREC\" | \"MRSC\";\n\nexport function elegirModo(r: Requisitos): Modo {\n  if (r.rpoCero || r.lecturaFuerteEntreRegiones) {\n    const regiones = r.replicas + (r.testigo ? 1 : 0);\n    if (r.replicas < 2 || regiones !== 3) {\n      throw new Error(\"MRSC exige exactamente tres Regiones: tres réplicas o dos réplicas y un testigo\");\n    }\n    return \"MRSC\";\n  }\n  if (r.replicas < 2) {\n    throw new Error(\"Una tabla global necesita al menos dos réplicas\");\n  }\n  return \"MREC\";\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba un caso con lecturaFuerteEntreRegiones en true y rpoCero en false. ¿Qué modo devuelve? ¿Y un caso de MRSC con solo dos réplicas y sin testigo?"
+        },
+        {
+          "level": 2,
+          "text": "MRSC se necesita si se cumple cualquiera de los dos requisitos, y solo es válido con tres Regiones en total: réplicas más el testigo (si lo hay)."
+        },
+        {
+          "level": 3,
+          "text": "Calcula regiones = replicas + (testigo ? 1 : 0); si hace falta MRSC y replicas < 2 o regiones !== 3, lanza el error; si no, devuelve MRSC. En el otro caso exige al menos dos réplicas y devuelve MREC."
+        }
+      ],
+      "tests": [
+        {
+          "name": "una lectura fuerte entre Regiones exige MRSC aunque el RPO no sea cero",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(elegirModo({ rpoCero: false, lecturaFuerteEntreRegiones: true, replicas: 3, testigo: false }), \"MRSC\");"
+          }
+        },
+        {
+          "name": "MRSC con dos réplicas y sin testigo lanza el error de las tres Regiones",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.throws(() => elegirModo({ rpoCero: true, lecturaFuerteEntreRegiones: false, replicas: 2, testigo: false }), /tres Regiones/);"
+          }
+        },
+        {
+          "name": "dos réplicas y un testigo son válidos para MRSC",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(elegirModo({ rpoCero: true, lecturaFuerteEntreRegiones: true, replicas: 2, testigo: true }), \"MRSC\");"
+          }
+        },
+        {
+          "name": "tres réplicas y un testigo suman cuatro Regiones y no son válidos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.throws(() => elegirModo({ rpoCero: true, lecturaFuerteEntreRegiones: false, replicas: 3, testigo: true }), /tres Regiones/);"
+          }
+        },
+        {
+          "name": "sin RPO cero ni lectura fuerte se elige MREC, que necesita dos réplicas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(elegirModo({ rpoCero: false, lecturaFuerteEntreRegiones: false, replicas: 2, testigo: false }), \"MREC\");\nassert.throws(() => elegirModo({ rpoCero: false, lecturaFuerteEntreRegiones: false, replicas: 1, testigo: false }), /dos réplicas/);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u6-2-4-debug-01",
+      "title": "La tabla global que ignora la lectura fuerte entre Regiones",
+      "statement": "La función `elegirModo` decide el modo de consistencia de una tabla global de DynamoDB. Reglas: si el RPO debe ser cero o se exigen lecturas fuertes que devuelvan siempre lo último entre Regiones, hace falta MRSC, que exige exactamente tres Regiones (tres réplicas, o dos réplicas y un testigo) y si no se cumple debe lanzar un error cuyo mensaje contenga `tres Regiones`; en otro caso es MREC, que necesita al menos dos réplicas. Hoy solo mira el RPO y no valida las Regiones. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "MREC",
+        "MRSC",
+        "testigo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Pedidos de un cliente en una tabla global: hoy la clave es el identificador del pedido.\nexport const tabla = {\n  partitionKey: \"pedidoId\",\n  gsis: [\n    { name: \"ClienteFechaIndex\", partitionKey: \"clienteId\", sortKey: \"fecha\", projection: { type: \"ALL\" } },\n    { name: \"EstadoIndex\", partitionKey: \"estado\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n};\n",
+      "solution": {
+        "code": "// Pedidos de un cliente en una tabla global: el cliente como partición y el pedido como ordenación.\nexport const tabla = {\n  partitionKey: \"clienteId\",\n  sortKey: \"pedidoId\",\n  lsis: [\n    { name: \"FechaIndex\", sortKey: \"fecha\", projection: { type: \"INCLUDE\", attributes: [\"total\"] } },\n  ],\n  gsis: [\n    { name: \"EstadoFechaIndex\", partitionKey: \"estado\", sortKey: \"fecha\", projection: { type: \"INCLUDE\", attributes: [\"clienteId\"] } },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.dynamodb.validateTable(tabla) y aws.dynamodb.planAccessPatterns(tabla, patrones) con los cuatro patrones y lee los problemas. Fíjate en qué patrones devuelven operación nula y en cuáles se resuelven con un índice global."
+        },
+        {
+          "level": 2,
+          "text": "Con pedidoId como partición, ningún patrón por cliente se resuelve sobre la tabla. Si el cliente es la partición y el pedido la ordenación, (1) y (2) salen de la tabla; para (3) hace falta otra ordenación con la misma partición."
+        },
+        {
+          "level": 3,
+          "text": "Usa clienteId de partición y pedidoId de ordenación; añade un índice local con fecha que incluya total y un índice global con estado y fecha que incluya clienteId."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la tabla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.dynamodb.validateTable(tabla), []);"
+          }
+        },
+        {
+          "name": "ningún patrón se queda sin resolver con una consulta por clave",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"pedidosDeUnCliente\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }] },\n  { name: \"pedidoConcreto\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"pedidoId\", operator: \"=\" }] },\n  { name: \"pedidosDesdeUnaFecha\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"estado\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"clienteId\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.notStrictEqual(plan.operation, null, \"El patrón «\" + patrones[i].name + \"» solo se resolvería con un recorrido completo: \" + plan.problems.join(\" \"));\n});"
+          }
+        },
+        {
+          "name": "todos los atributos que piden los patrones están en la clave o en la proyección",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"pedidosDeUnCliente\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }] },\n  { name: \"pedidoConcreto\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"pedidoId\", operator: \"=\" }] },\n  { name: \"pedidosDesdeUnaFecha\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"estado\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"clienteId\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.deepStrictEqual(plan.problems, [], \"Problemas en «\" + patrones[i].name + \"»\");\n});"
+          }
+        },
+        {
+          "name": "los patrones con lectura fuerte se resuelven en la tabla o en un índice local",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"pedidosDeUnCliente\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }] },\n  { name: \"pedidoConcreto\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"pedidoId\", operator: \"=\" }] },\n  { name: \"pedidosDesdeUnaFecha\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"estado\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"clienteId\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst fuertes = [0, 1, 2];\nfor (const i of fuertes) {\n  const p = planes[i];\n  assert.notStrictEqual(p.operation, null, \"El patrón «\" + patrones[i].name + \"» no se resuelve con una consulta por clave\");\n  const enLocal = (tabla.lsis ?? []).some((l) => l.name === p.index);\n  assert.ok(p.index === null || enLocal, \"El patrón «\" + patrones[i].name + \"» exige lectura fuerte: debe resolverse en la tabla o en un índice local, no en un índice global\");\n}"
+          }
+        },
+        {
+          "name": "un pedido concreto se lee con la clave completa",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"pedidosDeUnCliente\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }] },\n  { name: \"pedidoConcreto\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"pedidoId\", operator: \"=\" }] },\n  { name: \"pedidosDesdeUnaFecha\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"estado\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"clienteId\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[1].operation, \"GetItem\");\nassert.strictEqual(planes[1].index, null);"
+          }
+        },
+        {
+          "name": "los pedidos por estado usan un índice global con estado como partición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"pedidosDeUnCliente\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }] },\n  { name: \"pedidoConcreto\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"pedidoId\", operator: \"=\" }] },\n  { name: \"pedidosDesdeUnaFecha\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"estado\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"clienteId\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[3].index);\nassert.ok(global, \"El patrón (4) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"estado\");"
+          }
+        },
+        {
+          "name": "ningún índice proyecta todos los atributos y todos los índices los usa algún patrón",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"pedidosDeUnCliente\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }] },\n  { name: \"pedidoConcreto\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"pedidoId\", operator: \"=\" }] },\n  { name: \"pedidosDesdeUnaFecha\", keyCondition: [{ attribute: \"clienteId\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"total\"] },\n  { name: \"pedidosPorEstado\", keyCondition: [{ attribute: \"estado\", operator: \"=\" }, { attribute: \"fecha\", operator: \">=\" }], requiredAttributes: [\"clienteId\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst indices = [...(tabla.gsis ?? []), ...(tabla.lsis ?? [])];\nassert.ok(indices.every((i) => i.projection.type !== \"ALL\"));\nconst usados = new Set(planes.map((p) => p.index));\nassert.ok(indices.every((i) => usados.has(i.name)));"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u6-2-4-lab-guiado-01",
+      "title": "Pedidos en una tabla global: lecturas fuertes en la tabla y búsquedas eventuales en un índice global",
+      "statement": "Una tienda guarda pedidos en una tabla global de DynamoDB que aún no está creada, por lo que puedes elegir su clave primaria. Debe resolver cuatro patrones con consultas por clave y ninguno con un recorrido completo (Scan): (1) los pedidos de un `clienteId`, (2) un pedido concreto de un cliente (`clienteId` y `pedidoId`), (3) los pedidos de un `clienteId` desde una `fecha` (`>=`), que debe devolver el atributo `total`, y (4) los pedidos de un `estado` desde una `fecha` (`>=`), que debe devolver `clienteId`. Los patrones (1), (2) y (3) exigen lectura fuertemente consistente tras una escritura, así que deben resolverse en la tabla o en un índice local, porque un índice global solo admite lecturas eventuales; el (4) admite lecturas eventuales y debe resolverse con un índice global. Ningún índice debe proyectar todos los atributos ni quedar sin usar. El código inicial exporta la tabla con defectos: corrígela con ayuda del arnés (`aws.dynamodb.validateTable` y `aws.dynamodb.planAccessPatterns`) sin cambiar el nombre del valor exportado (`export const tabla = { … }`). Recuerda: la forma del modelo de tabla y de los patrones (partitionKey, sortKey, gsis, lsis, projection; keyCondition con attribute y operator) es una convención del evaluador dynamodb; el arnés no evalúa la consistencia de lectura, que sale de las páginas oficiales.",
+      "concepts": [
+        "consistencia de lectura",
+        "LSI",
+        "GSI",
+        "patrón de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Inventario por almacén: el stock debe leerse con consistencia fuerte; la búsqueda por producto admite lecturas eventuales.\nexport const tabla = {\n  partitionKey: \"almacenId\",\n  sortKey: \"sku\",\n  lsis: [\n    { name: \"PocoStockIndex\", sortKey: \"sku\", projection: { type: \"KEYS_ONLY\" } },\n  ],\n  gsis: [\n    { name: \"SkuIndex\", partitionKey: \"sku\", projection: { type: \"ALL\" } },\n  ],\n};\n",
+      "solution": {
+        "code": "// Inventario por almacén: el stock debe leerse con consistencia fuerte; la búsqueda por producto admite lecturas eventuales.\nexport const tabla = {\n  partitionKey: \"almacenId\",\n  sortKey: \"sku\",\n  lsis: [\n    { name: \"PocoStockIndex\", sortKey: \"unidades\", projection: { type: \"INCLUDE\", attributes: [\"descripcion\"] } },\n    { name: \"ActualizadoIndex\", sortKey: \"actualizado\", projection: { type: \"INCLUDE\", attributes: [\"unidades\"] } },\n  ],\n  gsis: [\n    { name: \"SkuAlmacenIndex\", partitionKey: \"sku\", sortKey: \"almacenId\", projection: { type: \"INCLUDE\", attributes: [\"unidades\"] } },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la tabla es válida según el validador",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.dynamodb.validateTable(tabla), []);"
+          }
+        },
+        {
+          "name": "ningún patrón se queda sin resolver con una consulta por clave",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"productoEnAlmacen\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"sku\", operator: \"=\" }] },\n  { name: \"productosConPocoStock\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"unidades\", operator: \"<=\" }], requiredAttributes: [\"descripcion\"] },\n  { name: \"productosActualizados\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"actualizado\", operator: \">=\" }], requiredAttributes: [\"unidades\"] },\n  { name: \"almacenesDeUnProducto\", keyCondition: [{ attribute: \"sku\", operator: \"=\" }], requiredAttributes: [\"unidades\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.notStrictEqual(plan.operation, null, \"El patrón «\" + patrones[i].name + \"» solo se resolvería con un recorrido completo: \" + plan.problems.join(\" \"));\n});"
+          }
+        },
+        {
+          "name": "todos los atributos que piden los patrones están en la clave o en la proyección",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"productoEnAlmacen\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"sku\", operator: \"=\" }] },\n  { name: \"productosConPocoStock\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"unidades\", operator: \"<=\" }], requiredAttributes: [\"descripcion\"] },\n  { name: \"productosActualizados\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"actualizado\", operator: \">=\" }], requiredAttributes: [\"unidades\"] },\n  { name: \"almacenesDeUnProducto\", keyCondition: [{ attribute: \"sku\", operator: \"=\" }], requiredAttributes: [\"unidades\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nplanes.forEach((plan, i) => {\n  assert.deepStrictEqual(plan.problems, [], \"Problemas en «\" + patrones[i].name + \"»\");\n});"
+          }
+        },
+        {
+          "name": "un producto concreto se lee con la clave completa sobre la tabla",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"productoEnAlmacen\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"sku\", operator: \"=\" }] },\n  { name: \"productosConPocoStock\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"unidades\", operator: \"<=\" }], requiredAttributes: [\"descripcion\"] },\n  { name: \"productosActualizados\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"actualizado\", operator: \">=\" }], requiredAttributes: [\"unidades\"] },\n  { name: \"almacenesDeUnProducto\", keyCondition: [{ attribute: \"sku\", operator: \"=\" }], requiredAttributes: [\"unidades\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nassert.strictEqual(planes[0].operation, \"GetItem\");\nassert.strictEqual(planes[0].index, null);"
+          }
+        },
+        {
+          "name": "los patrones con lectura fuerte no usan un índice global",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"productoEnAlmacen\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"sku\", operator: \"=\" }] },\n  { name: \"productosConPocoStock\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"unidades\", operator: \"<=\" }], requiredAttributes: [\"descripcion\"] },\n  { name: \"productosActualizados\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"actualizado\", operator: \">=\" }], requiredAttributes: [\"unidades\"] },\n  { name: \"almacenesDeUnProducto\", keyCondition: [{ attribute: \"sku\", operator: \"=\" }], requiredAttributes: [\"unidades\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst fuertes = [0, 1, 2];\nfor (const i of fuertes) {\n  const p = planes[i];\n  assert.notStrictEqual(p.operation, null, \"El patrón «\" + patrones[i].name + \"» no se resuelve con una consulta por clave\");\n  const enLocal = (tabla.lsis ?? []).some((l) => l.name === p.index);\n  assert.ok(p.index === null || enLocal, \"El patrón «\" + patrones[i].name + \"» exige lectura fuerte: debe resolverse en la tabla o en un índice local, no en un índice global\");\n}"
+          }
+        },
+        {
+          "name": "los productos con pocas existencias usan un índice local con unidades como ordenación",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"productoEnAlmacen\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"sku\", operator: \"=\" }] },\n  { name: \"productosConPocoStock\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"unidades\", operator: \"<=\" }], requiredAttributes: [\"descripcion\"] },\n  { name: \"productosActualizados\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"actualizado\", operator: \">=\" }], requiredAttributes: [\"unidades\"] },\n  { name: \"almacenesDeUnProducto\", keyCondition: [{ attribute: \"sku\", operator: \"=\" }], requiredAttributes: [\"unidades\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst local = (tabla.lsis ?? []).find((i) => i.name === planes[1].index);\nassert.ok(local, \"El patrón (2) debe resolverse con un índice local\");\nassert.strictEqual(local.sortKey, \"unidades\");"
+          }
+        },
+        {
+          "name": "la búsqueda por producto usa un índice global con sku como partición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"productoEnAlmacen\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"sku\", operator: \"=\" }] },\n  { name: \"productosConPocoStock\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"unidades\", operator: \"<=\" }], requiredAttributes: [\"descripcion\"] },\n  { name: \"productosActualizados\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"actualizado\", operator: \">=\" }], requiredAttributes: [\"unidades\"] },\n  { name: \"almacenesDeUnProducto\", keyCondition: [{ attribute: \"sku\", operator: \"=\" }], requiredAttributes: [\"unidades\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst global = (tabla.gsis ?? []).find((i) => i.name === planes[3].index);\nassert.ok(global, \"El patrón (4) debe resolverse con un índice global\");\nassert.strictEqual(global.partitionKey, \"sku\");"
+          }
+        },
+        {
+          "name": "ningún índice proyecta todos los atributos y todos los índices los usa algún patrón",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const patrones = [\n  { name: \"productoEnAlmacen\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"sku\", operator: \"=\" }] },\n  { name: \"productosConPocoStock\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"unidades\", operator: \"<=\" }], requiredAttributes: [\"descripcion\"] },\n  { name: \"productosActualizados\", keyCondition: [{ attribute: \"almacenId\", operator: \"=\" }, { attribute: \"actualizado\", operator: \">=\" }], requiredAttributes: [\"unidades\"] },\n  { name: \"almacenesDeUnProducto\", keyCondition: [{ attribute: \"sku\", operator: \"=\" }], requiredAttributes: [\"unidades\"] },\n];\nconst planes = aws.dynamodb.planAccessPatterns(tabla, patrones);\nconst indices = [...(tabla.gsis ?? []), ...(tabla.lsis ?? [])];\nassert.ok(indices.every((i) => i.projection.type !== \"ALL\"));\nconst usados = new Set(planes.map((p) => p.index));\nassert.ok(indices.every((i) => usados.has(i.name)));"
+          }
+        },
+        {
+          "name": "la clave primaria de la tabla no ha cambiado",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.strictEqual(tabla.partitionKey, \"almacenId\");\nassert.strictEqual(tabla.sortKey, \"sku\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u6-2-4-lab-autonomo-01",
+      "title": "Inventario por almacén: dos índices locales para lecturas fuertes y un índice global para la búsqueda por producto",
+      "statement": "Un servicio guarda el inventario en una tabla de DynamoDB con clave primaria `almacenId` (partición) y `sku` (ordenación). Debe resolver cuatro patrones con consultas por clave y ninguno con un recorrido completo: (1) un producto concreto de un almacén (`almacenId` y `sku`), (2) los productos de un almacén con pocas existencias (`unidades` con `<=`), que debe devolver `descripcion`, (3) los productos de un almacén actualizados desde una marca (`actualizado` con `>=`), que debe devolver `unidades`, y (4) los almacenes que tienen un producto (`sku`), que debe devolver `unidades`. Los patrones (1), (2) y (3) exigen lectura fuerte, así que deben resolverse en la tabla o en índices locales; el (4) admite lecturas eventuales y debe usar un índice global. Ningún índice debe proyectar todos los atributos ni quedar sin usar, y la clave primaria no puede cambiar. Piensa qué exige la guía a la clave de ordenación de un índice local. El código inicial exporta la tabla con varios defectos: corrígelos sin cambiar el nombre del valor exportado (`export const tabla = { … }`). Recuerda: la forma del modelo es una convención del evaluador dynamodb; el arnés no evalúa la consistencia de lectura.",
+      "concepts": [
+        "LSI",
+        "GSI",
+        "consistencia de lectura",
+        "proyección"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un clúster de Aurora PostgreSQL con instancias aprovisionadas",
+            "explanation": "Descartada: obliga a dimensionar y parchear instancias."
+          },
+          {
+            "id": "b",
+            "text": "Una instancia de RDS para MySQL en Multi-AZ",
+            "explanation": "Descartada: obliga a dimensionar y parchear la instancia."
+          },
+          {
+            "id": "c",
+            "text": "Un clúster de ElastiCache como único almacén de los carritos",
+            "explanation": "Descartada: una caché no es el almacén duradero que exige el enunciado."
+          },
+          {
+            "id": "d",
+            "text": "Una tabla de DynamoDB en modo bajo demanda con el usuario como clave de partición",
+            "explanation": "Es la correcta: no hay instancias, escala con los picos y los datos son durables."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-01",
+      "title": "Carritos de la compra con picos y sin instancias que dimensionar",
+      "statement": "Una tienda guarda carritos de la compra que se leen y escriben siempre por el identificador del usuario, con picos de tráfico cien veces superiores a la media en las campañas. El equipo exige no provisionar, dimensionar ni parchear instancias y que los carritos sobrevivan a cualquier reinicio. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "persistencia políglota",
+        "DynamoDB",
+        "operación sin servidores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una base global de Aurora PostgreSQL con reenvío de escrituras",
+            "explanation": "Descartada: solo el clúster primario escribe y la caída exige failover."
+          },
+          {
+            "id": "b",
+            "text": "Una tabla global de DynamoDB en modo MREC",
+            "explanation": "Descartada: no es relacional ni compatible con PostgreSQL."
+          },
+          {
+            "id": "c",
+            "text": "Un clúster multirregión de Aurora DSQL con una Región testigo",
+            "explanation": "Es la correcta: es relacional, activo-activo, fuertemente consistente y sin servidores."
+          },
+          {
+            "id": "d",
+            "text": "RDS para PostgreSQL con una réplica de lectura entre Regiones",
+            "explanation": "Descartada: la réplica es de solo lectura y se promueve a mano."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-02",
+      "title": "SQL activo-activo en dos Regiones sin conmutación por error",
+      "statement": "Un sistema de pagos relacional, compatible con PostgreSQL, debe aceptar escrituras en dos Regiones al mismo tiempo, con lecturas fuertemente consistentes en ambas y sin que una caída de Región obligue a promover nada manualmente. El equipo no quiere gestionar instancias ni ventanas de mantenimiento. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Aurora DSQL",
+        "activo-activo",
+        "consistencia fuerte"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una tabla global MREC con ConsistentRead en las lecturas",
+            "explanation": "Descartada: MREC tiene un RPO mayor que cero y la lectura puede ser obsoleta."
+          },
+          {
+            "id": "b",
+            "text": "Una tabla global MRSC con dos réplicas y un testigo en una tercera Región",
+            "explanation": "Es la correcta: RPO cero y lecturas fuertes con tres Regiones, una de ellas testigo."
+          },
+          {
+            "id": "c",
+            "text": "Una tabla global MRSC con solo dos réplicas y sin testigo",
+            "explanation": "Descartada: MRSC exige exactamente tres Regiones."
+          },
+          {
+            "id": "d",
+            "text": "Una tabla de una Región con copias de seguridad en otra",
+            "explanation": "Descartada: una restauración no ofrece RPO cero ni lecturas en otra Región."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-03",
+      "title": "Un registro de transferencias que no puede perder ni una escritura",
+      "statement": "Un registro clave-valor de transferencias debe tolerar la caída de una Región sin perder ninguna escritura confirmada (RPO cero) y devolver siempre la última versión en una lectura fuerte desde cualquiera de las Regiones. El presupuesto solo admite dos réplicas completas, y la mayor latencia de escritura es aceptable. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "MRSC",
+        "RPO cero",
+        "testigo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una tabla global de DynamoDB en modo MREC con réplicas en las Regiones de los usuarios",
+            "explanation": "Es la correcta: escribe en local, replica de forma asíncrona y ofrece 99,999 %."
+          },
+          {
+            "id": "b",
+            "text": "Una tabla global MRSC con tres Regiones",
+            "explanation": "Descartada: las escrituras esperan a otra Región y suben de latencia."
+          },
+          {
+            "id": "c",
+            "text": "Una base global de Aurora con reenvío de escrituras",
+            "explanation": "Descartada: cada escritura viaja a la Región primaria y sube de latencia."
+          },
+          {
+            "id": "d",
+            "text": "Una tabla de DynamoDB en una sola Región",
+            "explanation": "Descartada: una sola Región no llega al SLA del 99,999 %."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-04",
+      "title": "Perfiles de usuario con escritura local rápida en cada Región",
+      "statement": "Una aplicación global guarda perfiles de usuario y cada Región debe escribir con la menor latencia posible, sin esperar a otra Región. Se tolera un RPO de unos segundos y que, si un perfil se edita a la vez en dos Regiones, prevalezca la última escritura; se exige un SLA de disponibilidad del 99,999 %. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "MREC",
+        "latencia",
+        "última escritura gana"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar ConsistentRead en la consulta al índice global",
+            "explanation": "Descartada: los índices globales no admiten lecturas fuertes."
+          },
+          {
+            "id": "b",
+            "text": "Aumentar la capacidad de lectura del índice global",
+            "explanation": "Descartada: la capacidad no cambia el modelo de consistencia."
+          },
+          {
+            "id": "c",
+            "text": "Leer los pedidos desde el flujo de DynamoDB",
+            "explanation": "Descartada: las lecturas de un flujo son siempre eventuales."
+          },
+          {
+            "id": "d",
+            "text": "Resolver el patrón en la tabla base o en un índice local, con ConsistentRead en true",
+            "explanation": "Es la correcta: solo tablas e índices locales admiten lecturas fuertes."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-05",
+      "title": "Una lectura tras una escritura que no ve el cambio en un índice global",
+      "statement": "Una aplicación escribe un pedido y, de inmediato, consulta los pedidos del cliente a través de un índice global, pero a veces no ve el pedido recién escrito. La lectura posterior a la escritura debe ser fuertemente consistente, y la solución no puede añadir esperas ni reintentos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "consistencia de lectura",
+        "GSI",
+        "LSI"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un clúster multirregión de Aurora DSQL",
+            "explanation": "Descartada: la guía de decisión asocia las extensiones como pgvector a Aurora PostgreSQL."
+          },
+          {
+            "id": "b",
+            "text": "Una tabla global de DynamoDB en modo MRSC",
+            "explanation": "Descartada: no es relacional ni admite pgvector."
+          },
+          {
+            "id": "c",
+            "text": "Una base global de Aurora PostgreSQL con secundarios en las otras Regiones y switchover",
+            "explanation": "Es la correcta: admite pgvector, replica en menos de un segundo y el switchover no pierde datos."
+          },
+          {
+            "id": "d",
+            "text": "Copias de seguridad entre Regiones restauradas a diario",
+            "explanation": "Descartada: no da lecturas de baja latencia ni replicación inferior a un segundo."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-06",
+      "title": "Una base relacional con pgvector y lectores cercanos en otras Regiones",
+      "statement": "Un producto de búsqueda semántica usa PostgreSQL con la extensión pgvector y escribe desde una sola Región. Debe servir lecturas de baja latencia en otras dos Regiones, con replicación normalmente inferior a un segundo, y poder trasladar la Región primaria sin pérdida de datos en una rotación planificada. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Aurora Global Database",
+        "extensiones de PostgreSQL",
+        "failover"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "En MREC, si un elemento se modifica a la vez en varias Regiones, prevalece la última escritura por marca de tiempo interna",
+            "explanation": "Cumple: es la resolución de conflictos documentada."
+          },
+          {
+            "id": "b",
+            "text": "En un testigo de MRSC se pueden leer y escribir elementos",
+            "explanation": "No cumple: un testigo no admite lecturas ni escrituras."
+          },
+          {
+            "id": "c",
+            "text": "Una lectura fuerte en MREC devuelve siempre la última versión, escrita en cualquier Región",
+            "explanation": "No cumple: solo es la última si se escribió en esa Región."
+          },
+          {
+            "id": "d",
+            "text": "El modo de consistencia se puede cambiar después de crear la tabla global",
+            "explanation": "No cumple: no se puede cambiar tras la creación."
+          },
+          {
+            "id": "e",
+            "text": "Una tabla MRSC debe tener exactamente tres Regiones: tres réplicas o dos réplicas y un testigo",
+            "explanation": "Cumple: es el requisito de despliegue de MRSC."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-07",
+      "title": "Dos hechos sobre los modos de las tablas globales de DynamoDB",
+      "statement": "Un comité de arquitectura revisa el diseño de una tabla global de DynamoDB que combina usuarios en tres continentes y un requisito de recuperación ante caídas regionales, y exige que cada afirmación del diseño se pueda citar de la documentación oficial. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "MREC",
+        "MRSC",
+        "testigo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Con el reenvío de escrituras, el secundario aplica la escritura sin pasar por el clúster primario",
+            "explanation": "No cumple: el secundario la reenvía al primario, que la ejecuta."
+          },
+          {
+            "id": "b",
+            "text": "Una base global de Aurora tiene un clúster primario que escribe y hasta 10 secundarios de solo lectura en otras Regiones",
+            "explanation": "Cumple: es la topología documentada."
+          },
+          {
+            "id": "c",
+            "text": "La replicación de una base global de Aurora suele tardar varios minutos",
+            "explanation": "No cumple: la latencia suele ser inferior a un segundo."
+          },
+          {
+            "id": "d",
+            "text": "Un clúster multirregión de Aurora DSQL ofrece dos puntos de enlace regionales con lecturas y escrituras simultáneas",
+            "explanation": "Cumple: es su diseño activo-activo."
+          },
+          {
+            "id": "e",
+            "text": "Aurora DSQL usa bloqueos pesimistas y los conflictos esperan hasta que se libera el bloqueo",
+            "explanation": "No cumple: usa control de concurrencia optimista y devuelve un error al confirmar."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.5",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-4-quiz-08",
+      "title": "Dos hechos sobre Aurora Global Database y Aurora DSQL",
+      "statement": "Un arquitecto compara Aurora Global Database con Aurora DSQL para una base relacional con usuarios en varias Regiones, y debe dejar por escrito qué hace cada opción con las escrituras y con la replicación antes de que el comité de arquitectura apruebe el presupuesto. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Aurora Global Database",
+        "Aurora DSQL",
+        "reenvío de escrituras"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u6-2-4-reflexion-01",
+      "title": "Reflexión (ADR): consistencia entre Regiones frente a latencia y disponibilidad",
+      "statement": "Elige un sistema con usuarios en más de una Región (un carrito, un registro de pagos, un inventario) y escribe un registro de decisión de arquitectura (ADR) breve, en 6 a 8 líneas. El conflicto de requisitos es este: consistencia fuerte entre Regiones (RPO cero y lecturas que siempre ven lo último) frente a latencia de escritura y disponibilidad (escribir en local sin esperar a otra Región).\n\n1) Contexto y decisión: qué datos manejas, qué almacén o almacenes eliges (persistencia políglota incluida) y, si usas DynamoDB, qué modo de tabla global (MREC o MRSC) o si prefieres Aurora Global Database o Aurora DSQL.\n\n2) Alternativa descartada: otra opción que parecía válida (por ejemplo, MRSC en un sistema que prioriza la latencia, o MREC en uno con RPO cero) y la restricción del enunciado que incumplía.\n\n3) Compensación explícita: qué cedes a cambio de lo que ganas (por ejemplo, latencia de escritura entre Regiones y dependencia de tres Regiones a cambio de RPO cero; o conflictos de última escritura y un RPO de segundos a cambio de escribir en local).\n\n4) Consecuencias y riesgo: qué deberá vigilar tu equipo (el retraso de réplica, los conflictos de escritura, qué patrones de lectura caen en índices globales y por eso son eventuales) y qué métrica o prueba te avisaría de que la decisión deja de ser válida.\n\n5) Evidencia: qué página oficial usarías para comprobar los límites citados.\n\nNo hay una única respuesta correcta: cuenta que el ADR nombre las dos fuerzas en conflicto, la compensación aceptada y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "ADR",
+        "RPO",
+        "MREC y MRSC"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/decision-guides/latest/databases-on-aws-how-to-choose/databases-on-aws-how-to-choose.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html",
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
