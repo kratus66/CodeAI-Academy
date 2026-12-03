@@ -1,0 +1,1427 @@
+{
+  "code": "AWS-U5.5.1",
+  "lessons": [
+    {
+      "slug": "aws-u5-5-1-eventos-de-operacion-eventbridge-sns-y-lambda",
+      "title": "Arquitecturas orientadas a eventos para operación: EventBridge, SNS y Lambda",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-eventbridge-reglas",
+          "order": 0,
+          "note": "Reglas de EventBridge: qué son y cómo seleccionan eventos."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-patrones-de-eventos",
+          "order": 1,
+          "note": "Patrones de eventos: solo cuentan los campos que menciona el patrón."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-destinos-de-reglas",
+          "order": 2,
+          "note": "Destinos de las reglas: servicios admitidos y permisos."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-archivo-y-reproduccion",
+          "order": 3,
+          "note": "Archivar y reproducir eventos: cuándo, dónde y cuántas veces."
+        },
+        {
+          "resourceSlug": "aws-eventbridge-eventos-entre-cuentas",
+          "order": 4,
+          "note": "Enviar y recibir eventos entre cuentas de AWS."
+        },
+        {
+          "resourceSlug": "aws-health-eventos-con-eventbridge",
+          "order": 5,
+          "note": "Eventos de AWS Health y cómo reaccionar a ellos con EventBridge."
+        },
+        {
+          "resourceSlug": "aws-sns-fanout",
+          "order": 6,
+          "note": "SNS con colas SQS: el patrón de difusión (fan-out)."
+        },
+        {
+          "resourceSlug": "aws-sns-reintentos-de-entrega",
+          "order": 7,
+          "note": "Reintentos de entrega de SNS: políticas por protocolo."
+        },
+        {
+          "resourceSlug": "aws-sns-colas-de-mensajes-fallidos",
+          "order": 8,
+          "note": "Colas de mensajes fallidos de las suscripciones de SNS."
+        },
+        {
+          "resourceSlug": "aws-sqs-colas-de-mensajes-fallidos",
+          "order": 9,
+          "note": "Colas de mensajes fallidos de SQS: política de redrive y retención."
+        },
+        {
+          "resourceSlug": "aws-lambda-invocacion-asincrona",
+          "order": 10,
+          "note": "Invocación asíncrona de Lambda: reintentos y cola interna."
+        },
+        {
+          "resourceSlug": "aws-lambda-registros-invocaciones-asincronas",
+          "order": 11,
+          "note": "Destinos y colas de mensajes fallidos de Lambda para invocaciones asíncronas."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-eventos-de-cloudwatch",
+          "order": 12,
+          "note": "Eventos de CodeDeploy: estados de despliegues e instancias."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-eventos",
+          "order": 13,
+          "note": "Eventos de CodePipeline: canalización, etapa y acción."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-5",
+          "order": 14,
+          "note": "Guía de DOP-C02, dominio 5: tareas 5.1 a 5.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 15,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Un equipo de DevOps profesional no mira paneles: construye canales por los que los eventos de operación llegan a quien debe actuar, y se asegura de que ninguno se pierda por el camino. Un cambio programado de AWS Health, un despliegue fallido o una canalización rota son eventos; una regla de EventBridge los selecciona, SNS los reparte, SQS los retiene y Lambda reacciona. Lo difícil son los bordes: qué cuenta ve cada evento, cuánto reintenta cada servicio, dónde acaba lo que no se entrega y qué se puede reproducir después. En el examen DOP-C02, dominio 5, tarea 5.1 (gestionar fuentes de eventos para procesar, notificar y actuar), cada enunciado fija restricciones de alcance, de pérdida de datos y de mantenimiento, y cada opción incumple una. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "AWS Health: entrega los eventos de forma duradera y al menos una vez; una regla solo ve los de su cuenta, y la vista organizativa cubre toda la organización.",
+            "Bus entre cuentas: el receptor concede el permiso (cuentas, organización o todas) y el emisor tiene una regla con el bus como destino; no se reenvía a una tercera cuenta.",
+            "Archivo y reproducción: un archivo por bus de origen, no retroactivo, con retención configurable; se reproduce solo hacia ese bus y hasta diez reproducciones activas.",
+            "SNS: política de entrega por protocolo (100 015 intentos en 23 días para Lambda y SQS; 50 en 6 horas para SMS, correo y móvil; HTTP/S personalizable hasta 3600 s).",
+            "DLQ de suscripción de SNS: cola SQS de la misma cuenta y Región; sin ella, el mensaje se descarta al agotarse la política.",
+            "DLQ de SQS: maxReceiveCount alto para no mover fallos transitorios, y retención mayor que la de la cola de origen.",
+            "Lambda asíncrona: un destino recibe solicitud y respuesta; una DLQ solo el contenido del evento; ninguno admite colas FIFO."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Fuentes y alcance de los eventos",
+          "text": "AWS Health entrega los eventos que afectan a tus recursos de forma duradera y al menos una vez; una regla de EventBridge solo recibe los de su propia cuenta, de modo que para toda una organización se usa la vista organizativa con un administrador delegado. Los eventos de CodeDeploy y CodePipeline siguen el mismo modelo: una notificación por cambio de estado del despliegue, de la instancia, de la canalización, de la etapa o de la acción, que se distinguen por su tipo de detalle. Para centralizar eventos entre cuentas, la receptora edita el permiso de su bus y cada emisora crea una regla con ese bus como destino; si el permiso se hereda de una organización, la emisora necesita un rol de IAM. Los eventos se cobran a la emisora como eventos personalizados y los que una cuenta recibe de otra no se reenvían a una tercera."
+        },
+        {
+          "type": "paragraph",
+          "title": "Archivar y reproducir para recuperarse",
+          "text": "Un archivo guarda los eventos de un único bus que coinciden con un patrón, el tiempo que elijas (por defecto, indefinidamente), pero solo desde que se crea: no es retroactivo. Para reprocesar, se reproduce un intervalo hacia el bus de origen, opcionalmente limitado a reglas concretas; EventBridge añade el campo replay-name para que los eventos reproducidos no vuelvan a archivarse y conviene esperar 10 minutos antes de reproducir. Hay como máximo diez reproducciones activas por cuenta y Región, reproducir no borra los eventos del archivo y las reproducciones se eliminan a los 90 días. Es la herramienta para corregir un consumidor y volver a procesar, no para recuperar lo que nunca se archivó."
+        },
+        {
+          "type": "paragraph",
+          "title": "Reintentos, DLQ y destinos: que nada se pierda",
+          "text": "SNS aplica una política de entrega por protocolo: para Lambda y SQS, hasta 100 015 intentos durante 23 días; para SMTP, SMS y móvil, 50 intentos en 6 horas; en HTTP/S se puede personalizar, pero el total no supera 3600 segundos. Al agotarse, descarta el mensaje salvo que la suscripción tenga una DLQ, que es una cola SQS de la misma cuenta y Región (FIFO para un tema FIFO); los errores del cliente no se reintentan. En SQS, la política de redrive fija maxReceiveCount y la retención de la DLQ debe superar la de la cola de origen, porque en las colas estándar la marca de entrada no cambia. En Lambda asíncrona, un destino (SQS o SNS estándar, S3 solo en fallo, otra función o un bus) guarda solicitud y respuesta, mientras que una DLQ guarda solo el evento; si el envío falla, aparece DestinationDeliveryFailures."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: avisos de operación de una organización con 60 cuentas",
+          "text": "Un equipo central quiere enterarse de los cambios programados de EC2 y de los despliegues fallidos de toda su organización. Paso 1: habilita la vista organizativa de AWS Health con un administrador delegado y crea una regla con origen aws.health y categoría scheduledChange. Paso 2: las cuentas de aplicación envían a un bus central los eventos de CodeDeploy con estado FAILURE, con el permiso concedido a la organización para que las cuentas nuevas entren solas. Paso 3: el bus archiva los eventos 30 días, para reprocesar si un consumidor falla. Paso 4: una regla publica en un tema SNS que reparte a una cola SQS y a una función de Lambda; la suscripción tiene una DLQ de SQS con retención mayor que la de la cola. Resultado: cada evento llega, ninguno se pierde sin dejar rastro y cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "Dos reglas de operación como valores (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const reglas = {\n  salud: {\n    source: [\"aws.health\"],\n    \"detail-type\": [\"AWS Health Event\"],\n    detail: { service: [\"EC2\"], eventTypeCategory: [\"scheduledChange\"] },\n  },\n  despliegue: {\n    source: [\"aws.codedeploy\"],\n    \"detail-type\": [\"CodeDeploy Deployment State-change Notification\"],\n    detail: { state: [\"FAILURE\"], deploymentGroup: [{ prefix: \"prod-\" }] },\n  },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Del evento a la acción sin perder nada",
+          "code": "flowchart LR\n  F[\"Fuente: Health, CodeDeploy o CodePipeline\"] --> B[\"Bus de EventBridge (con archivo)\"]\n  B --> R{\"Regla: el patrón coincide\"}\n  R -->|\"Sí\"| T[\"Tema SNS\"]\n  R -->|\"No\"| X[\"El evento se ignora\"]\n  T --> Q[\"Cola SQS\"]\n  T --> L[\"Función de Lambda\"]\n  T -->|\"Entrega fallida\"| D[\"DLQ de la suscripción\"]\n  L -->|\"Fallo tras reintentos\"| O[\"Destino en fallo\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: ampliar los reintentos cuando el endpoint está caído más tiempo que el límite",
+          "text": "El enunciado describe un endpoint HTTPS caído durante horas y la exigencia de no perder mensajes. Una opción propone alargar la política de reintentos, que parece lógico. Comprueba el límite: en HTTP/S el tiempo total de reintento no supera 3600 segundos, así que lo único que conserva los mensajes es una DLQ en la suscripción."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: suponer que una regla ve los eventos de toda la organización",
+          "text": "Causa: crear una regla de Health en la cuenta de operaciones y esperar los eventos de las demás. Consecuencia: la regla solo recibe los eventos de su propia cuenta y los del resto nunca llegan. Solución: usa la vista organizativa con un administrador delegado o envía los eventos al bus central."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: archivar después del incidente",
+          "text": "Causa: crear el archivo cuando ya se ha producido el fallo para reprocesar el pasado. Consecuencia: el archivo no es retroactivo y no contiene los eventos anteriores a su creación. Solución: crea el archivo con antelación, con un patrón y una retención adecuados, y reproduce solo hacia el bus de origen."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: una DLQ con la misma retención que la cola de origen",
+          "text": "Causa: dar a la DLQ de SQS 4 días cuando la cola de origen también tiene 4. Consecuencia: en las colas estándar la marca de entrada no cambia y los mensajes caducan antes de poder analizarse. Solución: fija en la DLQ una retención mayor que la de la cola de origen y un maxReceiveCount que tolere los fallos transitorios."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar el canal de eventos de operación: elegir la fuente y su alcance, centralizar entre cuentas, archivar para reprocesar y evitar la pérdida con reintentos, DLQ y destinos de Lambda. Esta unidad prepara el examen DOP-C02, dominio 5. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la fuente, el servicio y el dato que lo determina. Explica con tus palabras el diagrama «Del evento a la acción sin perder nada». Después responde: ¿por qué una DLQ con la misma retención que la cola de origen puede perder mensajes?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La regla de AWS Health que nunca se activa con los cambios programados de EC2» y después el laboratorio guiado «Avisar solo de los despliegues fallidos de producción en CodeDeploy»: usa el arnés para validar el patrón y probar los eventos de ejemplo. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Dos reglas de operación». Decide qué estados, servicios y operadores necesita cada regla y por qué. Criterio de paso: las pruebas pasan y justificas cada condición con las páginas de patrones y de eventos de cada servicio."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una regla no recibe un evento, compara la estructura del patrón con la del evento y comprueba los valores exactos (mayúsculas, ARN, prefijos) con el arnés. Cuando un evento no llega al destino, revisa la política de entrega, la DLQ y el permiso del bus. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué cuenta ve una regla de Health, qué no hace un archivo de EventBridge, cuánto reintenta SNS hacia Lambda y hacia HTTP/S, y qué diferencia hay entre un destino y una DLQ de Lambda. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: el socio exige que los mensajes lleguen en orden. Decide qué cambia (tema y cola FIFO, la DLQ del mismo tipo) y qué pierdes. Pregunta de cierre: un compañero propone un archivo con el patrón vacío para guardar todo; ¿qué coste y qué límite le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En la cuenta receptora se edita el permiso del bus para admitir cuentas concretas, una organización o todas; en cada cuenta emisora, una regla tiene como destino el bus receptor (con un rol de IAM si hereda el permiso de una organización). Los eventos se cobran a la cuenta emisora como eventos personalizados. Lo que recibe una cuenta no se reenvía a una tercera."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-1-tarjeta-01",
+      "title": "Tarjeta: eventos entre cuentas",
+      "statement": "¿Cómo se envían eventos de muchas cuentas a un bus central?",
+      "concepts": [
+        "bus de eventos",
+        "organización",
+        "regla"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Guarda los eventos de un único bus de origen que coinciden con un patrón, durante los días que indiques (por defecto, indefinidamente). Solo se reproducen hacia el bus de origen, con un máximo de diez reproducciones activas por cuenta y Región; reproducir no borra del archivo. Se recomienda esperar 10 minutos antes de reproducir y el archivo no es retroactivo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-1-tarjeta-02",
+      "title": "Tarjeta: archivar y reproducir",
+      "statement": "¿Qué hace un archivo de EventBridge y qué límites tiene?",
+      "concepts": [
+        "archivo",
+        "reproducción",
+        "bus de origen"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "AWS Health entrega sus eventos de forma duradera y al menos una vez; una regla solo recibe los de su propia cuenta. Para los de toda la organización se usa la vista organizativa con un administrador delegado. Los destinos posibles incluyen Lambda, Kinesis, SQS, SNS y acciones integradas. Los eventos públicos pueden tardar hasta una hora en llegar tras crear la regla."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-1-tarjeta-03",
+      "title": "Tarjeta: AWS Health como fuente de eventos",
+      "statement": "¿Qué hay que saber de AWS Health con EventBridge?",
+      "concepts": [
+        "AWS Health",
+        "vista organizativa",
+        "destinos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La política depende del protocolo: Lambda y SQS, hasta 100 015 intentos durante 23 días; SMTP, SMS y notificaciones móviles, 50 intentos en 6 horas; en HTTP/S se puede personalizar, con un máximo de 3600 segundos. Al agotarse, SNS descarta el mensaje salvo que la suscripción tenga una DLQ: una cola SQS de la misma cuenta y Región. Los errores del cliente no se reintentan."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-1-tarjeta-04",
+      "title": "Tarjeta: reintentos de SNS y su DLQ",
+      "statement": "¿Cuántas veces reintenta SNS y qué pasa al agotarse?",
+      "concepts": [
+        "reintentos",
+        "DLQ de suscripción",
+        "HTTP/S"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La política de redrive fija maxReceiveCount, las veces que se puede recibir un mensaje antes de pasarlo a la DLQ (un valor demasiado bajo envía fallos transitorios). La retención de la DLQ debe ser mayor que la de la cola de origen, porque en las colas estándar la marca de entrada no cambia. La DLQ debe estar en la misma cuenta y Región."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-1-tarjeta-05",
+      "title": "Tarjeta: DLQ de SQS y su retención",
+      "statement": "¿Qué dos ajustes definen una DLQ de SQS bien diseñada?",
+      "concepts": [
+        "maxReceiveCount",
+        "redrive",
+        "retención"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En invocaciones asíncronas, un destino admite SQS, SNS (ambas estándar), S3 solo en fallo, otra función o un bus de EventBridge, y recibe los detalles de la solicitud y la respuesta; una DLQ (SQS o SNS estándar) solo recibe el contenido del evento. Si falla el envío, Lambda emite la métrica DestinationDeliveryFailures. Las colas FIFO no se admiten."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-1-tarjeta-06",
+      "title": "Tarjeta: Lambda asíncrona: destinos y DLQ",
+      "statement": "¿Qué diferencia hay entre un destino y una DLQ en Lambda?",
+      "concepts": [
+        "destino",
+        "DLQ",
+        "DestinationDeliveryFailures"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla: cambios programados de EC2 notificados por AWS Health.\nexport const patron = {\n  source: [\"aws.health\"],\n  \"detail-type\": [\"AWS Health Event\"],\n  detail: {\n    service: [\"ec2\"],\n    eventTypeCategory: [\"scheduledChange\"],\n  },\n};\n",
+      "solution": {
+        "code": "// Regla: cambios programados de EC2 notificados por AWS Health.\nexport const patron = {\n  source: [\"aws.health\"],\n  \"detail-type\": [\"AWS Health Event\"],\n  detail: {\n    service: [\"EC2\"],\n    eventTypeCategory: [\"scheduledChange\"],\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "El arnés dice que el patrón es válido, así que el defecto no está en su forma. Prueba con aws.events.matches cada campo del patrón frente al evento de ejemplo."
+        },
+        {
+          "level": 2,
+          "text": "La coincidencia de valores es exacta y distingue mayúsculas de minúsculas: compara el valor de service del patrón con el del evento."
+        },
+        {
+          "level": 3,
+          "text": "Escribe \"EC2\" en mayúsculas en service y no toques el resto del patrón."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe el cambio programado de EC2",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst eventos = {\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  rdsProgramado: salud(\"RDS\", \"scheduledChange\"),\n  otroOrigen: salud(\"EC2\", \"scheduledChange\", \"aws.ec2\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.ec2Programado), true, \"El patrón no recibe el cambio programado de EC2\");"
+          }
+        },
+        {
+          "name": "no recibe incidencias de EC2, cambios de RDS ni eventos de otro origen",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst eventos = {\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  rdsProgramado: salud(\"RDS\", \"scheduledChange\"),\n  otroOrigen: salud(\"EC2\", \"scheduledChange\", \"aws.ec2\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.ec2Incidencia), false);\nassert.strictEqual(aws.events.matches(patron, eventos.rdsProgramado), false);\nassert.strictEqual(aws.events.matches(patron, eventos.otroOrigen), false);"
+          }
+        },
+        {
+          "name": "conserva el origen y la categoría scheduledChange",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(patron.source, [\"aws.health\"]);\nassert.deepStrictEqual(patron.detail.eventTypeCategory, [\"scheduledChange\"]);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-5-1-debug-01",
+      "title": "La regla de AWS Health que nunca se activa con los cambios programados de EC2",
+      "statement": "Una regla de EventBridge debe avisar cuando AWS Health programe un cambio en EC2, y solo entonces: no con incidencias (`issue`), ni con cambios de otros servicios como RDS, ni con eventos de otro origen. El evento de ejemplo tiene origen `aws.health`, tipo de detalle `AWS Health Event` y un `detail` con `service` (por ejemplo `EC2`), `eventTypeCategory` (por ejemplo `scheduledChange`) y `eventTypeCode`. El código inicial exporta el patrón (`export const patron = {...}`, con el modelo del evaluador events del arnés): el arnés lo da por válido, pero la regla no recibe el evento de ejemplo. Localiza el defecto contrastando el patrón con el evento y corrígelo con el cambio mínimo, sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.events.matches`. Recuerda: el patrón es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "patrón de eventos",
+        "AWS Health",
+        "coincidencia exacta"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Regla: despliegues fallidos de los grupos de producción.\nexport const patron = {\n  source: [\"aws.codedeploy\"],\n  detail: {\n    state: [\"FAILURE\"],\n    deploymentGroup: [\"prod-\"],\n  },\n};\n",
+      "solution": {
+        "code": "// Regla: despliegues fallidos de los grupos de producción.\nexport const patron = {\n  source: [\"aws.codedeploy\"],\n  \"detail-type\": [\"CodeDeploy Deployment State-change Notification\"],\n  detail: {\n    state: [\"FAILURE\"],\n    deploymentGroup: [{ prefix: \"prod-\" }],\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.events.validatePattern(patron) y prueba con aws.events.matches cada evento de ejemplo del enunciado; fíjate en cuáles no deberían coincidir."
+        },
+        {
+          "level": 2,
+          "text": "Hay dos defectos: el nombre del grupo se compara por igualdad con «prod-» en lugar de por el prefijo, y nada distingue el evento del despliegue del de una instancia."
+        },
+        {
+          "level": 3,
+          "text": "Cambia deploymentGroup por [{ prefix: \"prod-\" }] y añade \"detail-type\" con el tipo de notificación del despliegue."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el patrón es válido para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(patron), []);"
+          }
+        },
+        {
+          "name": "recibe los despliegues fallidos de los grupos de producción",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const cd = (tipo, estado, grupo, origen = \"aws.codedeploy\") => ({ source: origen, \"detail-type\": tipo === \"instancia\" ? \"CodeDeploy Instance State-change Notification\" : \"CodeDeploy Deployment State-change Notification\", detail: { state: estado, application: \"tienda\", deploymentGroup: grupo } });\nconst eventos = {\n  fallaProd: cd(\"despliegue\", \"FAILURE\", \"prod-web\"),\n  fallaProdApi: cd(\"despliegue\", \"FAILURE\", \"prod-api\"),\n  exitoProd: cd(\"despliegue\", \"SUCCESS\", \"prod-web\"),\n  fallaPrueba: cd(\"despliegue\", \"FAILURE\", \"staging-web\"),\n  fallaInstancia: cd(\"instancia\", \"FAILURE\", \"prod-web\"),\n  otroOrigen: cd(\"despliegue\", \"FAILURE\", \"prod-web\", \"aws.codebuild\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.fallaProd), true, \"Falta el fallo de prod-web\");\nassert.strictEqual(aws.events.matches(patron, eventos.fallaProdApi), true, \"Falta el fallo de prod-api\");"
+          }
+        },
+        {
+          "name": "no recibe los éxitos ni los fallos de otros entornos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const cd = (tipo, estado, grupo, origen = \"aws.codedeploy\") => ({ source: origen, \"detail-type\": tipo === \"instancia\" ? \"CodeDeploy Instance State-change Notification\" : \"CodeDeploy Deployment State-change Notification\", detail: { state: estado, application: \"tienda\", deploymentGroup: grupo } });\nconst eventos = {\n  fallaProd: cd(\"despliegue\", \"FAILURE\", \"prod-web\"),\n  fallaProdApi: cd(\"despliegue\", \"FAILURE\", \"prod-api\"),\n  exitoProd: cd(\"despliegue\", \"SUCCESS\", \"prod-web\"),\n  fallaPrueba: cd(\"despliegue\", \"FAILURE\", \"staging-web\"),\n  fallaInstancia: cd(\"instancia\", \"FAILURE\", \"prod-web\"),\n  otroOrigen: cd(\"despliegue\", \"FAILURE\", \"prod-web\", \"aws.codebuild\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.exitoProd), false);\nassert.strictEqual(aws.events.matches(patron, eventos.fallaPrueba), false);"
+          }
+        },
+        {
+          "name": "no recibe los fallos de una instancia",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const cd = (tipo, estado, grupo, origen = \"aws.codedeploy\") => ({ source: origen, \"detail-type\": tipo === \"instancia\" ? \"CodeDeploy Instance State-change Notification\" : \"CodeDeploy Deployment State-change Notification\", detail: { state: estado, application: \"tienda\", deploymentGroup: grupo } });\nconst eventos = {\n  fallaProd: cd(\"despliegue\", \"FAILURE\", \"prod-web\"),\n  fallaProdApi: cd(\"despliegue\", \"FAILURE\", \"prod-api\"),\n  exitoProd: cd(\"despliegue\", \"SUCCESS\", \"prod-web\"),\n  fallaPrueba: cd(\"despliegue\", \"FAILURE\", \"staging-web\"),\n  fallaInstancia: cd(\"instancia\", \"FAILURE\", \"prod-web\"),\n  otroOrigen: cd(\"despliegue\", \"FAILURE\", \"prod-web\", \"aws.codebuild\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.fallaInstancia), false);"
+          }
+        },
+        {
+          "name": "no recibe eventos de otros servicios",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const cd = (tipo, estado, grupo, origen = \"aws.codedeploy\") => ({ source: origen, \"detail-type\": tipo === \"instancia\" ? \"CodeDeploy Instance State-change Notification\" : \"CodeDeploy Deployment State-change Notification\", detail: { state: estado, application: \"tienda\", deploymentGroup: grupo } });\nconst eventos = {\n  fallaProd: cd(\"despliegue\", \"FAILURE\", \"prod-web\"),\n  fallaProdApi: cd(\"despliegue\", \"FAILURE\", \"prod-api\"),\n  exitoProd: cd(\"despliegue\", \"SUCCESS\", \"prod-web\"),\n  fallaPrueba: cd(\"despliegue\", \"FAILURE\", \"staging-web\"),\n  fallaInstancia: cd(\"instancia\", \"FAILURE\", \"prod-web\"),\n  otroOrigen: cd(\"despliegue\", \"FAILURE\", \"prod-web\", \"aws.codebuild\"),\n};\nassert.strictEqual(aws.events.matches(patron, eventos.otroOrigen), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u5-5-1-lab-guiado-01",
+      "title": "Avisar solo de los despliegues fallidos de producción en CodeDeploy",
+      "statement": "CodeDeploy envía a EventBridge dos tipos de evento: `CodeDeploy Deployment State-change Notification` (el despliegue) y `CodeDeploy Instance State-change Notification` (cada instancia). Ambos tienen origen `aws.codedeploy` y un `detail` con `state` (`SUCCESS`, `FAILURE`...), `application` y `deploymentGroup`. Una regla debe notificar únicamente cuando falle un despliegue (`FAILURE`) de un grupo cuyo nombre empiece por `prod-`: ni los éxitos, ni los grupos de otros entornos (`staging-...`), ni los fallos de una instancia, ni eventos de otros servicios. El código inicial exporta un patrón con defectos: corrígelo con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado (`export const patron = { … }`). Recuerda: la forma del patrón es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "CodeDeploy",
+        "patrón de eventos",
+        "prefix"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Reglas de operación: incidencias de Health y canalizaciones fallidas.\nexport const reglas = {\n  salud: {\n    source: [\"aws.health\"],\n    \"detail-type\": [\"AWS Health Event\"],\n    detail: {\n      service: [\"EC2\"],\n      eventTypeCategory: [\"issue\"],\n    },\n  },\n  canalizacion: {\n    source: [\"aws.codepipeline\"],\n    detail: {\n      state: [\"FAILED\"],\n    },\n  },\n};\n",
+      "solution": {
+        "code": "// Reglas de operación: incidencias de Health y canalizaciones fallidas.\nexport const reglas = {\n  salud: {\n    source: [\"aws.health\"],\n    \"detail-type\": [\"AWS Health Event\"],\n    detail: {\n      service: [\"EC2\", \"RDS\"],\n      eventTypeCategory: [\"issue\", \"scheduledChange\"],\n    },\n  },\n  canalizacion: {\n    source: [\"aws.codepipeline\"],\n    \"detail-type\": [\"CodePipeline Pipeline Execution State Change\"],\n    detail: {\n      state: [\"FAILED\"],\n      pipeline: [{ \"anything-but\": { prefix: \"sandbox-\" } }],\n    },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "las dos reglas son válidas para el arnés",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.events.validatePattern(reglas.salud), []);\nassert.deepStrictEqual(aws.events.validatePattern(reglas.canalizacion), []);"
+          }
+        },
+        {
+          "name": "la regla salud recibe las incidencias de EC2 y de RDS",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst canal = (nivel, estado, nombre) => ({ source: \"aws.codepipeline\", \"detail-type\": nivel === \"etapa\" ? \"CodePipeline Stage Execution State Change\" : \"CodePipeline Pipeline Execution State Change\", detail: { pipeline: nombre, state: estado } });\nconst eventos = {\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  rdsIncidencia: salud(\"RDS\", \"issue\"),\n  ec2Aviso: salud(\"EC2\", \"accountNotification\"),\n  s3Incidencia: salud(\"S3\", \"issue\"),\n  fallaProd: canal(\"pipeline\", \"FAILED\", \"prod-tienda\"),\n  fallaSandbox: canal(\"pipeline\", \"FAILED\", \"sandbox-tienda\"),\n  exitoProd: canal(\"pipeline\", \"SUCCEEDED\", \"prod-tienda\"),\n  inicioProd: canal(\"pipeline\", \"STARTED\", \"prod-tienda\"),\n  fallaEtapa: canal(\"etapa\", \"FAILED\", \"prod-tienda\"),\n};\nassert.strictEqual(aws.events.matches(reglas.salud, eventos.ec2Incidencia), true, \"Falta la incidencia de EC2\");\nassert.strictEqual(aws.events.matches(reglas.salud, eventos.rdsIncidencia), true, \"Falta la incidencia de RDS\");"
+          }
+        },
+        {
+          "name": "la regla salud recibe los cambios programados de EC2",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst canal = (nivel, estado, nombre) => ({ source: \"aws.codepipeline\", \"detail-type\": nivel === \"etapa\" ? \"CodePipeline Stage Execution State Change\" : \"CodePipeline Pipeline Execution State Change\", detail: { pipeline: nombre, state: estado } });\nconst eventos = {\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  rdsIncidencia: salud(\"RDS\", \"issue\"),\n  ec2Aviso: salud(\"EC2\", \"accountNotification\"),\n  s3Incidencia: salud(\"S3\", \"issue\"),\n  fallaProd: canal(\"pipeline\", \"FAILED\", \"prod-tienda\"),\n  fallaSandbox: canal(\"pipeline\", \"FAILED\", \"sandbox-tienda\"),\n  exitoProd: canal(\"pipeline\", \"SUCCEEDED\", \"prod-tienda\"),\n  inicioProd: canal(\"pipeline\", \"STARTED\", \"prod-tienda\"),\n  fallaEtapa: canal(\"etapa\", \"FAILED\", \"prod-tienda\"),\n};\nassert.strictEqual(aws.events.matches(reglas.salud, eventos.ec2Programado), true, \"Falta el cambio programado de EC2\");"
+          }
+        },
+        {
+          "name": "la regla salud no recibe notificaciones de cuenta ni otros servicios",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst canal = (nivel, estado, nombre) => ({ source: \"aws.codepipeline\", \"detail-type\": nivel === \"etapa\" ? \"CodePipeline Stage Execution State Change\" : \"CodePipeline Pipeline Execution State Change\", detail: { pipeline: nombre, state: estado } });\nconst eventos = {\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  rdsIncidencia: salud(\"RDS\", \"issue\"),\n  ec2Aviso: salud(\"EC2\", \"accountNotification\"),\n  s3Incidencia: salud(\"S3\", \"issue\"),\n  fallaProd: canal(\"pipeline\", \"FAILED\", \"prod-tienda\"),\n  fallaSandbox: canal(\"pipeline\", \"FAILED\", \"sandbox-tienda\"),\n  exitoProd: canal(\"pipeline\", \"SUCCEEDED\", \"prod-tienda\"),\n  inicioProd: canal(\"pipeline\", \"STARTED\", \"prod-tienda\"),\n  fallaEtapa: canal(\"etapa\", \"FAILED\", \"prod-tienda\"),\n};\nassert.strictEqual(aws.events.matches(reglas.salud, eventos.ec2Aviso), false);\nassert.strictEqual(aws.events.matches(reglas.salud, eventos.s3Incidencia), false);"
+          }
+        },
+        {
+          "name": "la regla canalizacion recibe el fallo de una canalización de producción",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst canal = (nivel, estado, nombre) => ({ source: \"aws.codepipeline\", \"detail-type\": nivel === \"etapa\" ? \"CodePipeline Stage Execution State Change\" : \"CodePipeline Pipeline Execution State Change\", detail: { pipeline: nombre, state: estado } });\nconst eventos = {\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  rdsIncidencia: salud(\"RDS\", \"issue\"),\n  ec2Aviso: salud(\"EC2\", \"accountNotification\"),\n  s3Incidencia: salud(\"S3\", \"issue\"),\n  fallaProd: canal(\"pipeline\", \"FAILED\", \"prod-tienda\"),\n  fallaSandbox: canal(\"pipeline\", \"FAILED\", \"sandbox-tienda\"),\n  exitoProd: canal(\"pipeline\", \"SUCCEEDED\", \"prod-tienda\"),\n  inicioProd: canal(\"pipeline\", \"STARTED\", \"prod-tienda\"),\n  fallaEtapa: canal(\"etapa\", \"FAILED\", \"prod-tienda\"),\n};\nassert.strictEqual(aws.events.matches(reglas.canalizacion, eventos.fallaProd), true, \"Falta el fallo de prod-tienda\");"
+          }
+        },
+        {
+          "name": "la regla canalizacion no recibe las canalizaciones sandbox",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst canal = (nivel, estado, nombre) => ({ source: \"aws.codepipeline\", \"detail-type\": nivel === \"etapa\" ? \"CodePipeline Stage Execution State Change\" : \"CodePipeline Pipeline Execution State Change\", detail: { pipeline: nombre, state: estado } });\nconst eventos = {\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  rdsIncidencia: salud(\"RDS\", \"issue\"),\n  ec2Aviso: salud(\"EC2\", \"accountNotification\"),\n  s3Incidencia: salud(\"S3\", \"issue\"),\n  fallaProd: canal(\"pipeline\", \"FAILED\", \"prod-tienda\"),\n  fallaSandbox: canal(\"pipeline\", \"FAILED\", \"sandbox-tienda\"),\n  exitoProd: canal(\"pipeline\", \"SUCCEEDED\", \"prod-tienda\"),\n  inicioProd: canal(\"pipeline\", \"STARTED\", \"prod-tienda\"),\n  fallaEtapa: canal(\"etapa\", \"FAILED\", \"prod-tienda\"),\n};\nassert.strictEqual(aws.events.matches(reglas.canalizacion, eventos.fallaSandbox), false, \"sandbox- no debe avisar\");"
+          }
+        },
+        {
+          "name": "la regla canalizacion no recibe éxitos, inicios ni eventos de etapa",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const salud = (servicio, categoria, origen = \"aws.health\") => ({ source: origen, \"detail-type\": \"AWS Health Event\", detail: { service: servicio, eventTypeCategory: categoria, eventTypeCode: \"AWS_\" + servicio + \"_EVENTO\" } });\nconst canal = (nivel, estado, nombre) => ({ source: \"aws.codepipeline\", \"detail-type\": nivel === \"etapa\" ? \"CodePipeline Stage Execution State Change\" : \"CodePipeline Pipeline Execution State Change\", detail: { pipeline: nombre, state: estado } });\nconst eventos = {\n  ec2Incidencia: salud(\"EC2\", \"issue\"),\n  ec2Programado: salud(\"EC2\", \"scheduledChange\"),\n  rdsIncidencia: salud(\"RDS\", \"issue\"),\n  ec2Aviso: salud(\"EC2\", \"accountNotification\"),\n  s3Incidencia: salud(\"S3\", \"issue\"),\n  fallaProd: canal(\"pipeline\", \"FAILED\", \"prod-tienda\"),\n  fallaSandbox: canal(\"pipeline\", \"FAILED\", \"sandbox-tienda\"),\n  exitoProd: canal(\"pipeline\", \"SUCCEEDED\", \"prod-tienda\"),\n  inicioProd: canal(\"pipeline\", \"STARTED\", \"prod-tienda\"),\n  fallaEtapa: canal(\"etapa\", \"FAILED\", \"prod-tienda\"),\n};\nassert.strictEqual(aws.events.matches(reglas.canalizacion, eventos.exitoProd), false);\nassert.strictEqual(aws.events.matches(reglas.canalizacion, eventos.inicioProd), false);\nassert.strictEqual(aws.events.matches(reglas.canalizacion, eventos.fallaEtapa), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u5-5-1-lab-autonomo-01",
+      "title": "Dos reglas de operación: incidencias de Health y canalizaciones fallidas fuera de sandbox",
+      "statement": "Un equipo de operaciones define dos reglas de EventBridge, que el código inicial exporta como `export const reglas = { salud: {…}, canalizacion: {…} }` con defectos. (1) La regla `salud` avisa de los eventos de AWS Health (origen `aws.health`, tipo `AWS Health Event`, con `detail.service` y `detail.eventTypeCategory`) cuyo servicio sea `EC2` o `RDS` y cuya categoría sea `issue` o `scheduledChange`; no debe recibir las notificaciones de cuenta (`accountNotification`) ni los eventos de otros servicios como `S3`. (2) La regla `canalizacion` avisa cuando falle (`FAILED`) la ejecución de una canalización de CodePipeline (origen `aws.codepipeline`, tipo `CodePipeline Pipeline Execution State Change`, con `detail.pipeline` y `detail.state`), salvo las cuyo nombre empiece por `sandbox-`; no debe recibir los eventos de etapa (`CodePipeline Stage Execution State Change`) ni otros estados como `SUCCEEDED` o `STARTED`. Corrige las dos reglas con ayuda del arnés (`aws.events.validatePattern` y `aws.events.matches`) sin cambiar el nombre del valor exportado ni la forma de objeto con esas dos claves. Recuerda: la forma del patrón (incluidos los operadores como anything-but y prefix) es una convención del evaluador events; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "AWS Health",
+        "CodePipeline",
+        "anything-but"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Crear en cada cuenta una regla de EventBridge hacia el tema SNS central",
+            "explanation": "Descartada: obliga a desplegar y mantener una regla en cada cuenta."
+          },
+          {
+            "id": "b",
+            "text": "Una función de Lambda programada que consulte la API de Health de cada cuenta",
+            "explanation": "Descartada: exige código y credenciales por cuenta, y no es en tiempo real."
+          },
+          {
+            "id": "c",
+            "text": "Habilitar la vista organizativa de AWS Health con un administrador delegado y una regla de EventBridge que publique en SNS",
+            "explanation": "Es la correcta: recoge los eventos de toda la organización desde una sola cuenta."
+          },
+          {
+            "id": "d",
+            "text": "Una alarma de CloudWatch sobre una métrica de errores de Health",
+            "explanation": "Descartada: Health no publica una métrica con esos eventos."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-01",
+      "title": "Avisos de AWS Health de todas las cuentas de la organización",
+      "statement": "Una organización de AWS con 60 cuentas quiere que el equipo central reciba por SNS los eventos de AWS Health (por ejemplo, la retirada programada de instancias de EC2) de todas ellas. El equipo exige no desplegar una regla en cada cuenta y que las cuentas nuevas queden cubiertas sin trabajo manual. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "AWS Health",
+        "vista organizativa",
+        "SNS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Enumerar en la política del bus el identificador de cada cuenta emisora",
+            "explanation": "Descartada: las cuentas nuevas exigirían editar la política cada vez."
+          },
+          {
+            "id": "b",
+            "text": "Editar el permiso del bus central para admitir a la organización y crear en cada cuenta una regla con ese bus como destino",
+            "explanation": "Es la correcta: admite también las cuentas futuras de la organización."
+          },
+          {
+            "id": "c",
+            "text": "Permitir que cualquier cuenta de AWS envíe eventos al bus central",
+            "explanation": "Descartada: deja de limitar el envío a las cuentas de la organización."
+          },
+          {
+            "id": "d",
+            "text": "Encadenar los buses: cada cuenta reenvía a una intermedia y esta al bus central",
+            "explanation": "Descartada: una cuenta no reenvía a una tercera los eventos que recibió de otra."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-02",
+      "title": "Un bus central que recibe eventos de toda la organización",
+      "statement": "Un equipo de seguridad quiere centralizar en su bus de EventBridge los eventos de las cuentas de su organización de AWS. Solo deben poder enviar eventos las cuentas de esa organización, y las cuentas que se creen más adelante deben poder hacerlo sin editar la política del bus cada vez. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "bus de eventos",
+        "permisos entre cuentas",
+        "organización"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Reproducir desde el archivo el intervalo de seis horas hacia el bus de origen, limitando la reproducción a la regla de ese consumidor",
+            "explanation": "Es la correcta: reenvía solo ese intervalo al mismo bus."
+          },
+          {
+            "id": "b",
+            "text": "Crear ahora un archivo nuevo del bus y reproducir las seis horas pasadas",
+            "explanation": "Descartada: un archivo nuevo no contiene los eventos anteriores a su creación."
+          },
+          {
+            "id": "c",
+            "text": "Reproducir el intervalo hacia un bus distinto de pruebas",
+            "explanation": "Descartada: los eventos archivados solo se reproducen en el bus de origen."
+          },
+          {
+            "id": "d",
+            "text": "Pedir a los productores que vuelvan a emitir los pedidos de ese intervalo",
+            "explanation": "Descartada: obliga a que los productores participen."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-03",
+      "title": "Reprocesar las seis últimas horas de eventos tras corregir un consumidor",
+      "statement": "Un bug en la función que consume los pedidos de un bus de EventBridge provocó datos incorrectos durante seis horas. Ya está corregido, y el bus tiene un archivo con el patrón de esos eventos creado hace un mes. El equipo debe reprocesar solo esas seis horas, sin pedir a los productores que reenvíen nada y sin tocar los eventos de otros periodos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "archivo",
+        "reproducción",
+        "bus de origen"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Ampliar la política de entrega HTTP/S para reintentar durante 12 horas",
+            "explanation": "Descartada: el tiempo total de reintento de HTTP/S no puede superar 3600 segundos."
+          },
+          {
+            "id": "b",
+            "text": "Eliminar la suscripción y volver a crearla cuando el socio se recupere",
+            "explanation": "Descartada: los mensajes publicados mientras tanto se perderían."
+          },
+          {
+            "id": "c",
+            "text": "Cambiar el protocolo de la suscripción a SMS",
+            "explanation": "Descartada: reintenta 50 veces en 6 horas y tampoco cubre las 12 horas."
+          },
+          {
+            "id": "d",
+            "text": "Asociar a la suscripción una DLQ de SQS estándar en la misma cuenta y Región, y reprocesar los mensajes después",
+            "explanation": "Es la correcta: conserva lo que la política de entrega no consigue enviar."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-04",
+      "title": "Un destino HTTPS caído durante horas sin perder notificaciones",
+      "statement": "Un tema de SNS entrega notificaciones a un endpoint HTTPS de un socio, que puede quedar caído hasta 12 horas. El equipo exige no perder ninguna notificación y poder reprocesarlas cuando el socio se recupere, sin escribir código de reenvío. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "SNS",
+        "DLQ de suscripción",
+        "HTTP/S"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un maxReceiveCount de 1 y una retención de la DLQ de 4 días",
+            "explanation": "Descartada: un solo fallo transitorio ya enviaría el mensaje a la DLQ."
+          },
+          {
+            "id": "b",
+            "text": "Un maxReceiveCount de 5 y una retención de la DLQ de 4 días",
+            "explanation": "Descartada: la marca de entrada no cambia y el mensaje caducaría a los dos días."
+          },
+          {
+            "id": "c",
+            "text": "Un maxReceiveCount de 5 y una retención de la DLQ de 14 días, mayor que la de la cola de origen",
+            "explanation": "Es la correcta: tolera fallos transitorios y deja margen de retención."
+          },
+          {
+            "id": "d",
+            "text": "Una DLQ en otra Región para aislar los fallos",
+            "explanation": "Descartada: la DLQ debe estar en la misma cuenta y Región."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-05",
+      "title": "Mensajes envenenados que deben conservarse para analizarlos",
+      "statement": "Una cola estándar de SQS con retención de 4 días recibe pedidos que a veces fallan al procesarse. Los fallos transitorios no deben enviar mensajes a la DLQ, y los mensajes que sí lleguen deben seguir disponibles al menos 4 días en la DLQ para analizarlos, aunque hayan esperado dos días en la cola original. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "SQS",
+        "maxReceiveCount",
+        "retención"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Configurar solo una DLQ de SQS en la función",
+            "explanation": "Descartada: una DLQ recibe el contenido del evento, sin los detalles de la respuesta."
+          },
+          {
+            "id": "b",
+            "text": "Configurar un destino en caso de fallo hacia una cola SQS estándar",
+            "explanation": "Es la correcta: el destino recibe el registro de la invocación con solicitud y respuesta."
+          },
+          {
+            "id": "c",
+            "text": "Configurar un destino en caso de fallo hacia una cola FIFO",
+            "explanation": "Descartada: las colas FIFO no se admiten y fallaría la entrega del registro."
+          },
+          {
+            "id": "d",
+            "text": "Fijar la simultaneidad reservada de la función en cero",
+            "explanation": "Descartada: detiene el procesamiento, pero no aporta el detalle de cada error."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-06",
+      "title": "Conservar con su detalle los eventos que Lambda no consigue procesar",
+      "statement": "Una función de Lambda invocada de forma asíncrona falla a veces tras agotar sus reintentos. El equipo quiere conservar esos eventos junto con los detalles de la solicitud y de la respuesta del error, para diagnosticarlos, sin escribir código dentro de la función y usando solo colas o temas estándar. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Lambda asíncrona",
+        "destino en fallo",
+        "DLQ"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Al reproducir un evento, este se elimina del archivo",
+            "explanation": "No cumple: reproducir no los borra y se pueden reproducir varias veces."
+          },
+          {
+            "id": "b",
+            "text": "Los eventos archivados solo se pueden reproducir hacia el bus de origen del archivo",
+            "explanation": "Cumple: no admiten otro bus de destino."
+          },
+          {
+            "id": "c",
+            "text": "Un mismo archivo puede recibir eventos de varios buses de origen",
+            "explanation": "No cumple: cada archivo recibe eventos de un único bus de origen."
+          },
+          {
+            "id": "d",
+            "text": "Un archivo recién creado recupera los eventos anteriores a su creación",
+            "explanation": "No cumple: solo guarda los eventos recibidos después de crearse."
+          },
+          {
+            "id": "e",
+            "text": "Se admiten como máximo diez reproducciones activas a la vez por cuenta y Región",
+            "explanation": "Cumple: es el límite documentado de reproducciones concurrentes."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-07",
+      "title": "Dos hechos sobre archivos y reproducciones de EventBridge",
+      "statement": "Un equipo prepara la política de recuperación de su bus de eventos de pedidos y debe saber qué admite un archivo de EventBridge y cómo se reproducen sus eventos, antes de comprometerse en un plan de continuidad con el responsable del servicio. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "archivo",
+        "reproducción",
+        "límites"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una DLQ de suscripción de un tema estándar es una cola SQS estándar de la misma cuenta y Región",
+            "explanation": "Cumple: es la condición documentada de la DLQ."
+          },
+          {
+            "id": "b",
+            "text": "Las suscripciones de SMS reintentan 100 015 veces durante 23 días",
+            "explanation": "No cumple: SMS reintenta 50 veces en 6 horas."
+          },
+          {
+            "id": "c",
+            "text": "Las políticas de entrega de Lambda y de SQS se pueden personalizar",
+            "explanation": "No cumple: solo el protocolo HTTP/S admite una política propia."
+          },
+          {
+            "id": "d",
+            "text": "SNS conserva indefinidamente los mensajes que no logró entregar, aunque no haya DLQ",
+            "explanation": "No cumple: al agotar la política los descarta si no hay DLQ."
+          },
+          {
+            "id": "e",
+            "text": "Los errores del lado del cliente, como un endpoint eliminado, no se reintentan",
+            "explanation": "Cumple: SNS no repite esas entregas; con DLQ pasan a ella."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-1-quiz-08",
+      "title": "Dos hechos sobre la entrega de SNS y las colas de mensajes fallidos",
+      "statement": "Un equipo diseña una arquitectura de difusión con SNS hacia Lambda, SQS y un endpoint HTTPS, y debe saber qué hace el servicio cuando una entrega falla y qué condiciones tiene una DLQ de suscripción, antes de dar su diseño por cerrado ante el comité técnico. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "SNS",
+        "reintentos",
+        "DLQ"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-5-1-reflexion-01",
+      "title": "Reflexión: cómo diseñaría la entrega de eventos de operación sin perderlos",
+      "statement": "Elige una carga que conozcas (por ejemplo, una tienda con varias cuentas, una canalización de despliegue y avisos de AWS Health) y escribe un registro breve de decisión sobre cómo moverías sus eventos de operación, en 5 a 7 líneas:\n\n1) Decisión: qué fuente de eventos usarías (AWS Health, CodeDeploy, CodePipeline), qué regla y qué destino (SNS, SQS o Lambda) y qué dato del evento decide si se actúa.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, una regla en cada cuenta, consultar la API a intervalos o confiar en los reintentos sin DLQ) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (el permiso del bus central, un archivo con su retención, las DLQ y una alarma sobre los mensajes que lleguen a ellas).\n\n4) Riesgo y comprobación: qué podría fallar (un destino caído más de lo que cubre la política de reintentos, una reproducción que repita efectos) y cómo lo comprobarías.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la fuente, el destino, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "arquitectura de eventos",
+        "DLQ",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html",
+        "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-account.html",
+        "https://docs.aws.amazon.com/health/latest/ug/cloudwatch-events-health.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/detect-state-changes-cloudwatch-events.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
