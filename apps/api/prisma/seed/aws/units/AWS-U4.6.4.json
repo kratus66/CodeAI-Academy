@@ -1,0 +1,1435 @@
+{
+  "code": "AWS-U4.6.4",
+  "lessons": [
+    {
+      "slug": "aws-u4-6-4-diagnostico-de-conectividad-nat-endpoints-vpn-y-transit-gateway",
+      "title": "Diagnóstico de conectividad: NAT, endpoints, VPN y Transit Gateway",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-vpc-nat-gateway",
+          "order": 0,
+          "note": "Qué es un NAT gateway y cómo se enruta el tráfico de las subredes privadas."
+        },
+        {
+          "resourceSlug": "aws-vpc-solucion-de-problemas-nat-gateway",
+          "order": 1,
+          "note": "Problemas habituales de un NAT gateway: creación, rutas, SG y NACL, fragmentación, 350 segundos y límites."
+        },
+        {
+          "resourceSlug": "aws-vpc-endpoints-de-gateway",
+          "order": 2,
+          "note": "Endpoints de gateway para S3 y DynamoDB: ruta con lista de prefijos y precedencia."
+        },
+        {
+          "resourceSlug": "aws-privatelink-acceso-con-endpoint-de-interfaz",
+          "order": 3,
+          "note": "Endpoints de interfaz: interfaces de red por subred, grupos de seguridad, DNS privado y ping."
+        },
+        {
+          "resourceSlug": "aws-vpc-politicas-de-endpoint",
+          "order": 4,
+          "note": "Políticas de endpoint: acceso por defecto, principales y límites."
+        },
+        {
+          "resourceSlug": "aws-site-to-site-vpn-tuneles",
+          "order": 5,
+          "note": "Túneles de un Site-to-Site VPN: dos túneles, redundancia y ancho de banda."
+        },
+        {
+          "resourceSlug": "aws-site-to-site-vpn-solucion-de-problemas",
+          "order": 6,
+          "note": "Resolución de problemas del dispositivo de puerta de enlace del cliente: con y sin BGP."
+        },
+        {
+          "resourceSlug": "aws-site-to-site-vpn-metricas-cloudwatch",
+          "order": 7,
+          "note": "Métricas de CloudWatch de VPN: TunnelState, TunnelDataIn y TunnelDataOut."
+        },
+        {
+          "resourceSlug": "aws-transit-gateway-como-funciona",
+          "order": 8,
+          "note": "Cómo funciona Transit Gateway: asociaciones, propagación, rutas agujero negro y zonas."
+        },
+        {
+          "resourceSlug": "aws-transit-gateway-tablas-de-rutas",
+          "order": 9,
+          "note": "Tablas de rutas de Transit Gateway: asociación, propagación y rutas estáticas."
+        },
+        {
+          "resourceSlug": "aws-vpc-tablas-de-rutas",
+          "order": 10,
+          "note": "Tablas de rutas de una VPC: ruta más específica y destinos."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-dominio-5",
+          "order": 11,
+          "note": "Dominio 5 de SOA-C03: tareas y habilidades de redes y entrega de contenido."
+        },
+        {
+          "resourceSlug": "aws-soa-c03-guia-de-examen",
+          "order": 12,
+          "note": "Guía de SOA-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Cuando una aplicación no llega a su destino, la causa casi siempre está en uno de cuatro sitios: la ruta, el grupo de seguridad, la NACL o el dispositivo intermedio (NAT gateway, endpoint, VPN o Transit Gateway). Diagnosticar es recorrer el camino en orden y descartar cada pieza con un dato. Esta unidad enseña el orden, los síntomas típicos de cada dispositivo y cómo comprobarlos con el arnés de red y con las métricas de AWS. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-02; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Qué debes saber de cada dispositivo según la documentación",
+          "items": [
+            "NAT gateway: en una subred pública con ruta a un internet gateway; la subred privada enruta 0.0.0.0/0 hacia él; corta a los 350 s de inactividad.",
+            "Endpoint de gateway: ruta con lista de prefijos en las tablas de rutas asociadas, sin costo, solo S3 y DynamoDB de la misma Región.",
+            "Endpoint de interfaz: una interfaz de red por zona, grupo de seguridad con HTTPS, DNS privado con DNS de la VPC activo y sin respuesta a ping.",
+            "Site-to-Site VPN: dos túneles en zonas distintas; TunnelState entre 0 y 1 indica que falta alguno.",
+            "Transit Gateway: cada adjunto se asocia a una tabla, propaga rutas a una o varias, y las subredes necesitan ruta hacia él."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "El orden del diagnóstico",
+          "text": "Para una conexión saliente comprueba, por este orden, la ruta de la subred de origen (la más específica gana, y debe apuntar al dispositivo correcto), el grupo de seguridad de salida, la NACL de salida de la subred y, como último paso, la NACL de entrada para la respuesta, porque la NACL no tiene estado y la respuesta vuelve a un puerto efímero. Si todo eso encaja, mira el dispositivo intermedio y el destino. Los flow logs muestran qué lado rechazó y Reachability Analyzer comprueba la configuración sin enviar tráfico."
+        },
+        {
+          "type": "paragraph",
+          "title": "Salida y acceso privado a servicios",
+          "text": "Un NAT gateway solo pasa tráfico de dentro hacia fuera, no responde a ping, no admite fragmentación ni IPsec directo y corta las conexiones inactivas a los 350 segundos. Para S3 y DynamoDB, un endpoint de gateway añade una ruta con lista de prefijos que gana a 0.0.0.0/0; para el resto de servicios, un endpoint de interfaz crea interfaces de red en tus subredes, necesita un grupo de seguridad que admita HTTPS y, con DNS privado, DNS de la VPC activo. Las políticas de endpoint limitan quién lo usa, pero no sustituyen a las políticas de IAM."
+        },
+        {
+          "type": "paragraph",
+          "title": "Conectividad híbrida y entre VPC",
+          "text": "Un Site-to-Site VPN tiene dos túneles; si uno cae, el tráfico conmuta al otro, pero la redundancia solo existe si configuras ambos. Vigila TunnelState y los registros de VPN. En un Transit Gateway, un adjunto con tabla asociada pero sin propagación ni ruta estática no tiene alcance; una ruta agujero negro descarta el tráfico; y cada VPC necesita una ruta hacia el Transit Gateway y una subred habilitada en cada zona de disponibilidad con recursos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: de síntoma a componente",
+          "text": "Síntoma 1: «Las instancias privadas no llegan a Internet y el NAT está Available». Revisa la ruta 0.0.0.0/0 de la subred privada y que no haya una ruta más específica que desvíe el tráfico. Síntoma 2: «Las llamadas largas se cortan». Es la inactividad de 350 segundos del NAT: activa keepalive. Síntoma 3: «S3 funciona pero DynamoDB no por el endpoint». Revisa que la tabla de rutas de la subred esté asociada al endpoint de DynamoDB. Síntoma 4: «La VPC nueva no ve a las demás». Revisa asociación, propagación y la ruta en las subredes. Cada síntoma señala un componente."
+        },
+        {
+          "type": "code",
+          "title": "Tabla de rutas de una subred privada (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const rutas = [\n  { destination: \"10.0.0.0/16\", target: \"local\" },\n  { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" },\n  { destination: \"192.168.0.0/16\", target: \"vgw-0f9e8d7c\" },\n];\n\n// La más específica que contiene la IP decide el destino.\nconsole.log(aws.network.routeFor(rutas, \"8.8.8.8\")); // nat-0a1b2c3d\nconsole.log(aws.network.routeFor(rutas, \"192.168.1.5\")); // vgw-0f9e8d7c"
+        },
+        {
+          "type": "mermaid",
+          "title": "En qué orden comprobar una conexión saliente",
+          "code": "flowchart TB\n  A[\"Una instancia no llega a su destino\"] --> R{\"¿Hay ruta hacia el destino y al dispositivo correcto?\"}\n  R -->|\"No\"| R1[\"Corregir la tabla de rutas de la subred\"]\n  R -->|\"Sí\"| S{\"¿El grupo de seguridad permite la salida?\"}\n  S -->|\"No\"| S1[\"Corregir el grupo de seguridad\"]\n  S -->|\"Sí\"| N{\"¿La NACL permite la ida y la respuesta?\"}\n  N -->|\"No\"| N1[\"Corregir la NACL, incluido el puerto efímero\"]\n  N -->|\"Sí\"| D[\"Revisar NAT, endpoint, VPN o Transit Gateway\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: endpoint de gateway o de interfaz",
+          "text": "Las opciones mezclan los dos tipos de endpoint. Si el servicio es S3 o DynamoDB y piden «sin costo», es de gateway con una ruta; si es cualquier otro servicio de AWS o piden una interfaz de red con grupo de seguridad, es de interfaz."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: probar el NAT gateway con ping",
+          "text": "Causa: esperar que el NAT gateway responda a un ping desde Internet o desde la VPC. Consecuencia: se concluye que está roto cuando solo pasa tráfico de dentro hacia fuera. Solución: prueba desde una instancia privada hacia un destino de Internet, no hacia el NAT."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: olvidar el puerto efímero en la NACL",
+          "text": "Causa: abrir solo el 443 en las reglas de la NACL de la subred privada. Consecuencia: la ida sale y la respuesta se rechaza, con timeouts que parecen fallos del destino. Solución: permite también el rango de puertos efímeros en el sentido de la respuesta."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: configurar un solo túnel de la VPN",
+          "text": "Causa: usar solo uno de los dos túneles de la conexión. Consecuencia: un mantenimiento o fallo en ese túnel corta la conectividad. Solución: configura ambos túneles y vigila TunnelState."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Localizar qué componente bloquea una conexión (ruta, grupo de seguridad, NACL, NAT, endpoint, VPN o Transit Gateway) y comprobar la corrección con el arnés de red. Criterio: las pruebas de los ejercicios pasan y al menos 6 de las 8 preguntas. Esta unidad prepara el examen SOA-C03, dominio 5. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz el ejemplo «de síntoma a componente» con tres síntomas nuevos inventados por ti. Explica con tus palabras el diagrama «En qué orden comprobar una conexión saliente»."
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La ruta más específica que roba el tráfico de Internet» y después el laboratorio guiado «Salida a Internet solo para la capa de aplicación»: comprueba con canConnect antes y después de tu cambio. Criterio de paso: las pruebas visibles pasan y conservas los nombres de los valores exportados."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Resuelve el laboratorio autónomo «Localizar qué componente bloquea la salida» sin mirar las pistas; verifica un caso por cada componente y el caso sin bloqueos."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Si una prueba falla, imprime el resultado de routeFor y de cada comprobación por separado. Pide a una IA que revise tu código y comprueba cada afirmación suya con el arnés antes de aceptarla."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué necesita una subred privada para salir por un NAT gateway, qué límites tiene un NAT gateway, en qué se diferencian los dos tipos de endpoint y qué revisar en una VPC adjunta a un Transit Gateway. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una VPC tiene tres subredes privadas, un NAT gateway por zona y una VPN a un Transit Gateway. Decide qué rutas pones en cada tabla y qué alarmas configuras. Pregunta de cierre: ¿por qué la NACL de la subred privada debe permitir un rango de puertos efímeros aunque solo salga tráfico HTTPS?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El NAT gateway debe estar en una subred pública, cuya tabla de rutas dirige el tráfico de Internet a un internet gateway; la subred privada necesita una ruta 0.0.0.0/0 hacia el NAT gateway. Los grupos de seguridad y las NACL de ambas subredes deben permitir el tráfico. Un NAT gateway solo pasa tráfico de dentro hacia fuera: no responde a ping desde Internet."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-4-tarjeta-01",
+      "title": "Tarjeta: salida por NAT gateway",
+      "statement": "¿Qué hace falta para que una subred privada salga a Internet por un NAT gateway?",
+      "concepts": [
+        "NAT gateway",
+        "tabla de rutas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cierra las conexiones inactivas tras 350 segundos y devuelve un RST (se evita con tráfico o keepalive de menos de 350 s). No admite fragmentación IP en TCP ni ICMP, ni IPsec directo (se usa NAT-T sobre UDP). Cada dirección IP admite hasta 55.000 conexiones simultáneas; con más, hay que añadir IP o NAT gateways. Un NAT gateway en estado Failed se elimina solo tras una hora."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-4-tarjeta-02",
+      "title": "Tarjeta: límites del NAT gateway",
+      "statement": "¿Qué límites y síntomas típicos tiene un NAT gateway?",
+      "concepts": [
+        "350 segundos",
+        "conexiones simultáneas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Añaden a cada tabla de rutas elegida una ruta cuyo destino es la lista de prefijos del servicio y cuyo destino de salto es el endpoint; no cuestan nada y no usan PrivateLink. Se aplica la ruta más específica, así que gana a 0.0.0.0/0 para ese servicio en la misma Región, pero no sirve para el servicio de otra Región. Los grupos de seguridad y las NACL deben permitir el tráfico al servicio."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-4-tarjeta-03",
+      "title": "Tarjeta: endpoints de gateway",
+      "statement": "¿Cómo funcionan los endpoints de gateway de S3 y DynamoDB?",
+      "concepts": [
+        "lista de prefijos",
+        "ruta del endpoint"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se crea una interfaz de red con IP privada en cada subred elegida (una por zona de disponibilidad). El grupo de seguridad del endpoint debe permitir el tráfico de entrada esperado (HTTPS, 443) y las NACL el de las interfaces. El DNS privado exige activar los nombres de host DNS y la resolución DNS de la VPC. Un endpoint de interfaz no responde a ping: usa nc o nmap."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-4-tarjeta-04",
+      "title": "Tarjeta: endpoints de interfaz",
+      "statement": "¿Qué debes configurar en un endpoint de interfaz para que funcione?",
+      "concepts": [
+        "interfaz de red de endpoint",
+        "DNS privado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es una política de recurso adjunta al endpoint que limita qué principales y acciones lo usan; por defecto concede acceso total. No sustituye ni anula las políticas de identidad ni las de recurso: se evalúan junto con ellas. En endpoints de gateway el Principal debe ser *, y para limitar a un principal se usa la clave aws:PrincipalArn. Un cambio tarda unos minutos en surtir efecto."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-4-tarjeta-05",
+      "title": "Tarjeta: políticas de endpoint",
+      "statement": "¿Qué hace una política de endpoint y qué no puede hacer?",
+      "concepts": [
+        "política de endpoint",
+        "aws:PrincipalArn"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cada conexión tiene dos túneles, con IP públicas distintas y en zonas de disponibilidad distintas: hay que configurar ambos para tener redundancia. La métrica TunnelState vale 1 con ambos activos y entre 0 y 1 si al menos un túnel no está activo; con BGP, 1 significa ESTABLISHED. Los registros de VPN ayudan a localizar el fallo en la puerta de enlace del cliente."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-4-tarjeta-06",
+      "title": "Tarjeta: Site-to-Site VPN",
+      "statement": "¿Cómo se diagnostica un Site-to-Site VPN?",
+      "concepts": [
+        "dos túneles",
+        "TunnelState"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cada adjunto se asocia a una sola tabla de rutas del Transit Gateway, y puede propagar sus rutas a una o varias; sin propagación o ruta estática, no hay ruta. Una ruta agujero negro descarta el tráfico. Además, la tabla de rutas de cada subred de la VPC debe tener una ruta hacia el Transit Gateway, y el adjunto necesita una subred habilitada en cada zona de disponibilidad con recursos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u4-6-4-tarjeta-07",
+      "title": "Tarjeta: Transit Gateway",
+      "statement": "¿Qué debes revisar cuando una VPC adjunta a un Transit Gateway no se comunica con otra?",
+      "concepts": [
+        "tabla de rutas del adjunto",
+        "propagación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Modelo de la subred privada de la aplicación (sale a Internet por un NAT gateway).\nexport const vpc = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    {\n      id: \"subnet-app\",\n      cidr: \"10.0.2.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n        { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" },\n        { destination: \"192.168.0.0/16\", target: \"vgw-0f9e8d7c\" },\n        { destination: \"93.184.216.0/24\", target: \"vgw-0f9e8d7c\" },\n      ],\n      nacl: [\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n      ],\n    },\n  ],\n  securityGroups: [{ id: \"sg-app\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] }],\n};\n",
+      "solution": {
+        "code": "// Modelo de la subred privada de la aplicación (sale a Internet por un NAT gateway).\nexport const vpc = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    {\n      id: \"subnet-app\",\n      cidr: \"10.0.2.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n        { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" },\n        { destination: \"192.168.0.0/16\", target: \"vgw-0f9e8d7c\" },\n      ],\n      nacl: [\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n      ],\n    },\n  ],\n  securityGroups: [{ id: \"sg-app\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] }],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Llama a routeFor con la tabla de la subred y la IP 93.184.216.34. ¿Qué destino devuelve? Compáralo con el de 8.8.8.8."
+        },
+        {
+          "level": 2,
+          "text": "La ruta más larga que contiene la IP gana. Una ruta más específica que 0.0.0.0/0 desvía el tráfico aunque exista la ruta general por el NAT."
+        },
+        {
+          "level": 3,
+          "text": "Elimina la ruta 93.184.216.0/24 hacia el virtual private gateway y conserva las de 10.0.0.0/16, 0.0.0.0/0 y 192.168.0.0/16."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la aplicación llega al servicio por HTTPS",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"10.0.2.10\", securityGroups: [\"sg-app\"] }, to: { ip: \"93.184.216.34\" }, protocol: \"tcp\", port: 443 });\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "otro destino de Internet sigue saliendo por el NAT gateway",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"10.0.2.10\", securityGroups: [\"sg-app\"] }, to: { ip: \"198.51.100.7\" }, protocol: \"tcp\", port: 443 });\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "la ruta general sigue siendo el NAT gateway",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = vpc.subnets[0].routes;\nassert.strictEqual(aws.network.routeFor(tabla, \"93.184.216.34\"), \"nat-0a1b2c3d\");\nassert.strictEqual(aws.network.routeFor(tabla, \"8.8.8.8\"), \"nat-0a1b2c3d\");"
+          }
+        },
+        {
+          "name": "la red local sigue yendo por el virtual private gateway",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = vpc.subnets[0].routes;\nassert.strictEqual(aws.network.routeFor(tabla, \"192.168.1.5\"), \"vgw-0f9e8d7c\");\nassert.strictEqual(aws.network.routeFor(tabla, \"10.0.2.20\"), \"local\");"
+          }
+        },
+        {
+          "name": "Internet no puede iniciar conexiones hacia la subred privada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"203.0.113.9\" }, to: { ip: \"10.0.2.10\", securityGroups: [\"sg-app\"] }, protocol: \"tcp\", port: 443 });\nassert.strictEqual(r.allowed, false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u4-6-4-debug-01",
+      "title": "La ruta más específica que roba el tráfico de Internet",
+      "statement": "Las instancias de la subred privada `subnet-app` (10.0.2.0/24) dejaron de llegar a un servicio concreto de Internet (93.184.216.34) tras añadir una ruta por el virtual private gateway. El código inicial exporta el modelo `vpc` para el arnés de red: la tabla de rutas envía 0.0.0.0/0 al NAT gateway `nat-0a1b2c3d`, la red local 192.168.0.0/16 al virtual private gateway y, por error, también el rango público 93.184.216.0/24 al virtual private gateway; el arnés no modela ese destino, de modo que la ruta rechaza el tráfico. Corrige la tabla de rutas sin perder la ruta hacia la red local ni la salida general por el NAT gateway, y comprueba con `aws.network.canConnect` y `aws.network.routeFor`.",
+      "concepts": [
+        "ruta más específica",
+        "NAT gateway",
+        "tabla de rutas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Modelo de la VPC con tres capas: pública, aplicación y datos.\nexport const vpc = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    {\n      id: \"subnet-publica\",\n      cidr: \"10.0.1.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n        { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" },\n      ],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"-1\", cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"-1\", cidr: \"0.0.0.0/0\" },\n      ],\n    },\n    {\n      id: \"subnet-app\",\n      cidr: \"10.0.2.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n      ],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 8080, toPort: 8080, cidr: \"10.0.1.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.3.0/24\" },\n        { direction: \"outbound\", number: 120, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.1.0/24\" },\n      ],\n    },\n    {\n      id: \"subnet-datos\",\n      cidr: \"10.0.3.0/24\",\n      routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.2.0/24\" },\n      ],\n    },\n  ],\n  securityGroups: [\n    { id: \"sg-app\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 8080, toPort: 8080, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-datos\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n  ],\n};\n",
+      "solution": {
+        "code": "// Modelo de la VPC con tres capas: pública, aplicación y datos.\nexport const vpc = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    {\n      id: \"subnet-publica\",\n      cidr: \"10.0.1.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n        { destination: \"0.0.0.0/0\", target: \"igw-0a1b2c3d\" },\n      ],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"-1\", cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"-1\", cidr: \"0.0.0.0/0\" },\n      ],\n    },\n    {\n      id: \"subnet-app\",\n      cidr: \"10.0.2.0/24\",\n      routes: [\n        { destination: \"10.0.0.0/16\", target: \"local\" },\n        { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" },\n      ],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" },\n        { direction: \"inbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 8080, toPort: 8080, cidr: \"10.0.1.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" },\n        { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.3.0/24\" },\n        { direction: \"outbound\", number: 120, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.1.0/24\" },\n      ],\n    },\n    {\n      id: \"subnet-datos\",\n      cidr: \"10.0.3.0/24\",\n      routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }],\n      nacl: [\n        { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" },\n        { direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"10.0.2.0/24\" },\n      ],\n    },\n  ],\n  securityGroups: [\n    { id: \"sg-app\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 8080, toPort: 8080, cidr: \"10.0.1.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-datos\", rules: [{ direction: \"inbound\", protocol: \"tcp\", fromPort: 3306, toPort: 3306, cidr: \"10.0.2.0/24\" }, { direction: \"outbound\", protocol: \"-1\", cidr: \"0.0.0.0/0\" }] },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba aplicación hacia 93.184.216.34 por tcp/443 y aplicación hacia 10.0.3.20 por tcp/3306. Lee el campo `reason` de cada resultado."
+        },
+        {
+          "level": 2,
+          "text": "La subred de la aplicación solo tiene la ruta local, y el grupo de datos admite 3306 desde el CIDR de la capa pública, no desde el de la aplicación."
+        },
+        {
+          "level": 3,
+          "text": "Añade a la subred de la aplicación la ruta 0.0.0.0/0 hacia nat-0a1b2c3d y cambia el CIDR de la regla de entrada de sg-datos a 10.0.2.0/24."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la aplicación sale a Internet por HTTPS",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"10.0.2.10\", securityGroups: [\"sg-app\"] }, to: { ip: \"93.184.216.34\" }, protocol: \"tcp\", port: 443 });\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "la aplicación llega a la base de datos por 3306",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"10.0.2.10\", securityGroups: [\"sg-app\"] }, to: { ip: \"10.0.3.20\", securityGroups: [\"sg-datos\"] }, protocol: \"tcp\", port: 3306 });\nassert.strictEqual(r.allowed, true, r.reason);"
+          }
+        },
+        {
+          "name": "la capa de datos no sale a Internet",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"10.0.3.20\", securityGroups: [\"sg-datos\"] }, to: { ip: \"93.184.216.34\" }, protocol: \"tcp\", port: 443 });\nassert.strictEqual(r.allowed, false);\nconst datos = vpc.subnets.find((s) => s.id === \"subnet-datos\");\nassert.strictEqual(aws.network.routeFor(datos!.routes, \"8.8.8.8\"), null);"
+          }
+        },
+        {
+          "name": "Internet no inicia conexiones hacia la aplicación",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = aws.network.canConnect(vpc as never, { from: { ip: \"203.0.113.9\" }, to: { ip: \"10.0.2.10\", securityGroups: [\"sg-app\"] }, protocol: \"tcp\", port: 8080 });\nassert.strictEqual(r.allowed, false);"
+          }
+        },
+        {
+          "name": "la aplicación no llega a la base de datos por otros puertos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "for (const p of [22, 5432]) {\n  const r = aws.network.canConnect(vpc as never, { from: { ip: \"10.0.2.10\", securityGroups: [\"sg-app\"] }, to: { ip: \"10.0.3.20\", securityGroups: [\"sg-datos\"] }, protocol: \"tcp\", port: p });\n  assert.strictEqual(r.allowed, false, String(p));\n}"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u4-6-4-lab-guiado-01",
+      "title": "Salida a Internet solo para la capa de aplicación",
+      "statement": "Una VPC tiene tres capas: `subnet-publica`, `subnet-app` (10.0.2.0/24, grupo `sg-app`) y `subnet-datos` (10.0.3.0/24, grupo `sg-datos`). La aplicación debe salir a Internet por HTTPS usando el NAT gateway `nat-0a1b2c3d`, la capa de datos no debe tener ninguna ruta hacia Internet y solo la aplicación puede llegar a la base de datos por tcp/3306. El código inicial exporta el modelo `vpc` y tiene dos defectos: la subred de la aplicación no tiene ruta de salida y el grupo de seguridad de datos admite el origen equivocado. Corrígelos con `aws.network.canConnect` sin dar salida a la capa de datos.",
+      "concepts": [
+        "tabla de rutas privada",
+        "NAT gateway",
+        "grupo de seguridad de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "interface Modelo {\n  subnets: { id: string; routes: { destination: string; target: string }[]; nacl: unknown[] }[];\n  securityGroups: { id: string; rules: unknown[] }[];\n}\n\ninterface Peticion {\n  subnetId: string;\n  sgIds: string[];\n  destino: string; // dirección IPv4 de Internet\n  protocolo: \"tcp\" | \"udp\";\n  puerto: number;\n  clientPort?: number; // puerto efímero del cliente; por defecto, 49152\n}\n\n// Devuelve el primer componente que bloquea la salida a Internet, en este orden:\n//   \"ruta\" (sin ruta, o una ruta que no es un nat- ni un igw-), \"sg-salida\", \"nacl-salida\", \"nacl-entrada\" (respuesta)\n// o \"ninguno\" si nada bloquea. Usa aws.network.routeFor, securityGroupAllows y naclAllows.\n// Si la subred no existe, lanza Error(\"Subred desconocida: <id>\").\nexport function diagnosticar(modelo: Modelo, peticion: Peticion): string {\n  return \"ninguno\";\n}\n",
+      "solution": {
+        "code": "interface Modelo {\n  subnets: { id: string; routes: { destination: string; target: string }[]; nacl: unknown[] }[];\n  securityGroups: { id: string; rules: unknown[] }[];\n}\n\ninterface Peticion {\n  subnetId: string;\n  sgIds: string[];\n  destino: string; // dirección IPv4 de Internet\n  protocolo: \"tcp\" | \"udp\";\n  puerto: number;\n  clientPort?: number; // puerto efímero del cliente; por defecto, 49152\n}\n\nexport function diagnosticar(modelo: Modelo, peticion: Peticion): string {\n  const subred = modelo.subnets.find((s) => s.id === peticion.subnetId);\n  if (!subred) throw new Error(`Subred desconocida: ${peticion.subnetId}`);\n  const salida = aws.network.routeFor(subred.routes, peticion.destino);\n  if (salida === null || !(salida.startsWith(\"nat-\") || salida.startsWith(\"igw-\"))) return \"ruta\";\n  const reglas = peticion.sgIds.flatMap((id) => modelo.securityGroups.find((g) => g.id === id)?.rules ?? []);\n  const ida = { direction: \"outbound\" as const, protocol: peticion.protocolo, port: peticion.puerto, peer: peticion.destino };\n  if (!aws.network.securityGroupAllows(reglas as never, ida)) return \"sg-salida\";\n  if (!aws.network.naclAllows(subred.nacl as never, ida).allowed) return \"nacl-salida\";\n  const vuelta = { direction: \"inbound\" as const, protocol: peticion.protocolo, port: peticion.clientPort ?? 49152, peer: peticion.destino };\n  if (!aws.network.naclAllows(subred.nacl as never, vuelta).allowed) return \"nacl-entrada\";\n  return \"ninguno\";\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "una subred sin bloqueos da ninguno",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"app\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-b\", cidr: \"10.0.4.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-c\", cidr: \"10.0.5.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"deny\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"93.184.216.0/24\" }, { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-d\", cidr: \"10.0.6.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 2000, cidr: \"0.0.0.0/0\" }] },\n    { id: \"datos\", cidr: \"10.0.3.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"vpn\", cidr: \"10.0.7.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"vgw-0f9e8d7c\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n  ],\n  securityGroups: [\n    { id: \"sg-https\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-nada\", rules: [] },\n  ],\n};\nconst pet = (subnetId: string, sgIds: string[], destino: string, puerto = 443, extra: object = {}) => ({ subnetId, sgIds, destino, protocolo: \"tcp\" as const, puerto, ...extra });\nassert.strictEqual(diagnosticar(modelo, pet(\"app\", [\"sg-https\"], \"93.184.216.34\")), \"ninguno\");"
+          }
+        },
+        {
+          "name": "sin ruta de salida el componente es la ruta",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"app\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-b\", cidr: \"10.0.4.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-c\", cidr: \"10.0.5.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"deny\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"93.184.216.0/24\" }, { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-d\", cidr: \"10.0.6.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 2000, cidr: \"0.0.0.0/0\" }] },\n    { id: \"datos\", cidr: \"10.0.3.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"vpn\", cidr: \"10.0.7.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"vgw-0f9e8d7c\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n  ],\n  securityGroups: [\n    { id: \"sg-https\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-nada\", rules: [] },\n  ],\n};\nconst pet = (subnetId: string, sgIds: string[], destino: string, puerto = 443, extra: object = {}) => ({ subnetId, sgIds, destino, protocolo: \"tcp\" as const, puerto, ...extra });\nassert.strictEqual(diagnosticar(modelo, pet(\"datos\", [\"sg-https\"], \"93.184.216.34\")), \"ruta\");\nassert.strictEqual(diagnosticar(modelo, pet(\"vpn\", [\"sg-https\"], \"93.184.216.34\")), \"ruta\");"
+          }
+        },
+        {
+          "name": "un grupo de seguridad que no permite el puerto bloquea la salida",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"app\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-b\", cidr: \"10.0.4.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-c\", cidr: \"10.0.5.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"deny\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"93.184.216.0/24\" }, { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-d\", cidr: \"10.0.6.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 2000, cidr: \"0.0.0.0/0\" }] },\n    { id: \"datos\", cidr: \"10.0.3.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"vpn\", cidr: \"10.0.7.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"vgw-0f9e8d7c\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n  ],\n  securityGroups: [\n    { id: \"sg-https\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-nada\", rules: [] },\n  ],\n};\nconst pet = (subnetId: string, sgIds: string[], destino: string, puerto = 443, extra: object = {}) => ({ subnetId, sgIds, destino, protocolo: \"tcp\" as const, puerto, ...extra });\nassert.strictEqual(diagnosticar(modelo, pet(\"app\", [\"sg-nada\"], \"93.184.216.34\")), \"sg-salida\");\nassert.strictEqual(diagnosticar(modelo, pet(\"app\", [\"sg-https\"], \"93.184.216.34\", 80)), \"sg-salida\");"
+          }
+        },
+        {
+          "name": "la NACL que rechaza la ida se distingue por destino",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"app\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-b\", cidr: \"10.0.4.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-c\", cidr: \"10.0.5.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"deny\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"93.184.216.0/24\" }, { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-d\", cidr: \"10.0.6.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 2000, cidr: \"0.0.0.0/0\" }] },\n    { id: \"datos\", cidr: \"10.0.3.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"vpn\", cidr: \"10.0.7.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"vgw-0f9e8d7c\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n  ],\n  securityGroups: [\n    { id: \"sg-https\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-nada\", rules: [] },\n  ],\n};\nconst pet = (subnetId: string, sgIds: string[], destino: string, puerto = 443, extra: object = {}) => ({ subnetId, sgIds, destino, protocolo: \"tcp\" as const, puerto, ...extra });\nassert.strictEqual(diagnosticar(modelo, pet(\"app-c\", [\"sg-https\"], \"93.184.216.34\")), \"nacl-salida\");\nassert.strictEqual(diagnosticar(modelo, pet(\"app-c\", [\"sg-https\"], \"198.51.100.7\")), \"ninguno\");"
+          }
+        },
+        {
+          "name": "la NACL que rechaza la respuesta se detecta con el puerto efímero",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"app\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-b\", cidr: \"10.0.4.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-c\", cidr: \"10.0.5.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"deny\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"93.184.216.0/24\" }, { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-d\", cidr: \"10.0.6.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 2000, cidr: \"0.0.0.0/0\" }] },\n    { id: \"datos\", cidr: \"10.0.3.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"vpn\", cidr: \"10.0.7.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"vgw-0f9e8d7c\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n  ],\n  securityGroups: [\n    { id: \"sg-https\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-nada\", rules: [] },\n  ],\n};\nconst pet = (subnetId: string, sgIds: string[], destino: string, puerto = 443, extra: object = {}) => ({ subnetId, sgIds, destino, protocolo: \"tcp\" as const, puerto, ...extra });\nassert.strictEqual(diagnosticar(modelo, pet(\"app-b\", [\"sg-https\"], \"93.184.216.34\")), \"nacl-entrada\");\nassert.strictEqual(diagnosticar(modelo, pet(\"app-d\", [\"sg-https\"], \"93.184.216.34\")), \"nacl-entrada\");\nassert.strictEqual(diagnosticar(modelo, pet(\"app-d\", [\"sg-https\"], \"93.184.216.34\", 443, { clientPort: 1500 })), \"ninguno\");"
+          }
+        },
+        {
+          "name": "una subred desconocida lanza un error",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const modelo = {\n  cidr: \"10.0.0.0/16\",\n  subnets: [\n    { id: \"app\", cidr: \"10.0.2.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-b\", cidr: \"10.0.4.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-c\", cidr: \"10.0.5.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"deny\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"93.184.216.0/24\" }, { direction: \"outbound\", number: 110, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"app-d\", cidr: \"10.0.6.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"nat-0a1b2c3d\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 2000, cidr: \"0.0.0.0/0\" }] },\n    { id: \"datos\", cidr: \"10.0.3.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n    { id: \"vpn\", cidr: \"10.0.7.0/24\", routes: [{ destination: \"10.0.0.0/16\", target: \"local\" }, { destination: \"0.0.0.0/0\", target: \"vgw-0f9e8d7c\" }], nacl: [{ direction: \"outbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }, { direction: \"inbound\", number: 100, action: \"allow\", protocol: \"tcp\", fromPort: 1024, toPort: 65535, cidr: \"0.0.0.0/0\" }] },\n  ],\n  securityGroups: [\n    { id: \"sg-https\", rules: [{ direction: \"outbound\", protocol: \"tcp\", fromPort: 443, toPort: 443, cidr: \"0.0.0.0/0\" }] },\n    { id: \"sg-nada\", rules: [] },\n  ],\n};\nconst pet = (subnetId: string, sgIds: string[], destino: string, puerto = 443, extra: object = {}) => ({ subnetId, sgIds, destino, protocolo: \"tcp\" as const, puerto, ...extra });\nassert.throws(() => diagnosticar(modelo, pet(\"nada\", [\"sg-https\"], \"93.184.216.34\")), /Subred desconocida: nada/);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u4-6-4-lab-autonomo-01",
+      "title": "Localizar qué componente bloquea la salida",
+      "statement": "Escribe `diagnosticar(modelo, peticion)` para localizar qué componente bloquea la salida a Internet de una subred, en este orden: `\"ruta\"` (no hay ruta hacia el destino o el destino de la ruta no es un `nat-` ni un `igw-`), `\"sg-salida\"` (los grupos de `sgIds` no permiten la salida), `\"nacl-salida\"` (la NACL de la subred rechaza la ida) y `\"nacl-entrada\"` (la NACL rechaza la respuesta al puerto efímero `clientPort`, 49152 por defecto); si nada bloquea, `\"ninguno\"`. `modelo` tiene `subnets` (con `routes` y `nacl`) y `securityGroups` (con `rules`); usa `aws.network.routeFor`, `aws.network.securityGroupAllows` y `aws.network.naclAllows`. Una subred desconocida lanza `Error(\"Subred desconocida: <id>\")`.",
+      "concepts": [
+        "diagnóstico de conectividad",
+        "ruta, grupo de seguridad y NACL",
+        "puerto efímero"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Que el NAT gateway responda a un ping desde Internet",
+            "explanation": "Descartada: solo pasa tráfico de dentro hacia fuera y no responde a ping."
+          },
+          {
+            "id": "b",
+            "text": "Que la subred privada tenga una ruta 0.0.0.0/0 hacia el NAT gateway",
+            "explanation": "Es la correcta: sin esa ruta el tráfico de Internet no llega al NAT."
+          },
+          {
+            "id": "c",
+            "text": "Que la subred privada tenga una ruta hacia un endpoint de interfaz",
+            "explanation": "Descartada: un endpoint de interfaz no da salida a Internet general."
+          },
+          {
+            "id": "d",
+            "text": "Que el TTL de la zona alojada privada sea inferior a 60 segundos",
+            "explanation": "Descartada: el DNS no explica la falta de ruta hacia Internet."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-01",
+      "title": "Instancias privadas sin salida a Internet",
+      "statement": "Las instancias de una subred privada no llegan a Internet y el NAT gateway está en estado Available. ¿Qué es lo MÁS adecuado comprobar primero?",
+      "concepts": [
+        "NAT gateway",
+        "tabla de rutas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar TCP keepalive con un valor inferior a 350 segundos",
+            "explanation": "Es la correcta: así la conexión no queda inactiva el tiempo suficiente para cortarse."
+          },
+          {
+            "id": "b",
+            "text": "Añadir una regla de NACL de entrada para el puerto 22",
+            "explanation": "Descartada: no tiene relación con el corte por inactividad."
+          },
+          {
+            "id": "c",
+            "text": "Sustituir el NAT gateway por un endpoint de gateway",
+            "explanation": "Descartada: un endpoint de gateway no sirve a un servicio externo cualquiera."
+          },
+          {
+            "id": "d",
+            "text": "Subir el número de reglas del grupo de seguridad de salida",
+            "explanation": "Descartada: una regla más no cambia el tiempo de inactividad."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-02",
+      "title": "Conexiones largas que se cortan",
+      "statement": "Las conexiones de una aplicación a un servicio externo por NAT gateway se cortan cuando quedan inactivas unos minutos y el cliente recibe un RST. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "350 segundos",
+        "TCP keepalive"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un endpoint de interfaz de S3 con una interfaz en cada subred",
+            "explanation": "Descartada: funciona, pero tiene cargo por hora y por datos."
+          },
+          {
+            "id": "b",
+            "text": "Un internet gateway adjunto a la VPC y una IP pública por instancia",
+            "explanation": "Descartada: expone las instancias y no cumple el requisito de privacidad."
+          },
+          {
+            "id": "c",
+            "text": "Una conexión de VPN hacia la oficina para salir desde allí",
+            "explanation": "Descartada: añade un camino innecesario y sin relación con S3."
+          },
+          {
+            "id": "d",
+            "text": "Un endpoint de gateway de S3 asociado a la tabla de rutas de la subred",
+            "explanation": "Es la correcta: añade la ruta con la lista de prefijos y no tiene cargo."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-03",
+      "title": "Acceso a S3 sin NAT ni Internet",
+      "statement": "Instancias de una subred privada deben acceder a un bucket de S3 de la misma Región sin pasar por un NAT gateway y sin costo adicional. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "endpoint de gateway",
+        "tabla de rutas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El grupo de seguridad del endpoint debe permitir el tráfico HTTPS de entrada esperado",
+            "explanation": "Cumple: por defecto se asocia el grupo predeterminado, que puede no permitirlo."
+          },
+          {
+            "id": "b",
+            "text": "El endpoint de interfaz usa una ruta con lista de prefijos en la tabla de rutas",
+            "explanation": "No cumple: eso lo hacen los endpoints de gateway, no los de interfaz."
+          },
+          {
+            "id": "c",
+            "text": "Se pueden elegir varias subredes de la misma zona de disponibilidad",
+            "explanation": "No cumple: solo se admite una subred por zona de disponibilidad."
+          },
+          {
+            "id": "d",
+            "text": "El endpoint responde a ping para facilitar las pruebas de conectividad",
+            "explanation": "No cumple: no responde a ping: se prueba con nc o nmap."
+          },
+          {
+            "id": "e",
+            "text": "Para usar DNS privado hay que activar nombres de host DNS y resolución DNS de la VPC",
+            "explanation": "Cumple: es un requisito de la VPC para el DNS privado."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-04",
+      "title": "Dos hechos sobre endpoints de interfaz",
+      "statement": "Un equipo crea un endpoint de interfaz para un servicio de AWS. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "endpoint de interfaz",
+        "DNS privado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Ambos túneles están activos y con la mitad del ancho de banda",
+            "explanation": "Descartada: la métrica indica estado, no ancho de banda."
+          },
+          {
+            "id": "b",
+            "text": "Al menos uno de los dos túneles no está activo",
+            "explanation": "Es la correcta: los valores entre 0 y 1 indican que no todos los túneles están activos."
+          },
+          {
+            "id": "c",
+            "text": "La conexión VPN está apagada por completo y sin tráfico",
+            "explanation": "Descartada: con ambos túneles caídos el valor sería 0."
+          },
+          {
+            "id": "d",
+            "text": "El dispositivo del cliente usa BGP con sesiones establecidas",
+            "explanation": "Descartada: con ambos túneles establecidos el valor sería 1."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-05",
+      "title": "Un túnel de VPN caído",
+      "statement": "La métrica TunnelState de una conexión Site-to-Site VPN estática muestra un valor de 0,5. ¿Cuál es la interpretación MÁS adecuada?",
+      "concepts": [
+        "TunnelState",
+        "dos túneles"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La tabla de rutas del Transit Gateway asociada al adjunto y la ruta hacia él en las subredes de la VPC",
+            "explanation": "Es la correcta: sin ruta propagada o estática y sin ruta en la subred, no hay camino."
+          },
+          {
+            "id": "b",
+            "text": "La política de endpoint de las tablas de rutas de la VPC",
+            "explanation": "Descartada: los endpoints de VPC no intervienen en el enrutamiento del Transit Gateway."
+          },
+          {
+            "id": "c",
+            "text": "El número de conexiones simultáneas de cada NAT gateway",
+            "explanation": "Descartada: no tiene relación con el enrutamiento entre VPC."
+          },
+          {
+            "id": "d",
+            "text": "La métrica TunnelDataIn de las conexiones VPN existentes",
+            "explanation": "Descartada: mide tráfico de túneles VPN, no el enrutamiento entre VPC."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-06",
+      "title": "Una VPC adjunta que no ve a otra",
+      "statement": "Se adjunta una nueva VPC a un Transit Gateway, pero no se comunica con las demás VPC adjuntas. ¿Qué es lo MÁS adecuado revisar?",
+      "concepts": [
+        "Transit Gateway",
+        "propagación de rutas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El endpoint de gateway tiene un cargo por hora como el de interfaz",
+            "explanation": "No cumple: los endpoints de gateway no tienen cargo adicional."
+          },
+          {
+            "id": "b",
+            "text": "El tráfico a S3 de otra Región también viaja por el endpoint",
+            "explanation": "No cumple: la lista de prefijos es específica de cada Región."
+          },
+          {
+            "id": "c",
+            "text": "Las instancias de subredes sin la tabla asociada usan el punto de enlace público",
+            "explanation": "Cumple: solo usan el endpoint las subredes cuya tabla está asociada."
+          },
+          {
+            "id": "d",
+            "text": "El tráfico a S3 de la misma Región usa la ruta del endpoint por ser más específica",
+            "explanation": "Cumple: la lista de prefijos del servicio gana a 0.0.0.0/0."
+          },
+          {
+            "id": "e",
+            "text": "Se pueden editar o borrar a mano las rutas que añade el endpoint",
+            "explanation": "No cumple: se pueden ver, pero no modificar ni eliminar."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-07",
+      "title": "Dos hechos sobre endpoints de gateway",
+      "statement": "Una VPC usa un endpoint de gateway de S3 y una ruta 0.0.0.0/0 hacia un internet gateway. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "lista de prefijos",
+        "ruta más específica"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Abrir el protocolo ESP en el grupo de seguridad de entrada",
+            "explanation": "Descartada: el NAT gateway no admite IPsec directo, aunque se abra."
+          },
+          {
+            "id": "b",
+            "text": "Subir el TTL de la ruta 0.0.0.0/0 hacia el NAT gateway",
+            "explanation": "Descartada: las rutas no tienen TTL y no afecta al protocolo."
+          },
+          {
+            "id": "c",
+            "text": "Usar NAT-Traversal para encapsular el tráfico IPsec en UDP",
+            "explanation": "Es la correcta: UDP es un protocolo admitido por el NAT gateway."
+          },
+          {
+            "id": "d",
+            "text": "Crear otra IP en el NAT gateway para el túnel",
+            "explanation": "Descartada: más IP aumentan conexiones, no admiten IPsec."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SOA-C03",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u4-6-4-quiz-08",
+      "title": "IPsec a través de un NAT gateway",
+      "statement": "Un cliente no consigue establecer un túnel IPsec desde una instancia privada hacia una red externa a través de un NAT gateway. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "NAT-T",
+        "NAT gateway"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C3",
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u4-6-4-reflexion-01",
+      "title": "Reflexión: cómo localizarías un fallo de conectividad híbrida",
+      "statement": "Piensa en una aplicación en una VPC que falla de forma intermitente al hablar con un sistema local a través de una VPN conectada a un Transit Gateway, y escribe un registro breve de decisión sobre cómo lo diagnosticarías, en 5 a 7 líneas:\n\n1) Decisión: qué compruebas primero (el estado de los túneles y la métrica TunnelState, las tablas de rutas de la VPC y del Transit Gateway, o los flow logs) y por qué esa herramienta responde a lo que sabes del síntoma.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, reiniciar los túneles o recrear el adjunto sin mirar las rutas) y por qué no la eliges.\n\n3) Consecuencia: qué asumes (el tiempo de diagnóstico, un posible corte al tocar rutas o el costo de activar más registros) y cómo lo mitigas.\n\n4) Evidencia: qué dato concreto te confirma o descarta la hipótesis (por ejemplo, una ruta ausente en la tabla asociada o un REJECT en los registros).\n\n5) Revisión: cuándo volverías a decidir y qué cambio de la red lo motivaría.\n\nCriterio: una decisión justificada en un dato del problema, una alternativa descartada con motivo, un costo asumido y una evidencia concreta.",
+      "concepts": [
+        "NAT gateway",
+        "VPN",
+        "Transit Gateway"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-troubleshooting.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpce-interface.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/Troubleshooting.html",
+        "https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-cloudwatch-vpn.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html",
+        "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html",
+        "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/sysops-administrator-associate-03/sysops-administrator-associate-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
