@@ -1,0 +1,1457 @@
+{
+  "code": "AWS-U5.2.1",
+  "lessons": [
+    {
+      "slug": "aws-u5-2-1-cloudformation-avanzado",
+      "title": "CloudFormation avanzado: recursos personalizados, macros, hooks y pilas anidadas",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-cloudformation-recursos-personalizados",
+          "order": 0,
+          "note": "Recursos personalizados: ServiceToken, tiempo de espera y comparación con el registro."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-recursos-personalizados-lambda",
+          "order": 1,
+          "note": "Recursos personalizados respaldados por Lambda."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-recursos-personalizados-respuesta",
+          "order": 2,
+          "note": "Solicitudes Create, Update y Delete y la respuesta a la URL prefirmada."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-macros",
+          "order": 3,
+          "note": "Macros: Transform, Fn::Transform y transformaciones alojadas por CloudFormation."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-macros-resumen",
+          "order": 4,
+          "note": "Funcionamiento de las macros: conjuntos de cambios, capacidades y limitaciones."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-macros-definicion",
+          "order": 5,
+          "note": "Definición de una macro: evento, respuesta, alcance y orden de evaluación."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-hooks-que-es",
+          "order": 6,
+          "note": "Qué son los Hooks de CloudFormation y sus formas de implementación."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-hooks-conceptos",
+          "order": 7,
+          "note": "Conceptos de los Hooks: modo FAIL o WARN, destinos, controladores y límites."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-pilas-anidadas",
+          "order": 8,
+          "note": "Pilas anidadas: AWS::CloudFormation::Stack, package y operaciones desde la raíz."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-referencias-entre-pilas",
+          "order": 9,
+          "note": "Referencias entre pilas: Export e ImportValue."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-conjuntos-de-cambios",
+          "order": 10,
+          "note": "Conjuntos de cambios para revisar lo que añade una macro."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-2",
+          "order": 11,
+          "note": "Guía de DOP-C02, dominio 2: tareas 2.1 a 2.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 12,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "CloudFormation ya no se limita a declarar recursos: cuando una plantilla necesita lógica propia, hay cuatro herramientas distintas y confundirlas es el error de examen más barato de cometer. Un recurso personalizado ejecuta tu código al crear, cambiar o borrar la pila; una macro reescribe la plantilla antes de procesarla; un Hook inspecciona lo que se va a aprovisionar y lo deja pasar o lo frena; una pila anidada reutiliza una plantilla como pieza. Todas aparecen en el examen DOP-C02, dominio 2, tarea 2.1 (definir infraestructura y componentes reutilizables), con enunciados largos y varias restricciones: el tiempo límite, la revisión previa, el modo de aviso o el alcance de la macro suelen decidir la respuesta. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las cuatro herramientas frente a frente",
+          "items": [
+            "Recurso personalizado: AWS::CloudFormation::CustomResource con ServiceToken (ARN de SNS o Lambda de la misma región); recibe Create, Update y Delete y responde a una URL prefirmada.",
+            "Macro: una función de Lambda más un recurso AWS::CloudFormation::Macro; se usa con Transform (plantilla entera) o Fn::Transform (nodos hermanos).",
+            "Hook: código que se invoca justo antes de crear, actualizar o eliminar; en modo FAIL detiene y en modo WARN avisa.",
+            "Pila anidada: AWS::CloudFormation::Stack con TemplateURL; se actualiza desde la raíz y se lee con Fn::GetAtt [pila, Outputs.Nombre].",
+            "Referencia entre pilas independientes: Export en Outputs e Fn::ImportValue; solo se ven las salidas publicadas.",
+            "Registro de CloudFormation: tipos con Create, Read, Update, Delete y List, y detección de deriva, sin Lambda o SNS propios."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Recursos personalizados: tu código dentro de la pila",
+          "text": "Un recurso personalizado sirve para lo que CloudFormation no modela (consultar una AMI, registrar un dominio externo). CloudFormation envía una solicitud JSON con el tipo (Create, Update o Delete), las propiedades y un ResponseURL de S3 prefirmado; en las actualizaciones también llegan las propiedades anteriores, y solo se envía Update cuando cambiaron. La función debe responder con Status SUCCESS o FAILED, un PhysicalResourceId y los identificadores de la solicitud, con un cuerpo de hasta 4096 bytes. Si no responde antes de ServiceTimeout (por defecto 3600 segundos, máximo 3600), la operación de la pila falla. Una función atascada que nunca responde bloquea la pila durante una hora, así que ajusta el tiempo al esperado sin quedarte corto. Frente a los tipos del registro, el recurso personalizado no se registra, pero solo admite Create, Update y Delete."
+        },
+        {
+          "type": "paragraph",
+          "title": "Macros: reescribir la plantilla, con revisión",
+          "text": "Una macro es una función de Lambda que recibe un fragmento (la plantilla entera con Transform, o los nodos hermanos con Fn::Transform) y devuelve el fragmento procesado con status success y el mismo requestId. Se define con AWS::CloudFormation::Macro en la cuenta donde se va a usar; para compartirla se da acceso entre cuentas a la función y se crea una definición en cada cuenta. Las macros se evalúan de lo más anidado hacia fuera, no son recursivas y no admiten Fn::ImportValue. Como pueden añadir recursos, incluso de IAM, la práctica recomendada es crear un conjunto de cambios y revisarlo; crear la pila directamente exige CAPABILITY_AUTO_EXPAND. Un conjunto de pilas con permisos administrados por el servicio no admite plantillas con macros. AWS::Include y AWS::Serverless son macros alojadas por CloudFormation, sin cargo."
+        },
+        {
+          "type": "paragraph",
+          "title": "Hooks y pilas anidadas: validar antes y componer después",
+          "text": "Un Hook se ejecuta justo antes de crear, actualizar o eliminar recursos, pilas o conjuntos de cambios, y evalúa con reglas de Guard, una función de Lambda, controles proactivos de Control Tower o código propio. Su resultado es éxito, FAIL (detiene) o WARN (avisa y continúa): lo recomendable es empezar en WARN, medir el efecto y pasar a FAIL. Cada invocación tiene un límite de 30 segundos y 3 reintentos. Las pilas anidadas, en cambio, componen: la raíz declara AWS::CloudFormation::Stack con TemplateURL y Parameters, lee las salidas con Fn::GetAtt (lo que crea el orden de dependencias) y se actualiza desde la raíz, de modo que solo se modifican las anidadas con plantilla cambiada. El comando package sube las plantillas locales a S3 y deploy reconoce las capacidades de IAM. Entre pilas independientes, la pieza correcta es Export más ImportValue."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: validar con un Hook y componer con pilas anidadas",
+          "text": "Una plataforma quiere que cada pila de producto nazca con una red estándar y con los buckets cifrados. Paso 1: la red es una pila anidada reutilizable; la raíz pasa parámetros y lee sus salidas con Fn::GetAtt, así que CloudFormation crea primero la red. Paso 2: antes de aprovisionar, un Hook con reglas de Guard comprueba que cada bucket tenga cifrado y bloqueo de acceso público; se activa en WARN durante el primer mes. Paso 3: con los avisos medidos, se pasa a FAIL. Paso 4: lo que no cabe en una plantilla (registrar un dominio externo) va en un recurso personalizado con ServiceTimeout de cinco minutos. Resultado: cada herramienta resuelve el problema para el que existe."
+        },
+        {
+          "type": "code",
+          "title": "Un recurso personalizado con ARN y tiempo límite ajustado (valores ficticios)",
+          "language": "typescript",
+          "code": "export const plantilla = {\n  AWSTemplateFormatVersion: \"2010-09-09\",\n  Resources: {\n    RegistroDns: {\n      Type: \"AWS::CloudFormation::CustomResource\",\n      Properties: {\n        ServiceToken: { \"Fn::GetAtt\": [\"FuncionAprovisionadora\", \"Arn\"] },\n        ServiceTimeout: \"300\",\n        Nombre: \"api.ejemplo.internal\",\n      },\n    },\n    FuncionAprovisionadora: { Type: \"AWS::Lambda::Function\", Properties: { Runtime: \"nodejs20.x\", Handler: \"index.handler\" } },\n  },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Qué herramienta de CloudFormation usar",
+          "code": "flowchart TD\n  N[\"Necesito lógica propia en CloudFormation\"] --> Q{\"¿Qué quiero hacer?\"}\n  Q -->|\"Ejecutar código al crear, cambiar o borrar\"| C[\"Recurso personalizado con ServiceToken\"]\n  Q -->|\"Reescribir la plantilla antes de procesarla\"| M[\"Macro con Transform o Fn::Transform y conjunto de cambios\"]\n  Q -->|\"Comprobar antes de aprovisionar y frenar o avisar\"| H[\"Hook en modo WARN y luego FAIL\"]\n  Q -->|\"Reutilizar una plantilla como pieza\"| A[\"Pila anidada con TemplateURL\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la macro no es un control de cumplimiento",
+          "text": "El enunciado pide que algo detenga o avise antes de aprovisionar. Las opciones ofrecen una macro que corrige la plantilla o una regla de AWS Config. Recuerda: solo un Hook evalúa justo antes de aprovisionar y puede bloquear (FAIL) o avisar (WARN); la macro transforma y Config detecta después."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: usar el nombre de la función como ServiceToken",
+          "text": "Causa: escribir Ref sobre la función de Lambda o su nombre en lugar del ARN, y dejar el tiempo límite por defecto. Consecuencia: CloudFormation no puede invocar la función y, si se atasca, la pila espera una hora. Solución: usa Fn::GetAtt [función, Arn] como ServiceToken, ajusta ServiceTimeout al tiempo esperado (entre 1 y 3600 segundos) y haz que la función siempre responda, también en error."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: aplicar una macro sin revisar el conjunto de cambios",
+          "text": "Causa: crear la pila directamente con CAPABILITY_AUTO_EXPAND porque «es más rápido». Consecuencia: la macro puede añadir recursos, incluso de IAM, que nadie ha visto antes de crearse. Solución: crea un conjunto de cambios, reconoce las capacidades necesarias, revisa lo que se añade y ejecútalo; para conjuntos de pilas con permisos del servicio no se admiten macros."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: poner un Hook en FAIL desde el primer día",
+          "text": "Causa: activar el bloqueo sin medir cuántas pilas existentes incumplen la regla. Consecuencia: los despliegues legítimos dejan de funcionar y el equipo desactiva el Hook. Solución: empieza en WARN, revisa los avisos, corrige las plantillas y pasa a FAIL; cuida que la evaluación tarde menos de 30 segundos por invocación."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre recurso personalizado, macro, Hook, pila anidada y exportación para una necesidad de infraestructura, configurarla (ServiceToken, tiempo límite, Transform, modo WARN o FAIL, Outputs) y validar la plantilla con reglas de seguridad propias antes de desplegar. Esta unidad prepara el examen DOP-C02, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la herramienta y el dato del enunciado que la determina. Explica con tus palabras el diagrama «Qué herramienta de CloudFormation usar». Después responde: ¿por qué una macro no sustituye a un Hook?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La pila raíz que no ordena sus pilas anidadas» y después el laboratorio guiado «Validar la plantilla con reglas de seguridad propias antes del despliegue»: usa el arnés (securityIssues, validateTemplate y dependencyOrder) para comprobar la plantilla antes de desplegar. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Definir una macro con su registro de errores» y el ejercicio del recurso personalizado. Decide qué debe llevar cada propiedad según las páginas oficiales. Criterio de paso: las pruebas pasan y justificas cada decisión con la página de macros y la del protocolo de recursos personalizados."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una plantilla avanzada falla, no cambies a ciegas: comprueba primero si la plantilla es válida, si las referencias entre recursos crean el orden esperado, si el ServiceToken es un ARN y si el tiempo límite es razonable. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué recibe y devuelve un recurso personalizado, qué procesa una macro según Transform o Fn::Transform, qué hace un Hook en WARN y en FAIL y cómo se leen las salidas de una pila anidada. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la organización usa conjuntos de pilas con permisos administrados por el servicio y quiere aplicar una macro a todas las cuentas. Decide qué cambias y qué pierdes. Pregunta de cierre: un compañero propone resolver todo con recursos personalizados porque «hacen de todo»; ¿qué riesgos le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Recibe una solicitud JSON con RequestType (Create, Update o Delete), ResponseURL (un URL prefirmado de S3) y ResourceProperties; en Update llega también OldResourceProperties. Debe devolver al ResponseURL un JSON de hasta 4096 bytes con Status (SUCCESS o FAILED), PhysicalResourceId, StackId, RequestId y LogicalResourceId. Sin respuesta antes del tiempo límite, la operación de la pila falla."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-1-tarjeta-01",
+      "title": "Tarjeta: el protocolo del recurso personalizado",
+      "statement": "¿Qué recibe y qué debe devolver el proveedor de un recurso personalizado?",
+      "concepts": [
+        "RequestType",
+        "ResponseURL",
+        "4096 bytes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "ServiceToken es obligatorio y es el ARN de un tema de Amazon SNS o de una función de Lambda de la misma región que la pila. ServiceTimeout es opcional, va de 1 a 3600 segundos y por defecto vale 3600 (una hora): si la función se atasca y no responde, la pila falla al agotarse. Conviene ajustarlo al tiempo esperado, sin quedarse corto."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-1-tarjeta-02",
+      "title": "Tarjeta: ServiceToken y ServiceTimeout",
+      "statement": "¿Qué indican ServiceToken y ServiceTimeout en un recurso personalizado?",
+      "concepts": [
+        "ServiceToken",
+        "ServiceTimeout",
+        "3600"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En la sección Transform procesa la plantilla entera (menos esa sección). Con Fn::Transform procesa los nodos hermanos y sus hijos. Se evalúan de lo más anidado hacia fuera y, en la misma posición, en orden de aparición. AWS::Include y AWS::Serverless son macros alojadas por CloudFormation y se tratan igual."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-1-tarjeta-03",
+      "title": "Tarjeta: Transform frente a Fn::Transform",
+      "statement": "¿Qué parte de la plantilla procesa una macro según dónde se invoque?",
+      "concepts": [
+        "Transform",
+        "Fn::Transform",
+        "AWS::Include"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Crear y revisar un conjunto de cambios antes de ejecutarlo, porque la macro puede añadir recursos que no ves; si añade recursos de IAM hay que reconocer las capacidades. Para crear la pila directamente sin revisar se usa CAPABILITY_AUTO_EXPAND. Las macros solo existen en la cuenta donde se definió el recurso AWS::CloudFormation::Macro, y su dueño paga la función de Lambda."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-1-tarjeta-04",
+      "title": "Tarjeta: usar una macro con seguridad",
+      "statement": "¿Qué precauciones exige desplegar una plantilla que referencia una macro?",
+      "concepts": [
+        "conjunto de cambios",
+        "CAPABILITY_AUTO_EXPAND"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Se invoca justo antes de crear, actualizar o eliminar recursos, pilas o conjuntos de cambios (destinos RESOURCE, STACK, CHANGE_SET y CLOUD_CONTROL). Si encuentra algo no conforme, en modo FAIL detiene el aprovisionamiento y en modo WARN deja continuar con un aviso. Se recomienda empezar en WARN y pasar a FAIL tras medir el efecto. Cada invocación tiene 30 segundos y 3 reintentos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-1-tarjeta-05",
+      "title": "Tarjeta: los Hooks de CloudFormation",
+      "statement": "¿Cuándo actúa un Hook y qué puede hacer con un recurso no conforme?",
+      "concepts": [
+        "FAIL",
+        "WARN",
+        "30 segundos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una pila anidada es un recurso AWS::CloudFormation::Stack con TemplateURL y Parameters; sus salidas se leen con Fn::GetAtt [pila, Outputs.Nombre]. Se actualiza desde la raíz, y solo cambian las anidadas con plantilla modificada. Entre pilas independientes se usa Export en Outputs y Fn::ImportValue: la referencia se limita a las salidas. El comando package sube las plantillas locales a S3."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-2-1-tarjeta-06",
+      "title": "Tarjeta: pilas anidadas y referencias entre pilas",
+      "statement": "¿Cómo se pasan datos entre pilas anidadas y en qué se distinguen de las exportaciones?",
+      "concepts": [
+        "AWS::CloudFormation::Stack",
+        "Outputs",
+        "ImportValue"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Pila raíz con red y aplicación anidadas.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"UrlRed\": {\n      \"Type\": \"String\"\n    },\n    \"UrlApp\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"PilaApp\": {\n      \"Type\": \"AWS::CloudFormation::Stack\",\n      \"Properties\": {\n        \"TemplateURL\": {\n          \"Ref\": \"UrlApp\"\n        },\n        \"Parameters\": {\n          \"SubredId\": {\n            \"Fn::GetAtt\": \"PilaRed.Outputs.SubredId\"\n          },\n          \"VpcId\": {\n            \"Ref\": \"PilaRedes\"\n          }\n        }\n      }\n    },\n    \"PilaRed\": {\n      \"Type\": \"AWS::CloudFormation::Stack\",\n      \"Properties\": {\n        \"TemplateURL\": {\n          \"Ref\": \"UrlRed\"\n        },\n        \"Parameters\": {\n          \"CidrVpc\": \"10.0.0.0/16\"\n        }\n      }\n    }\n  },\n  \"Outputs\": {\n    \"PuntoDeEntrada\": {\n      \"Value\": {\n        \"Fn::GetAtt\": [\n          \"PilaApp\",\n          \"Outputs.Url\"\n        ]\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Pila raíz con red y aplicación anidadas.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"UrlRed\": {\n      \"Type\": \"String\"\n    },\n    \"UrlApp\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"PilaApp\": {\n      \"Type\": \"AWS::CloudFormation::Stack\",\n      \"Properties\": {\n        \"TemplateURL\": {\n          \"Ref\": \"UrlApp\"\n        },\n        \"Parameters\": {\n          \"SubredId\": {\n            \"Fn::GetAtt\": [\n              \"PilaRed\",\n              \"Outputs.SubredId\"\n            ]\n          },\n          \"VpcId\": {\n            \"Fn::GetAtt\": [\n              \"PilaRed\",\n              \"Outputs.VpcId\"\n            ]\n          }\n        }\n      }\n    },\n    \"PilaRed\": {\n      \"Type\": \"AWS::CloudFormation::Stack\",\n      \"Properties\": {\n        \"TemplateURL\": {\n          \"Ref\": \"UrlRed\"\n        },\n        \"Parameters\": {\n          \"CidrVpc\": \"10.0.0.0/16\"\n        }\n      }\n    }\n  },\n  \"Outputs\": {\n    \"PuntoDeEntrada\": {\n      \"Value\": {\n        \"Fn::GetAtt\": [\n          \"PilaApp\",\n          \"Outputs.Url\"\n        ]\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Pasa la plantilla por validateTemplate y lee los mensajes: uno habla de un Ref a un nombre que no existe y otro de la forma de Fn::GetAtt."
+        },
+        {
+          "level": 2,
+          "text": "Hay dos defectos: Fn::GetAtt está escrito como texto «Recurso.Atributo» en lugar de lista, y VpcId hace Ref a una pila llamada PilaRedes que no existe."
+        },
+        {
+          "level": 3,
+          "text": "Usa { \"Fn::GetAtt\": [\"PilaRed\", \"Outputs.SubredId\"] } y { \"Fn::GetAtt\": [\"PilaRed\", \"Outputs.VpcId\"] }; así también se crea PilaRed antes que PilaApp."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la plantilla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);"
+          }
+        },
+        {
+          "name": "la pila de red se crea antes que la de aplicación",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const orden = aws.cfn.dependencyOrder(plantilla);\nassert.ok(orden !== null, \"La plantilla tiene un ciclo\");\nassert.ok(orden.indexOf(\"PilaRed\") >= 0 && orden.indexOf(\"PilaRed\") < orden.indexOf(\"PilaApp\"), \"PilaRed debe crearse antes de PilaApp\");"
+          }
+        },
+        {
+          "name": "la aplicación lee las dos salidas de la red con Fn::GetAtt en lista",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const p = plantilla.Resources.PilaApp.Properties.Parameters;\nassert.deepStrictEqual(p.SubredId, { \"Fn::GetAtt\": [\"PilaRed\", \"Outputs.SubredId\"] });\nassert.deepStrictEqual(p.VpcId, { \"Fn::GetAtt\": [\"PilaRed\", \"Outputs.VpcId\"] });"
+          }
+        },
+        {
+          "name": "conserva las plantillas anidadas y el parámetro de la red",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const r = plantilla.Resources;\nassert.strictEqual(r.PilaRed.Type, \"AWS::CloudFormation::Stack\");\nassert.deepStrictEqual(r.PilaRed.Properties.TemplateURL, { Ref: \"UrlRed\" });\nassert.deepStrictEqual(r.PilaApp.Properties.TemplateURL, { Ref: \"UrlApp\" });\nassert.strictEqual(r.PilaRed.Properties.Parameters.CidrVpc, \"10.0.0.0/16\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-2-1-debug-01",
+      "title": "La pila raíz que no ordena sus pilas anidadas",
+      "statement": "Un equipo de plataforma compone una pila raíz con dos pilas anidadas: `PilaRed` (red) y `PilaApp` (aplicación), que necesita el identificador de subred y de VPC que la pila de red publica en sus salidas `SubredId` y `VpcId`. El código inicial exporta la plantilla (`export const plantilla = {...}`, con el modelo del evaluador cfn del arnés): al desplegar, CloudFormation no garantiza que la red exista antes que la aplicación y la plantilla ni siquiera es válida. Localiza los defectos leyendo la página de pilas anidadas (cómo se lee la salida de una pila anidada) y corrígelos con el cambio mínimo: las dos entradas de `PilaApp` deben leer las salidas de `PilaRed` con `Fn::GetAtt` en forma de lista, sin escribir identificadores a mano, sin tocar `TemplateURL` ni los parámetros de `PilaRed`, y sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.cfn.validateTemplate` y `aws.cfn.dependencyOrder`. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "pilas anidadas",
+        "Fn::GetAtt",
+        "Outputs"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Registro DNS mediante un recurso personalizado.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"RolFuncion\": {\n      \"Type\": \"AWS::IAM::Role\",\n      \"Properties\": {\n        \"AssumeRolePolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Allow\",\n              \"Principal\": {\n                \"Service\": \"lambda.amazonaws.com\"\n              },\n              \"Action\": \"sts:AssumeRole\"\n            }\n          ]\n        }\n      }\n    },\n    \"FuncionAprovisionadora\": {\n      \"Type\": \"AWS::Lambda::Function\",\n      \"Properties\": {\n        \"Runtime\": \"nodejs20.x\",\n        \"Handler\": \"index.handler\",\n        \"Role\": {\n          \"Fn::GetAtt\": [\n            \"RolFuncion\",\n            \"Arn\"\n          ]\n        },\n        \"Code\": {\n          \"ZipFile\": \"exports.handler = async () => ({});\"\n        }\n      }\n    },\n    \"RegistroDns\": {\n      \"Type\": \"AWS::CloudFormation::CustomResource\",\n      \"Properties\": {\n        \"ServiceToken\": {\n          \"Ref\": \"FuncionAprovisionadora\"\n        },\n        \"ServiceTimeout\": \"7200\",\n        \"Nombre\": \"api.ejemplo.internal\"\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Registro DNS mediante un recurso personalizado.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"RolFuncion\": {\n      \"Type\": \"AWS::IAM::Role\",\n      \"Properties\": {\n        \"AssumeRolePolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Allow\",\n              \"Principal\": {\n                \"Service\": \"lambda.amazonaws.com\"\n              },\n              \"Action\": \"sts:AssumeRole\"\n            }\n          ]\n        }\n      }\n    },\n    \"FuncionAprovisionadora\": {\n      \"Type\": \"AWS::Lambda::Function\",\n      \"Properties\": {\n        \"Runtime\": \"nodejs20.x\",\n        \"Handler\": \"index.handler\",\n        \"Role\": {\n          \"Fn::GetAtt\": [\n            \"RolFuncion\",\n            \"Arn\"\n          ]\n        },\n        \"Code\": {\n          \"ZipFile\": \"exports.handler = async () => ({});\"\n        }\n      }\n    },\n    \"RegistroDns\": {\n      \"Type\": \"AWS::CloudFormation::CustomResource\",\n      \"Properties\": {\n        \"ServiceToken\": {\n          \"Fn::GetAtt\": [\n            \"FuncionAprovisionadora\",\n            \"Arn\"\n          ]\n        },\n        \"ServiceTimeout\": \"300\",\n        \"Nombre\": \"api.ejemplo.internal\"\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "el ServiceToken es el ARN de la función, no su nombre",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(plantilla.Resources.RegistroDns.Properties.ServiceToken, { \"Fn::GetAtt\": [\"FuncionAprovisionadora\", \"Arn\"] });"
+          }
+        },
+        {
+          "name": "la operación falla a los cinco minutos si no hay respuesta",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const t = Number(plantilla.Resources.RegistroDns.Properties.ServiceTimeout);\nassert.strictEqual(t, 300);"
+          }
+        },
+        {
+          "name": "la plantilla es válida y la función se crea antes que el recurso personalizado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);\nconst orden = aws.cfn.dependencyOrder(plantilla);\nassert.ok(orden !== null, \"La plantilla tiene un ciclo\");\nassert.ok(orden.indexOf(\"FuncionAprovisionadora\") >= 0 && orden.indexOf(\"FuncionAprovisionadora\") < orden.indexOf(\"RegistroDns\"), \"FuncionAprovisionadora debe crearse antes de RegistroDns\");"
+          }
+        },
+        {
+          "name": "conserva el nombre del registro y el tipo del recurso",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const r = plantilla.Resources.RegistroDns;\nassert.strictEqual(r.Type, \"AWS::CloudFormation::CustomResource\");\nassert.strictEqual(r.Properties.Nombre, \"api.ejemplo.internal\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-2-1-debug-02",
+      "title": "El recurso personalizado que espera una hora y recibe el nombre en lugar del ARN",
+      "statement": "Una plantilla crea un registro DNS interno con un recurso personalizado respaldado por Lambda (`RegistroDns`, de tipo `AWS::CloudFormation::CustomResource`, con la función `FuncionAprovisionadora`). El código inicial exporta la plantilla (`export const plantilla = {...}`). La función responde, cuando funciona, en menos de cinco minutos; el equipo exige que, si se atasca y no responde, la operación de la pila falle a los cinco minutos y no esperando una hora, y que el servicio reciba lo que CloudFormation necesita para invocar la función. Hoy no se cumple ninguna de las dos cosas. Corrige la plantilla con el cambio mínimo, sin cambiar la propiedad `Nombre` del recurso ni los nombres lógicos ni el valor exportado. Pista de método: contrasta qué devuelve `Ref` sobre una función de Lambda y qué exige `ServiceToken`, y los límites de `ServiceTimeout`, en las páginas oficiales. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "ServiceToken",
+        "ServiceTimeout",
+        "recursos personalizados"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Plataforma: buckets y grupos de seguridad.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"VpcId\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"BucketDatos\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"Properties\": {\n        \"BucketName\": \"datos-plataforma\"\n      }\n    },\n    \"BucketRegistros\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"Properties\": {\n        \"BucketName\": \"registros-plataforma\",\n        \"PublicAccessBlockConfiguration\": {\n          \"BlockPublicAcls\": true,\n          \"BlockPublicPolicy\": true,\n          \"IgnorePublicAcls\": false,\n          \"RestrictPublicBuckets\": false\n        }\n      }\n    },\n    \"SgBastion\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Acceso de administracion\",\n        \"VpcId\": {\n          \"Ref\": \"VpcId\"\n        },\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 22,\n            \"ToPort\": 22,\n            \"CidrIp\": \"0.0.0.0/0\"\n          }\n        ]\n      }\n    },\n    \"SgWeb\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Entrada web\",\n        \"VpcId\": {\n          \"Ref\": \"VpcId\"\n        },\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 443,\n            \"ToPort\": 443,\n            \"CidrIp\": \"0.0.0.0/0\"\n          },\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 3389,\n            \"ToPort\": 3389,\n            \"CidrIp\": \"0.0.0.0/0\"\n          }\n        ]\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Plataforma: buckets y grupos de seguridad.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"VpcId\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"BucketDatos\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"Properties\": {\n        \"BucketName\": \"datos-plataforma\",\n        \"PublicAccessBlockConfiguration\": {\n          \"BlockPublicAcls\": true,\n          \"BlockPublicPolicy\": true,\n          \"IgnorePublicAcls\": true,\n          \"RestrictPublicBuckets\": true\n        }\n      }\n    },\n    \"BucketRegistros\": {\n      \"Type\": \"AWS::S3::Bucket\",\n      \"Properties\": {\n        \"BucketName\": \"registros-plataforma\",\n        \"PublicAccessBlockConfiguration\": {\n          \"BlockPublicAcls\": true,\n          \"BlockPublicPolicy\": true,\n          \"IgnorePublicAcls\": true,\n          \"RestrictPublicBuckets\": true\n        }\n      }\n    },\n    \"SgBastion\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Acceso de administracion\",\n        \"VpcId\": {\n          \"Ref\": \"VpcId\"\n        },\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 22,\n            \"ToPort\": 22,\n            \"CidrIp\": \"10.0.0.0/16\"\n          }\n        ]\n      }\n    },\n    \"SgWeb\": {\n      \"Type\": \"AWS::EC2::SecurityGroup\",\n      \"Properties\": {\n        \"GroupDescription\": \"Entrada web\",\n        \"VpcId\": {\n          \"Ref\": \"VpcId\"\n        },\n        \"SecurityGroupIngress\": [\n          {\n            \"IpProtocol\": \"tcp\",\n            \"FromPort\": 443,\n            \"ToPort\": 443,\n            \"CidrIp\": \"0.0.0.0/0\"\n          }\n        ]\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.cfn.securityIssues con las tres reglas y lee la ruta de cada problema: te dice qué recurso y qué propiedad incumple la política."
+        },
+        {
+          "level": 2,
+          "text": "Hay cuatro defectos: un bucket sin PublicAccessBlockConfiguration, otro con dos opciones sin activar, el 22 abierto a 0.0.0.0/0 en SgBastion y el 3389 abierto a 0.0.0.0/0 en SgWeb."
+        },
+        {
+          "level": 3,
+          "text": "Activa las cuatro opciones en los dos buckets, cambia el CidrIp del 22 a 10.0.0.0/16 y quita la regla del 3389 de SgWeb, dejando el 443 abierto."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la plantilla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);"
+          }
+        },
+        {
+          "name": "ningún bucket sin bloqueos completos y ningún 22 ni 3389 abierto al mundo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.securityIssues(plantilla, [{ type: \"s3-no-public-access-block\", requireAll: true }, { type: \"sg-open-ingress\", port: 22 }, { type: \"sg-open-ingress\", port: 3389 }]), []);"
+          }
+        },
+        {
+          "name": "la web sigue pública solo por el 443",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const reglas = plantilla.Resources.SgWeb.Properties.SecurityGroupIngress;\nassert.strictEqual(reglas.length, 1);\nassert.strictEqual(reglas[0].FromPort, 443);\nassert.strictEqual(reglas[0].CidrIp, \"0.0.0.0/0\");"
+          }
+        },
+        {
+          "name": "la administración por el 22 se conserva desde el rango corporativo",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const reglas = plantilla.Resources.SgBastion.Properties.SecurityGroupIngress;\nassert.strictEqual(reglas.length, 1);\nassert.strictEqual(reglas[0].FromPort, 22);\nassert.strictEqual(reglas[0].CidrIp, \"10.0.0.0/16\");"
+          }
+        },
+        {
+          "name": "conserva los dos buckets y sus nombres",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const r = plantilla.Resources;\nassert.strictEqual(r.BucketDatos.Properties.BucketName, \"datos-plataforma\");\nassert.strictEqual(r.BucketRegistros.Properties.BucketName, \"registros-plataforma\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u5-2-1-lab-guiado-01",
+      "title": "Validar la plantilla con reglas de seguridad propias antes del despliegue",
+      "statement": "La política de la plataforma es: (1) ningún bucket de S3 puede quedar sin los cuatro bloqueos de acceso público activados; (2) ningún grupo de seguridad admite los puertos 22 ni 3389 desde cualquier origen (0.0.0.0/0); (3) la web sigue siendo pública solo por el 443; (4) la administración por el 22 se conserva, pero únicamente desde el rango corporativo 10.0.0.0/16. Un CloudFormation Hook aplica reglas así justo antes de aprovisionar; aquí las ensayas antes con el arnés. La plantilla (`export const plantilla = {…}`) incumple varias reglas: corrígela con ayuda de `aws.cfn.securityIssues` con las reglas `{ type: \"s3-no-public-access-block\", requireAll: true }` y `{ type: \"sg-open-ingress\", port }` para los puertos 22 y 3389, y de `aws.cfn.validateTemplate`, sin cambiar los nombres lógicos ni los nombres de los buckets ni el nombre del valor exportado. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "Hooks",
+        "validación previa",
+        "securityIssues"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Definición de una macro de cumplimiento.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"RolMacro\": {\n      \"Type\": \"AWS::IAM::Role\",\n      \"Properties\": {\n        \"AssumeRolePolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Allow\",\n              \"Principal\": {\n                \"Service\": \"lambda.amazonaws.com\"\n              },\n              \"Action\": \"sts:AssumeRole\"\n            }\n          ]\n        }\n      }\n    },\n    \"FuncionMacro\": {\n      \"Type\": \"AWS::Lambda::Function\",\n      \"Properties\": {\n        \"Runtime\": \"nodejs20.x\",\n        \"Handler\": \"index.handler\",\n        \"Role\": {\n          \"Fn::GetAtt\": [\n            \"RolMacro\",\n            \"Arn\"\n          ]\n        },\n        \"Code\": {\n          \"ZipFile\": \"exports.handler = async () => ({});\"\n        }\n      }\n    },\n    \"GrupoRegistrosMacro\": {\n      \"Type\": \"AWS::Logs::LogGroup\",\n      \"Properties\": {\n        \"RetentionInDays\": 30\n      }\n    },\n    \"RolRegistrosMacro\": {\n      \"Type\": \"AWS::IAM::Role\",\n      \"Properties\": {\n        \"AssumeRolePolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Allow\",\n              \"Principal\": {\n                \"Service\": \"cloudformation.amazonaws.com\"\n              },\n              \"Action\": \"sts:AssumeRole\"\n            }\n          ]\n        }\n      }\n    },\n    \"MacroCumplimiento\": {\n      \"Type\": \"AWS::CloudFormation::Macro\",\n      \"Properties\": {\n        \"Name\": \"CumplimientoEtiquetas\",\n        \"FunctionName\": {\n          \"Ref\": \"FuncionMacro\"\n        },\n        \"LogGroupName\": \"/macros/cumplimiento\",\n        \"LogRoleArn\": {\n          \"Fn::GetAtt\": [\n            \"RolRegistros\",\n            \"Arn\"\n          ]\n        }\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Definición de una macro de cumplimiento.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"RolMacro\": {\n      \"Type\": \"AWS::IAM::Role\",\n      \"Properties\": {\n        \"AssumeRolePolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Allow\",\n              \"Principal\": {\n                \"Service\": \"lambda.amazonaws.com\"\n              },\n              \"Action\": \"sts:AssumeRole\"\n            }\n          ]\n        }\n      }\n    },\n    \"FuncionMacro\": {\n      \"Type\": \"AWS::Lambda::Function\",\n      \"Properties\": {\n        \"Runtime\": \"nodejs20.x\",\n        \"Handler\": \"index.handler\",\n        \"Role\": {\n          \"Fn::GetAtt\": [\n            \"RolMacro\",\n            \"Arn\"\n          ]\n        },\n        \"Code\": {\n          \"ZipFile\": \"exports.handler = async () => ({});\"\n        }\n      }\n    },\n    \"GrupoRegistrosMacro\": {\n      \"Type\": \"AWS::Logs::LogGroup\",\n      \"Properties\": {\n        \"RetentionInDays\": 30\n      }\n    },\n    \"RolRegistrosMacro\": {\n      \"Type\": \"AWS::IAM::Role\",\n      \"Properties\": {\n        \"AssumeRolePolicyDocument\": {\n          \"Version\": \"2012-10-17\",\n          \"Statement\": [\n            {\n              \"Effect\": \"Allow\",\n              \"Principal\": {\n                \"Service\": \"cloudformation.amazonaws.com\"\n              },\n              \"Action\": \"sts:AssumeRole\"\n            }\n          ]\n        }\n      }\n    },\n    \"MacroCumplimiento\": {\n      \"Type\": \"AWS::CloudFormation::Macro\",\n      \"Properties\": {\n        \"Name\": \"CumplimientoEtiquetas\",\n        \"FunctionName\": {\n          \"Fn::GetAtt\": [\n            \"FuncionMacro\",\n            \"Arn\"\n          ]\n        },\n        \"LogGroupName\": {\n          \"Ref\": \"GrupoRegistrosMacro\"\n        },\n        \"LogRoleArn\": {\n          \"Fn::GetAtt\": [\n            \"RolRegistrosMacro\",\n            \"Arn\"\n          ]\n        }\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la plantilla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);"
+          }
+        },
+        {
+          "name": "la función, el grupo y el rol se crean antes que la macro",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const orden = aws.cfn.dependencyOrder(plantilla);\nassert.ok(orden !== null, \"La plantilla tiene un ciclo\");\nassert.ok(orden.indexOf(\"FuncionMacro\") >= 0 && orden.indexOf(\"FuncionMacro\") < orden.indexOf(\"MacroCumplimiento\"), \"FuncionMacro debe crearse antes de MacroCumplimiento\");\nassert.ok(orden.indexOf(\"GrupoRegistrosMacro\") >= 0 && orden.indexOf(\"GrupoRegistrosMacro\") < orden.indexOf(\"MacroCumplimiento\"), \"GrupoRegistrosMacro debe crearse antes de MacroCumplimiento\");\nassert.ok(orden.indexOf(\"RolRegistrosMacro\") >= 0 && orden.indexOf(\"RolRegistrosMacro\") < orden.indexOf(\"MacroCumplimiento\"), \"RolRegistrosMacro debe crearse antes de MacroCumplimiento\");"
+          }
+        },
+        {
+          "name": "FunctionName lleva el ARN de la función",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(plantilla.Resources.MacroCumplimiento.Properties.FunctionName, { \"Fn::GetAtt\": [\"FuncionMacro\", \"Arn\"] });"
+          }
+        },
+        {
+          "name": "los registros van al grupo de la plantilla con Ref",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(plantilla.Resources.MacroCumplimiento.Properties.LogGroupName, { Ref: \"GrupoRegistrosMacro\" });"
+          }
+        },
+        {
+          "name": "LogRoleArn lleva el ARN del rol de registros",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(plantilla.Resources.MacroCumplimiento.Properties.LogRoleArn, { \"Fn::GetAtt\": [\"RolRegistrosMacro\", \"Arn\"] });"
+          }
+        },
+        {
+          "name": "conserva el tipo y el nombre de la macro",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const m = plantilla.Resources.MacroCumplimiento;\nassert.strictEqual(m.Type, \"AWS::CloudFormation::Macro\");\nassert.strictEqual(m.Properties.Name, \"CumplimientoEtiquetas\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u5-2-1-lab-autonomo-01",
+      "title": "Definir una macro con su registro de errores",
+      "statement": "Un equipo define una macro de cumplimiento de etiquetas con un recurso `AWS::CloudFormation::Macro` (`MacroCumplimiento`) que invoca la función de Lambda `FuncionMacro`. La plantilla (`export const plantilla = {…}`) debe cumplir: (1) `FunctionName` lleva lo que la página de definición de macros exige para la función (no su nombre); (2) los errores de la macro se envían al grupo de registros `GrupoRegistrosMacro` de la propia plantilla, referenciado con `Ref` y no con un nombre escrito a mano; (3) el rol `RolRegistrosMacro` (el que asume CloudFormation para escribir registros) se indica en `LogRoleArn`; (4) la función, el grupo y el rol se crean antes que la macro. Hoy hay varios defectos y la plantilla ni siquiera es válida. Corrígela con `aws.cfn.validateTemplate` y `aws.cfn.dependencyOrder`, sin cambiar los nombres lógicos, el nombre de la macro (`Name`) ni el valor exportado. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "AWS::CloudFormation::Macro",
+        "LogGroupName",
+        "LogRoleArn"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Subir ServiceTimeout a 7200 segundos para dar margen a la función",
+            "explanation": "Descartada: el máximo es 3600 segundos y no acorta la espera."
+          },
+          {
+            "id": "b",
+            "text": "Reducir solo el tiempo de espera de la función de Lambda a cinco minutos",
+            "explanation": "Descartada: si la función se corta no envía respuesta y la pila sigue esperando hasta una hora."
+          },
+          {
+            "id": "c",
+            "text": "Fijar ServiceTimeout en 300 segundos en el recurso personalizado",
+            "explanation": "Es la correcta: CloudFormation falla la operación a los cinco minutos si no hay respuesta."
+          },
+          {
+            "id": "d",
+            "text": "Registrar el recurso como tipo del registro de CloudFormation",
+            "explanation": "Descartada: el enunciado excluye el registro y no es el ajuste que limita la espera."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-01",
+      "title": "Limitar la espera de un recurso personalizado atascado",
+      "statement": "Una pila usa un recurso personalizado respaldado por Lambda para registrar un dominio en un servicio externo. La función responde en unos dos minutos cuando todo va bien, pero en un incidente se atascó y la creación de la pila esperó una hora. El equipo exige que, si vuelve a atascarse, la operación falle a los cinco minutos, sin registrar un tipo en el registro de CloudFormation ni cambiar el servicio externo. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ServiceTimeout",
+        "recurso personalizado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un Hook de CloudFormation en modo FAIL desde el primer día",
+            "explanation": "Descartada: bloquearía despliegues desde el principio, algo que el enunciado excluye."
+          },
+          {
+            "id": "b",
+            "text": "Un Hook de CloudFormation en modo WARN que luego se cambia a FAIL",
+            "explanation": "Es la correcta: avisa sin afectar a las pilas y después bloquea con la misma lógica."
+          },
+          {
+            "id": "c",
+            "text": "Una regla de AWS Config que evalúe los buckets ya creados",
+            "explanation": "Descartada: detecta después de aprovisionar; no actúa justo antes ni puede detener la operación."
+          },
+          {
+            "id": "d",
+            "text": "Una macro que añada el cifrado a cada bucket al procesar la plantilla",
+            "explanation": "Descartada: modifica plantillas, pero no avisa ni bloquea según una evaluación."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-02",
+      "title": "Hook en modo aviso antes de bloquear",
+      "statement": "Una organización quiere comprobar, justo antes de aprovisionar, que ningún bucket de S3 de sus pilas carezca de cifrado, y detener la operación si lo incumple. Aún no sabe cuántas pilas existentes fallarían, así que el primer mes no debe bloquear ningún despliegue y solo avisar, y después debe empezar a bloquear sin cambiar la lógica de evaluación. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Hooks",
+        "WARN",
+        "FAIL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Usar la macro en Transform y revisar el conjunto de cambios, con las capacidades de IAM, antes de ejecutarlo",
+            "explanation": "Es la correcta: procesa la plantilla entera y permite revisar lo añadido antes de ejecutar."
+          },
+          {
+            "id": "b",
+            "text": "Referenciar la macro con Fn::Transform dentro de un solo recurso de la plantilla",
+            "explanation": "Descartada: solo procesa los nodos hermanos de ese recurso, no la plantilla completa."
+          },
+          {
+            "id": "c",
+            "text": "Crear la pila directamente con la capacidad CAPABILITY_AUTO_EXPAND",
+            "explanation": "Descartada: expande y crea sin pasar por la revisión que exige seguridad."
+          },
+          {
+            "id": "d",
+            "text": "Declarar la macro como recurso personalizado de la plantilla",
+            "explanation": "Descartada: un recurso personalizado no reescribe la plantilla ni añade recursos a otros."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-03",
+      "title": "Una macro para toda la plantilla con revisión previa",
+      "statement": "Un equipo de plataforma ha creado una macro que añade etiquetas obligatorias y, a veces, un rol de IAM de auditoría a todos los recursos de cualquier plantilla. Los equipos de aplicación deben aplicarla a la plantilla completa y el responsable de seguridad exige ver todo lo que la macro añade antes de que se cree nada. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Transform",
+        "conjunto de cambios"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Ejecutar deploy directamente sobre la plantilla raíz con las rutas locales",
+            "explanation": "Descartada: TemplateURL debe apuntar a S3; package es quien sustituye la ruta local."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutar package y después deploy sin indicar ninguna capacidad de IAM",
+            "explanation": "Descartada: con un rol de IAM con nombre hay que reconocer la capacidad al desplegar."
+          },
+          {
+            "id": "c",
+            "text": "Pegar el contenido de las anidadas dentro de la plantilla raíz y desplegarla",
+            "explanation": "Descartada: elimina las pilas anidadas, y el enunciado exige no copiar sus recursos."
+          },
+          {
+            "id": "d",
+            "text": "Ejecutar aws cloudformation package para subir las plantillas a S3 y deploy con --capabilities CAPABILITY_NAMED_IAM",
+            "explanation": "Es la correcta: package sube y reescribe TemplateURL, y deploy reconoce el rol de IAM."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-04",
+      "title": "Desplegar pilas anidadas desde plantillas locales",
+      "statement": "Un equipo mantiene una plantilla raíz que referencia, con rutas locales, dos plantillas anidadas (red y aplicación); la de aplicación crea un rol de IAM con nombre. Quieren desplegarlo desde la línea de comandos sin copiar los recursos de las anidadas en la raíz y sin subir a mano los archivos a S3. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "package",
+        "pilas anidadas",
+        "capacidades"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Anidar la pila de red dentro de cada pila de aplicación con AWS::CloudFormation::Stack",
+            "explanation": "Descartada: cada aplicación tendría su propia copia de la red y la mantendría."
+          },
+          {
+            "id": "b",
+            "text": "Copiar los identificadores de subred a un parámetro de cada pila de aplicación",
+            "explanation": "Descartada: los valores se desactualizan y no hay una referencia a las salidas publicadas."
+          },
+          {
+            "id": "c",
+            "text": "Publicar los valores con Export en Outputs de la pila de red e importarlos con Fn::ImportValue",
+            "explanation": "Es la correcta: limita las referencias a las salidas y mantiene pilas independientes."
+          },
+          {
+            "id": "d",
+            "text": "Crear un recurso personalizado en cada aplicación que consulte la VPC por API",
+            "explanation": "Descartada: da acceso a cualquier valor, no solo a los que el equipo de red publica."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-05",
+      "title": "Compartir la red entre pilas de equipos distintos",
+      "statement": "El equipo de red mantiene una pila con la VPC y las subredes y la actualiza por su cuenta. Cinco equipos de aplicación crean pilas propias, con ciclos de vida independientes, que deben usar esa subred y ese grupo de seguridad. Los equipos de aplicación no deben crear ni mantener reglas de red, y solo deben poder referenciar valores que el equipo de red decida publicar. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Export",
+        "ImportValue",
+        "pilas independientes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "CloudFormation espera hasta una hora la respuesta, como en un recurso personalizado",
+            "explanation": "Descartada: esa espera es de los recursos personalizados, no de los Hooks."
+          },
+          {
+            "id": "b",
+            "text": "La invocación supera el límite de 30 segundos, se reintenta hasta tres veces y la ejecución del Hook se marca como fallida",
+            "explanation": "Es la correcta: son los límites documentados de tiempo y reintentos de los Hooks."
+          },
+          {
+            "id": "c",
+            "text": "El Hook se da por superado tras el tiempo límite y la pila se crea sin evaluación",
+            "explanation": "Descartada: el tiempo límite se trata como error y no como un éxito."
+          },
+          {
+            "id": "d",
+            "text": "El Hook cambia a modo WARN por sí solo y la pila se crea con un aviso",
+            "explanation": "Descartada: el modo no cambia automáticamente: lo configura el equipo."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-06",
+      "title": "Un Hook cuya evaluación tarda demasiado",
+      "statement": "Un equipo implementa un Hook con una función de Lambda que recorre cientos de recursos de la plantilla y consulta otros servicios, de modo que cada evaluación tarda unos cuarenta y cinco segundos. El Hook está en modo FAIL y es obligatorio para los despliegues de producción. ¿Qué es lo MÁS probable que ocurra al lanzar una pila?",
+      "concepts": [
+        "Hooks",
+        "30 segundos",
+        "reintentos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Al eliminar la pila no se envía solicitud Delete al recurso personalizado",
+            "explanation": "No cumple: sí se envía una solicitud Delete en ese caso."
+          },
+          {
+            "id": "b",
+            "text": "En una solicitud Update llegan las propiedades nuevas y las anteriores, y solo se envía si cambiaron las propiedades",
+            "explanation": "Cumple: la función no necesita detectar los cambios por sí misma."
+          },
+          {
+            "id": "c",
+            "text": "El ServiceToken puede ser una función de Lambda de cualquier región",
+            "explanation": "No cumple: debe estar en la misma región que la pila."
+          },
+          {
+            "id": "d",
+            "text": "La respuesta puede ocupar hasta un megabyte si incluye datos de salida",
+            "explanation": "No cumple: el cuerpo no puede superar 4096 bytes."
+          },
+          {
+            "id": "e",
+            "text": "La función debe enviar su respuesta JSON, de hasta 4096 bytes, al URL prefirmado de S3 que recibe",
+            "explanation": "Cumple: es el canal de respuesta documentado del protocolo."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-07",
+      "title": "Dos hechos sobre el protocolo de un recurso personalizado",
+      "statement": "Un equipo escribe la función de Lambda que respalda un recurso personalizado crítico y revisa el protocolo con CloudFormation antes de pasarlo a producción: la función debe gestionar creaciones, cambios y borrados de la pila sin dejar recursos huérfanos ni bloquear operaciones. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "recurso personalizado",
+        "OldResourceProperties",
+        "ResponseURL"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una macro en Transform procesa la plantilla entera; con Fn::Transform procesa solo los nodos hermanos y sus hijos",
+            "explanation": "Cumple: así lo define el alcance de plantilla de las macros."
+          },
+          {
+            "id": "b",
+            "text": "El coste de la función de Lambda lo asume la cuenta que lanza la pila, no la del dueño de la función",
+            "explanation": "No cumple: se factura al dueño de la función de Lambda."
+          },
+          {
+            "id": "c",
+            "text": "La macro puede usar Fn::ImportValue en el fragmento que devuelve",
+            "explanation": "No cumple: Fn::ImportValue no se admite en las macros."
+          },
+          {
+            "id": "d",
+            "text": "Una macro puede invocar a otra macro de forma recursiva si ambas están en la misma cuenta",
+            "explanation": "No cumple: las macros no se procesan de forma recursiva."
+          },
+          {
+            "id": "e",
+            "text": "Una macro solo se usa en la cuenta donde existe su recurso; en otras cuentas hay que definirla apuntando a la misma función con acceso entre cuentas",
+            "explanation": "Cumple: es el camino descrito para compartir la función."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 2,
+        "task": "2.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-2-1-quiz-08",
+      "title": "Dos hechos sobre el alcance de las macros",
+      "statement": "Un equipo centraliza en una cuenta una macro de cumplimiento y quiere que otras cuentas de la organización la usen, tanto sobre plantillas completas como sobre fragmentos, sin duplicar la función de Lambda. Antes de diseñarlo repasa el alcance y las limitaciones de las macros. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "macros",
+        "Fn::Transform",
+        "cuenta"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-2-1-reflexion-01",
+      "title": "Reflexión: cuánta lógica propia pondrías en tus plantillas",
+      "statement": "Piensa en una plataforma con muchas plantillas de CloudFormation (la tuya o una conocida) y escribe un registro breve de decisión, en 5 a 7 líneas:\n\n1) Decisión: qué necesidad cubrirías con lógica propia (un recurso personalizado, una macro, un Hook o una pila anidada) y por qué esa herramienta y no otra.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, un tipo de recurso del registro, copiar el bloque en cada plantilla o validar solo con una regla de AWS Config) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (una función de Lambda, el tiempo límite, los permisos, el modo WARN o FAIL, la revisión con conjuntos de cambios, la cuenta donde vive la macro).\n\n4) Riesgo y comprobación: qué podría fallar (una respuesta que no llega, un cambio inesperado de la macro, un Hook que expira) y cómo lo comprobarías antes de producción.\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la herramienta, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "recursos personalizados",
+        "macros",
+        "Hooks"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref-responses.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-overview.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-macros-author.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/what-is-cloudformation-hooks.html",
+        "https://docs.aws.amazon.com/cloudformation-cli/latest/hooks-userguide/hooks-concepts.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/walkthrough-crossstackref.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 19
+    }
+  ]
+}
