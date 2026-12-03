@@ -1,0 +1,1420 @@
+{
+  "code": "AWS-U6.2.2",
+  "lessons": [
+    {
+      "slug": "aws-u6-2-2-serverless-a-escala-cuotas-y-patrones",
+      "title": "Serverless a escala: cuotas y patrones (fan-out, saga, claim check)",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-saga-patron",
+          "order": 0,
+          "note": "Patrón saga: consistencia entre microservicios con transacciones compensatorias."
+        },
+        {
+          "resourceSlug": "aws-step-functions-estandar-vs-express",
+          "order": 1,
+          "note": "Standard frente a Express: duración, semántica de ejecución y facturación."
+        },
+        {
+          "resourceSlug": "aws-step-functions-cuotas",
+          "order": 2,
+          "note": "Cuotas de Step Functions: carga útil de 256 KiB, historial y tasas de inicio."
+        },
+        {
+          "resourceSlug": "aws-step-functions-errores",
+          "order": 3,
+          "note": "Errores en Step Functions: Retry, Catch y States.ALL."
+        },
+        {
+          "resourceSlug": "aws-step-functions-parallel",
+          "order": 4,
+          "note": "Estado Parallel: ramas independientes dentro de la máquina."
+        },
+        {
+          "resourceSlug": "aws-step-functions-map-en-linea",
+          "order": 5,
+          "note": "Estado Map en línea: MaxConcurrency e ItemProcessor."
+        },
+        {
+          "resourceSlug": "aws-lambda-cuotas",
+          "order": 6,
+          "note": "Cuotas de Lambda: carga útil, tiempo máximo y escalado por función."
+        },
+        {
+          "resourceSlug": "aws-lambda-escalado",
+          "order": 7,
+          "note": "Escalado y concurrencia de Lambda."
+        },
+        {
+          "resourceSlug": "aws-lambda-funciones-duraderas",
+          "order": 8,
+          "note": "Funciones duraderas de Lambda: puntos de control, esperas y hasta un año."
+        },
+        {
+          "resourceSlug": "aws-sqs-cuotas-de-mensajes",
+          "order": 9,
+          "note": "Cuotas de mensajes de SQS: tamaño de 1 MiB y biblioteca de mensajes grandes."
+        },
+        {
+          "resourceSlug": "aws-sns-fanout",
+          "order": 10,
+          "note": "SNS con colas SQS: el patrón de difusión (fan-out)."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-dominio-1",
+          "order": 11,
+          "note": "Guía de SAP-C03, dominio 1: tarea 1.1 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-guia-de-examen",
+          "order": 12,
+          "note": "Guía de SAP-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Lo serverless parece no tener límites hasta que una cuota o un patrón mal elegido los muestran. Un arquitecto profesional diseña a la vez con las cifras y con los patrones: sabe cuánto cabe en un mensaje, cuánto escala una función y cuánto dura un flujo, y elige entre una saga orquestada, una coreografía de eventos o una función duradera sabiendo qué cede en cada caso. En el examen SAP-C03, dominio 1, tarea 1.1 (diseñar arquitecturas nativas de la nube), cada enunciado fija restricciones de duración, de volumen, de consistencia y de operación, y cada opción incumple al menos una. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Saga: consistencia entre servicios mediante transacciones compensatorias, sin bloqueos; difícil de depurar y de complejidad creciente.",
+            "Standard: hasta un año, exactamente una vez, historial de 90 días; Express: hasta cinco minutos, al menos una vez (asíncrono), sin límite de transiciones.",
+            "Cuotas de Step Functions: 256 KiB por entrada o salida, 25 000 eventos de historial y tasas de inicio de 300 (Standard) y 6000 (Express) en las Regiones mayores.",
+            "Claim check: la carga vive en S3 y solo viaja su referencia, porque SQS admite 1 MiB, Step Functions 256 KiB y Lambda 6 MB (síncrono) o 1 MB (asíncrono).",
+            "Lambda: concurrencia de 1000 por defecto y 1000 entornos cada 10 segundos por función; la aprovisionada prepara entornos y la reservada garantiza y limita.",
+            "Fan-out: SNS con colas de SQS desacopla al productor; Parallel y Map reparten dentro de un flujo, con MaxConcurrency como tope; las funciones duraderas coordinan pasos con esperas sin cargo de cómputo."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "La saga: consistencia sin bloqueos, a cambio de complejidad",
+          "text": "Cuando un proceso atraviesa varios servicios, una transacción distribuida con bloqueos detendría a los demás durante las esperas. La saga coordina cada paso con su camino de éxito y de fallo, y un fallo dispara transacciones compensatorias que deshacen lo anterior. Se orquesta con un coordinador (Step Functions: Retry para lo transitorio y Catch hacia los estados que compensan, en orden inverso) o se coreografía con eventos que cada servicio publica y escucha. La guía oficial avisa del precio: es difícil de depurar y su complejidad crece con el número de servicios, y exige diseñar compensaciones. Una compensación que ningún Catch alcanza es código muerto."
+        },
+        {
+          "type": "paragraph",
+          "title": "Cuotas que cambian el diseño: duración, volumen y tamaño",
+          "text": "Un flujo Standard dura hasta un año y ejecuta cada paso exactamente una vez, ideal para acciones no idempotentes y esperas largas, pero repone 300 inicios por segundo en las Regiones mayores y su historial se limita a 25 000 eventos; Express llega a 6000 inicios, pero dura cinco minutos y ejecuta al menos una vez, así que exige idempotencia. Ningún estado maneja más de 256 KiB, SQS acepta 1 MiB y Lambda, 6 MB síncronos o 1 MB asíncronos: el patrón claim check guarda la carga en S3 y pasa solo la referencia. Lambda escala 1000 entornos cada 10 segundos por función con una cuota de 1000 por defecto, de modo que un pico predecible pide un aumento de cuota y concurrencia aprovisionada con antelación."
+        },
+        {
+          "type": "paragraph",
+          "title": "Fan-out, funciones duraderas y qué se cede en cada una",
+          "text": "Para repartir un evento sin acoplar al productor, un tema de SNS con una cola de SQS por consumidor permite añadir consumidores sin tocar el productor y retiene los mensajes de uno caído. Dentro de un flujo, Parallel ejecuta ramas distintas y Map aplica la misma lógica a cada elemento con un tope de concurrencia que protege a los sistemas aguas abajo. Las funciones duraderas de Lambda ofrecen la alternativa en código: puntos de control, reintentos y esperas que no cobran cómputo, hasta un año. Todas cuestan algo: control frente a simplicidad, historial frente a coste por transición, desacoplamiento frente a trazabilidad. La compensación se escribe en el ADR."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: alta de un pedido con tres servicios y documentos de 5 MB",
+          "text": "Una tienda procesa pedidos con reserva, cobro y envío, con una aprobación manual de hasta dos días y documentos adjuntos de 5 MB. Paso 1: una saga orquestada con un flujo Standard, con un Catch en cada paso hacia la compensación anterior. Paso 2: los adjuntos se guardan en S3 y el flujo solo pasa la referencia, porque la entrada de un estado no supera 256 KiB. Paso 3: la confirmación se difunde con un tema de SNS a las colas de facturación, inventario y notificaciones, y se limita el proceso de líneas con un Map de concurrencia 10. Paso 4: para el pico del lanzamiento, se pide más cuota y se programa concurrencia aprovisionada. Compensación aceptada: coste por transición y un punto central de coordinación, a cambio de historial auditable y compensaciones explícitas."
+        },
+        {
+          "type": "code",
+          "title": "Una saga con una compensación conectada por Catch (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const maquina = {\n  StartAt: \"Cobrar\",\n  States: {\n    Cobrar: {\n      Type: \"Task\",\n      Resource: \"arn:aws:states:::lambda:invoke\",\n      Retry: [{ ErrorEquals: [\"Lambda.ServiceException\"], MaxAttempts: 2 }],\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"LiberarStock\" }],\n      Next: \"Hecho\",\n    },\n    LiberarStock: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Fallido\" },\n    Hecho: { Type: \"Succeed\" },\n    Fallido: { Type: \"Fail\", Error: \"PedidoFallido\", Cause: \"Compensado\" },\n  },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Saga orquestada con claim check y fan-out",
+          "code": "flowchart LR\n  E[\"Pedido\"] --> S3[(\"S3: documento de 5 MB\")]\n  E --> R[\"Reservar\"]\n  R --> C[\"Cobrar\"]\n  C -->|\"Éxito\"| F[\"Fan-out: SNS a colas\"]\n  C -->|\"Fallo (Catch)\"| L[\"Liberar stock\"]\n  L --> X[\"Fail: PedidoFallido\"]\n  F --> Q1[\"Cola: facturación\"]\n  F --> Q2[\"Cola: notificaciones\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: usar Express porque «es más barato» cuando la espera dura días",
+          "text": "El enunciado describe una aprobación manual que tarda dos días y exige deshacer pasos si algo falla. Una opción propone un flujo Express por su coste por ejecución, que parece razonable. Comprueba la duración máxima: Express dura cinco minutos y se ejecuta al menos una vez; solo un flujo Standard, de hasta un año y exactamente una vez, cubre la espera y las compensaciones."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: compensaciones que ningún Catch alcanza",
+          "text": "Causa: dibujar los estados que deshacen pasos pero no conectarlos con el fallo de los pasos de avance. Consecuencia: el estado es inalcanzable y, cuando falla un paso, la saga termina sin deshacer nada: datos inconsistentes. Solución: conecta cada paso de avance con un Catch hacia su compensación y comprueba con el arnés que todos los estados son alcanzables."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: pasar cargas grandes por los estados o los mensajes",
+          "text": "Causa: enviar documentos de varios megabytes como entrada de un estado o como cuerpo de un mensaje. Consecuencia: supera los 256 KiB de Step Functions o el 1 MiB de SQS y la ejecución falla. Solución: guarda la carga en S3 y pasa solo la referencia (claim check)."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: confiar en el escalado por defecto ante un pico predecible",
+          "text": "Causa: suponer que Lambda absorbe de golpe miles de invocaciones simultáneas. Consecuencia: cada función escala 1000 entornos cada 10 segundos y la cuota de la cuenta es de 1000, con lo que hay estrangulamiento y arranques en frío. Solución: pide un aumento de la cuota, programa concurrencia aprovisionada antes del pico y limita el paralelismo aguas abajo."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar arquitecturas serverless a escala: elegir saga orquestada, coreografía o función duradera, el tipo de flujo y los límites que lo condicionan (carga útil, historial, concurrencia), y defender por escrito la compensación aceptada. Esta unidad prepara el examen SAP-C03, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso el servicio, la restricción que lo justifica y la compensación. Explica con tus palabras el diagrama «Saga orquestada con claim check y fan-out». Después responde: ¿por qué una compensación sin Catch que la alcance nunca se ejecuta?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La saga cuya compensación nunca se ejecuta» y después el laboratorio guiado «Fan-out controlado con Parallel y Map»: usa el arnés para validar la definición y comprobar los estados alcanzables. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Saga de una reserva de viaje con compensaciones en orden inverso». Decide a qué estado lleva cada Catch y por qué. Criterio de paso: las pruebas pasan y justificas cada reintento y cada tiempo máximo con las páginas oficiales de Step Functions."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una compensación no se ejecuta, busca con el arnés los estados inalcanzables y revisa los Catch. Cuando una ejecución falla por tamaño, compara la carga con los límites de 256 KiB, 1 MiB y 6 MB y aplica el claim check. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué ofrece Standard y qué Express, cuál es el límite de datos entre estados, cómo escala una función de Lambda y qué hace una compensación. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la aprobación manual pasa de dos días a dos minutos y el volumen sube a 5000 pedidos por segundo. Decide qué cambia (Express, idempotencia, tasas de inicio) y qué pierdes. Pregunta de cierre: un compañero propone una coreografía pura con eventos; ¿qué ganas, qué pierdes y cuándo la aceptas en tu ADR?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una saga coordina transacciones entre microservicios sin acoplarlos: cada paso tiene su camino de éxito y de fallo, y un fallo dispara transacciones compensatorias que deshacen lo hecho. Se usa para mantener la consistencia, con transacciones largas que no bloqueen a otros servicios y con retroceso. Cuesta: es difícil de depurar y su complejidad crece con cada servicio."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-2-tarjeta-01",
+      "title": "Tarjeta: el patrón saga",
+      "statement": "¿Cuándo se usa una saga y qué cuesta?",
+      "concepts": [
+        "saga",
+        "compensación",
+        "consistencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cada tarea de avance lleva un Catch (con States.ALL, siempre el último) cuyo Next es el estado que deshace lo anterior; las compensaciones se encadenan en orden inverso y terminan en un Fail. Los Retry cubren los fallos transitorios antes de compensar. Un estado compensatorio sin Catch que lo alcance es código muerto: la compensación nunca se ejecuta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-2-tarjeta-02",
+      "title": "Tarjeta: Step Functions como orquestador de la saga",
+      "statement": "¿Cómo se expresa una compensación en Step Functions?",
+      "concepts": [
+        "Catch",
+        "Retry",
+        "compensación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Standard: hasta un año, exactamente una vez, historial de 90 días y precio por transición; apto para acciones no idempotentes. Express: hasta 5 minutos, al menos una vez si es asíncrono (como máximo una si es síncrono), transiciones sin límite y precio por ejecución; apto para alto volumen idempotente. No admite .sync ni callbacks."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-2-tarjeta-03",
+      "title": "Tarjeta: Standard frente a Express",
+      "statement": "¿En qué se distinguen los dos tipos de flujo de Step Functions?",
+      "concepts": [
+        "Standard",
+        "Express",
+        "semántica"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La entrada o salida de una tarea, estado o ejecución no pasa de 256 KiB; el historial de un flujo Standard, de 25 000 eventos (si se llena, falla); hay hasta 1 000 000 de ejecuciones abiertas por Región. En N. Virginia, Oregón e Irlanda, Standard repone 300 inicios por segundo y Express 6000; las transiciones de Standard son de 5000 y en otras Regiones, 800."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-2-tarjeta-04",
+      "title": "Tarjeta: cuotas de Step Functions que condicionan el diseño",
+      "statement": "¿Qué cuotas de Step Functions conviene tener presentes?",
+      "concepts": [
+        "256 KiB",
+        "historial",
+        "tasas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Los mensajes y cargas tienen techo: 1 MiB en SQS, 256 KiB en Step Functions y 6 MB en una invocación síncrona de Lambda (1 MB en asíncrona). El patrón claim check guarda la carga en S3 y pasa solo una referencia por el flujo; con SQS, las bibliotecas de mensajes extendidos (Java, Python) hacen justo eso y admiten hasta 2 GB."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-2-tarjeta-05",
+      "title": "Tarjeta: claim check con S3",
+      "statement": "¿Cómo se mueven cargas grandes entre pasos serverless?",
+      "concepts": [
+        "claim check",
+        "S3",
+        "carga útil"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La concurrencia por defecto es de 1000 ejecuciones por Región (se puede subir a decenas de miles) y cada función escala 1000 entornos cada 10 segundos. Una invocación dura hasta 30 minutos y usa hasta 10 240 MB. La concurrencia reservada garantiza y limita capacidad; la aprovisionada prepara entornos antes del pico (cuesta aunque no se use)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-2-tarjeta-06",
+      "title": "Tarjeta: Lambda a escala",
+      "statement": "¿Qué límites de Lambda condicionan una carga con picos?",
+      "concepts": [
+        "concurrencia",
+        "cuotas",
+        "picos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Fan-out: un tema de SNS reparte a varias colas de SQS y los consumidores se añaden sin tocar al productor. En Step Functions, Parallel ejecuta ramas distintas y Map aplica la misma lógica a cada elemento, con MaxConcurrency como tope. Las funciones duraderas de Lambda coordinan pasos con puntos de control y esperas sin cargo de cómputo, hasta un año."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-2-2-tarjeta-07",
+      "title": "Tarjeta: fan-out y funciones duraderas",
+      "statement": "¿Cómo se reparte un evento y cómo se coordina un flujo largo en código?",
+      "concepts": [
+        "fan-out",
+        "Parallel y Map",
+        "funciones duraderas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Saga de un pedido: reservar, cobrar y enviar; si falla el cobro, liberar el stock.\nexport const maquina = {\n  Comment: \"Saga de un pedido\",\n  StartAt: \"Reservar\",\n  States: {\n    Reservar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Cobrar\" },\n    Cobrar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Enviar\" },\n    Enviar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Hecho\" },\n    Hecho: { Type: \"Succeed\" },\n    LiberarStock: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"PedidoFallido\" },\n    PedidoFallido: { Type: \"Fail\", Error: \"PedidoFallido\", Cause: \"El cobro falló y se liberó el stock\" },\n  },\n};\n",
+      "solution": {
+        "code": "// Saga de un pedido: reservar, cobrar y enviar; si falla el cobro, liberar el stock.\nexport const maquina = {\n  Comment: \"Saga de un pedido\",\n  StartAt: \"Reservar\",\n  States: {\n    Reservar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Cobrar\" },\n    Cobrar: {\n      Type: \"Task\",\n      Resource: \"arn:aws:states:::lambda:invoke\",\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"LiberarStock\" }],\n      Next: \"Enviar\",\n    },\n    Enviar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Hecho\" },\n    Hecho: { Type: \"Succeed\" },\n    LiberarStock: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"PedidoFallido\" },\n    PedidoFallido: { Type: \"Fail\", Error: \"PedidoFallido\", Cause: \"El cobro falló y se liberó el stock\" },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.asl.validateStateMachine(maquina) y lee qué estados señala como inalcanzables y por qué."
+        },
+        {
+          "level": 2,
+          "text": "Un estado solo se ejecuta si algún Next, Default o Catch lleva hasta él. ¿Qué estado debería llevar a LiberarStock cuando algo falle?"
+        },
+        {
+          "level": 3,
+          "text": "Añade a Cobrar un Catch con ErrorEquals [\"States.ALL\"] y Next \"LiberarStock\", sin tocar su Next hacia Enviar."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la definición es válida para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.asl.validateStateMachine(maquina), []);"
+          }
+        },
+        {
+          "name": "el fallo del cobro lleva a la compensación",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const c = maquina.States.Cobrar.Catch;\nassert.ok(Array.isArray(c) && c.length === 1, \"Cobrar necesita un Catch\");\nassert.deepStrictEqual(c[0].ErrorEquals, [\"States.ALL\"]);\nassert.strictEqual(c[0].Next, \"LiberarStock\");"
+          }
+        },
+        {
+          "name": "todos los estados son alcanzables",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(aws.asl.reachableStates(maquina).length, Object.keys(maquina.States).length);"
+          }
+        },
+        {
+          "name": "la ruta feliz no cambia",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const e = maquina.States;\nassert.strictEqual(maquina.StartAt, \"Reservar\");\nassert.strictEqual(e.Reservar.Next, \"Cobrar\");\nassert.strictEqual(e.Cobrar.Next, \"Enviar\");\nassert.strictEqual(e.Enviar.Next, \"Hecho\");\nassert.strictEqual(e.Hecho.Type, \"Succeed\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u6-2-2-debug-01",
+      "title": "La saga cuya compensación nunca se ejecuta",
+      "statement": "Un pedido se tramita con una saga en Step Functions: reservar, cobrar y enviar. Si el cobro falla, hay que liberar el stock (`LiberarStock`) y terminar con el estado de error `PedidoFallido`. El código inicial exporta la definición (`export const maquina = {...}`): el flujo feliz funciona, pero `aws.asl.validateStateMachine` señala estados inalcanzables, y es que la compensación no está conectada con el cobro. Localiza el defecto con ayuda del arnés (`aws.asl.validateStateMachine` y `aws.asl.reachableStates`) y corrígelo con el cambio mínimo, sin cambiar el nombre del valor exportado ni la ruta feliz. Explica por qué una compensación sin Catch que la alcance no se ejecuta nunca. Recuerda: la forma de la definición es la convención del evaluador asl, que sigue ASL; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "saga",
+        "Catch",
+        "estados inalcanzables"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Confirmación de un pedido: avisos en paralelo y proceso de las líneas.\nexport const maquina = {\n  StartAt: \"Avisos\",\n  States: {\n    Avisos: {\n      Type: \"Parallel\",\n      Branches: [\n        { StartAt: \"Facturar\", States: { Facturar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"Lineas\" } } },\n        { StartAt: \"Notificar\", States: { Notificar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true } } },\n      ],\n      Next: \"Lineas\",\n    },\n    Lineas: { Type: \"Map\", ItemsPath: \"$.lineas\", MaxConcurrency: 50, Next: \"Hecho\" },\n    Hecho: { Type: \"Succeed\" },\n  },\n};\n",
+      "solution": {
+        "code": "// Confirmación de un pedido: avisos en paralelo y proceso de las líneas.\nexport const maquina = {\n  StartAt: \"Avisos\",\n  States: {\n    Avisos: {\n      Type: \"Parallel\",\n      Branches: [\n        { StartAt: \"Facturar\", States: { Facturar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true } } },\n        { StartAt: \"Notificar\", States: { Notificar: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true } } },\n      ],\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"Fallido\" }],\n      Next: \"Lineas\",\n    },\n    Lineas: {\n      Type: \"Map\",\n      ItemsPath: \"$.lineas\",\n      MaxConcurrency: 10,\n      ItemProcessor: {\n        ProcessorConfig: { Mode: \"INLINE\" },\n        StartAt: \"ProcesarLinea\",\n        States: { ProcesarLinea: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", End: true } },\n      },\n      Next: \"Hecho\",\n    },\n    Hecho: { Type: \"Succeed\" },\n    Fallido: { Type: \"Fail\", Error: \"ConfirmacionFallida\", Cause: \"Falló una rama de los avisos\" },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.asl.validateStateMachine(maquina) y lee cada problema: dónde está y qué dice."
+        },
+        {
+          "level": 2,
+          "text": "Una rama de Parallel es una máquina aislada: no puede tener transiciones hacia fuera. Un Map necesita un ItemProcessor con su propio StartAt y States, y MaxConcurrency fija el tope."
+        },
+        {
+          "level": 3,
+          "text": "Haz que Facturar termine con End: true; añade a Lineas un ItemProcessor en modo INLINE con una tarea, baja MaxConcurrency a 10 y añade a Avisos un Catch hacia el estado Fail Fallido."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la definición es válida para el arnés",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.asl.validateStateMachine(maquina), []);"
+          }
+        },
+        {
+          "name": "las dos ramas de Avisos terminan dentro de su bloque",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const ramas = maquina.States.Avisos.Branches;\nassert.strictEqual(ramas.length, 2);\nassert.ok(ramas[0].States.Facturar && ramas[1].States.Notificar);\nfor (const r of ramas) { assert.ok(Object.values(r.States).some((s) => s.End === true), \"cada rama debe terminar con End\"); }"
+          }
+        },
+        {
+          "name": "Lineas procesa cada línea con un tope de 10",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const m = maquina.States.Lineas;\nassert.strictEqual(m.ItemsPath, \"$.lineas\");\nassert.ok(m.ItemProcessor && m.ItemProcessor.StartAt, \"falta el ItemProcessor\");\nassert.ok(Number.isInteger(m.MaxConcurrency) && m.MaxConcurrency >= 1 && m.MaxConcurrency <= 10, \"MaxConcurrency debe estar entre 1 y 10\");"
+          }
+        },
+        {
+          "name": "un fallo de las ramas termina en Fallido",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const c = maquina.States.Avisos.Catch;\nassert.ok(Array.isArray(c) && c.length === 1);\nassert.deepStrictEqual(c[0].ErrorEquals, [\"States.ALL\"]);\nassert.strictEqual(c[0].Next, \"Fallido\");\nassert.strictEqual(maquina.States.Fallido.Type, \"Fail\");"
+          }
+        },
+        {
+          "name": "todos los estados son alcanzables y la ruta feliz se conserva",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(aws.asl.reachableStates(maquina).length, Object.keys(maquina.States).length);\nassert.strictEqual(maquina.States.Avisos.Next, \"Lineas\");\nassert.strictEqual(maquina.States.Lineas.Next, \"Hecho\");\nassert.strictEqual(maquina.States.Hecho.Type, \"Succeed\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u6-2-2-lab-guiado-01",
+      "title": "Fan-out controlado con Parallel y Map",
+      "statement": "Al confirmar un pedido, Step Functions debe facturar y notificar a la vez (estado `Avisos`, de tipo Parallel con dos ramas, `Facturar` y `Notificar`) y después procesar las líneas del pedido (`$.lineas`) con un estado Map, con un máximo de 10 iteraciones simultáneas para no saturar al sistema de inventario. Si falla alguna rama de los avisos, el flujo debe terminar en un estado Fail llamado `Fallido`. El código inicial exporta la definición (`export const maquina = {...}`) con defectos: corrígelos con ayuda del arnés (`aws.asl.validateStateMachine` y `aws.asl.reachableStates`) sin cambiar el nombre del valor exportado. Recuerda: la forma de la definición es la convención del evaluador asl; la entrada y la salida de cada estado no se evalúan.",
+      "concepts": [
+        "Parallel",
+        "Map",
+        "MaxConcurrency"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Saga de una reserva de viaje: hotel, vuelo y cobro, con compensaciones.\nexport const maquina = {\n  StartAt: \"ReservarHotel\",\n  States: {\n    ReservarHotel: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"ReservarVuelo\" },\n    ReservarVuelo: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", TimeoutSeconds: 30, Next: \"Cobrar\" },\n    Cobrar: {\n      Type: \"Task\",\n      Resource: \"arn:aws:states:::lambda:invoke\",\n      TimeoutSeconds: 30,\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"CancelarHotel\" }],\n      Next: \"Confirmado\",\n    },\n    CancelarVuelo: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"CancelarHotel\" },\n    CancelarHotel: { Type: \"Task\", Resource: \"arn:aws:states:::lambda:invoke\", Next: \"ReservaFallida\" },\n    Confirmado: { Type: \"Succeed\" },\n    ReservaFallida: { Type: \"Fail\", Error: \"ReservaFallida\", Cause: \"La reserva se deshizo\" },\n  },\n};\n",
+      "solution": {
+        "code": "// Saga de una reserva de viaje: hotel, vuelo y cobro, con compensaciones.\nconst R = \"arn:aws:states:::lambda:invoke\";\nconst reintento = [{ ErrorEquals: [\"Lambda.ServiceException\"], IntervalSeconds: 2, MaxAttempts: 2, BackoffRate: 2 }];\nexport const maquina = {\n  StartAt: \"ReservarHotel\",\n  States: {\n    ReservarHotel: {\n      Type: \"Task\",\n      Resource: R,\n      TimeoutSeconds: 30,\n      Retry: reintento,\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"ReservaFallida\" }],\n      Next: \"ReservarVuelo\",\n    },\n    ReservarVuelo: {\n      Type: \"Task\",\n      Resource: R,\n      TimeoutSeconds: 30,\n      Retry: reintento,\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"CancelarHotel\" }],\n      Next: \"Cobrar\",\n    },\n    Cobrar: {\n      Type: \"Task\",\n      Resource: R,\n      TimeoutSeconds: 30,\n      Retry: reintento,\n      Catch: [{ ErrorEquals: [\"States.ALL\"], Next: \"CancelarVuelo\" }],\n      Next: \"Confirmado\",\n    },\n    CancelarVuelo: { Type: \"Task\", Resource: R, Next: \"CancelarHotel\" },\n    CancelarHotel: { Type: \"Task\", Resource: R, Next: \"ReservaFallida\" },\n    Confirmado: { Type: \"Succeed\" },\n    ReservaFallida: { Type: \"Fail\", Error: \"ReservaFallida\", Cause: \"La reserva se deshizo\" },\n  },\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la definición es válida y todos los estados son alcanzables",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.asl.validateStateMachine(maquina), []);\nassert.strictEqual(aws.asl.reachableStates(maquina).length, Object.keys(maquina.States).length);"
+          }
+        },
+        {
+          "name": "cada fallo deshace lo anterior en orden inverso",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const e = maquina.States;\nconst destino = (n) => { const c = e[n].Catch; assert.ok(Array.isArray(c) && c.length === 1, n + \" necesita un Catch\"); assert.deepStrictEqual(c[0].ErrorEquals, [\"States.ALL\"]); return c[0].Next; };\nassert.strictEqual(destino(\"ReservarHotel\"), \"ReservaFallida\");\nassert.strictEqual(destino(\"ReservarVuelo\"), \"CancelarHotel\");\nassert.strictEqual(destino(\"Cobrar\"), \"CancelarVuelo\");\nassert.strictEqual(e.CancelarVuelo.Next, \"CancelarHotel\");\nassert.strictEqual(e.CancelarHotel.Next, \"ReservaFallida\");"
+          }
+        },
+        {
+          "name": "los pasos de avance tienen un tiempo máximo entre 1 y 60 segundos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "for (const n of [\"ReservarHotel\", \"ReservarVuelo\", \"Cobrar\"]) { const t = maquina.States[n].TimeoutSeconds; assert.ok(Number.isInteger(t) && t >= 1 && t <= 60, n + \": TimeoutSeconds entre 1 y 60\"); }"
+          }
+        },
+        {
+          "name": "los pasos de avance reintentan Lambda.ServiceException de 1 a 3 veces",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "for (const n of [\"ReservarHotel\", \"ReservarVuelo\", \"Cobrar\"]) { const r = (maquina.States[n].Retry || []).find((x) => x.ErrorEquals.includes(\"Lambda.ServiceException\")); assert.ok(r, n + \": falta el reintento\"); assert.ok(r.MaxAttempts >= 1 && r.MaxAttempts <= 3, n + \": de 1 a 3 intentos\"); }"
+          }
+        },
+        {
+          "name": "la ruta feliz se conserva y termina en Confirmado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const e = maquina.States;\nassert.strictEqual(maquina.StartAt, \"ReservarHotel\");\nassert.strictEqual(e.ReservarHotel.Next, \"ReservarVuelo\");\nassert.strictEqual(e.ReservarVuelo.Next, \"Cobrar\");\nassert.strictEqual(e.Cobrar.Next, \"Confirmado\");\nassert.strictEqual(e.Confirmado.Type, \"Succeed\");\nassert.strictEqual(e.ReservaFallida.Type, \"Fail\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u6-2-2-lab-autonomo-01",
+      "title": "Saga de una reserva de viaje con compensaciones en orden inverso",
+      "statement": "Una reserva de viaje reserva el hotel (`ReservarHotel`), reserva el vuelo (`ReservarVuelo`) y cobra (`Cobrar`); si todo va bien termina en `Confirmado`. Si falla un paso, se deshace lo anterior en orden inverso y se termina en el estado Fail `ReservaFallida`: si falla el hotel, no hay nada que deshacer; si falla el vuelo, se cancela el hotel (`CancelarHotel`); si falla el cobro, se cancela el vuelo (`CancelarVuelo`) y luego el hotel. Los tres pasos de avance deben tener un tiempo máximo de entre 1 y 60 segundos y un reintento ante `Lambda.ServiceException` con 1 a 3 intentos. El código inicial exporta la definición (`export const maquina = {...}`) con defectos: corrígela con ayuda del arnés (`aws.asl.validateStateMachine` y `aws.asl.reachableStates`) sin cambiar el nombre del valor exportado ni la ruta feliz. Recuerda: la forma de la definición es la convención del evaluador asl.",
+      "concepts": [
+        "saga",
+        "Retry",
+        "Catch"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una transacción distribuida en dos fases que bloquee los tres servicios",
+            "explanation": "Descartada: bloquea a los servicios durante la espera de dos días."
+          },
+          {
+            "id": "b",
+            "text": "Un flujo Express con los estados de compensación",
+            "explanation": "Descartada: Express dura como máximo cinco minutos y no cubre dos días."
+          },
+          {
+            "id": "c",
+            "text": "Una saga orquestada con un flujo Standard de Step Functions con estados de compensación",
+            "explanation": "Es la correcta: admite hasta un año, deshace con compensaciones y deja historial."
+          },
+          {
+            "id": "d",
+            "text": "Eventos encadenados sin coordinador, con cada servicio reaccionando al anterior",
+            "explanation": "Descartada: no ofrece un historial visual y auditable de cada ejecución."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-01",
+      "title": "Consistencia entre tres microservicios con una transacción de dos días",
+      "statement": "Un pedido atraviesa tres microservicios (reserva, cobro y envío) y puede tardar hasta dos días en completarse por una aprobación manual. Si un paso falla, deben deshacerse los anteriores, sin bloquear a los demás servicios durante la espera, y el equipo exige un historial visual y auditable de cada ejecución. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "saga",
+        "Step Functions Standard",
+        "compensación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un flujo Standard de Step Functions",
+            "explanation": "Descartada: repone 300 inicios por segundo, insuficientes para 5000."
+          },
+          {
+            "id": "b",
+            "text": "Un flujo Express asíncrono de Step Functions con Retry y Catch en los estados",
+            "explanation": "Es la correcta: admite alto volumen idempotente y cobra por ejecución."
+          },
+          {
+            "id": "c",
+            "text": "Un flujo Express síncrono de Step Functions",
+            "explanation": "Descartada: el emisor esperaría el resultado de cada ejecución."
+          },
+          {
+            "id": "d",
+            "text": "Funciones de Lambda que se invocan entre sí de forma síncrona",
+            "explanation": "Descartada: los reintentos quedarían en código, no declarativos."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-02",
+      "title": "Cinco mil eventos por segundo con una transformación idempotente",
+      "statement": "Un sistema recibe 5000 eventos por segundo y aplica a cada uno una transformación idempotente de 20 segundos con reintentos declarativos, sin que el emisor espere el resultado. El coste debe depender del número de ejecuciones y no se necesita historial de 90 días, y el equipo no quiere gestionar los reintentos en código. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Step Functions Express",
+        "Standard",
+        "tasa de inicio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Guardar el documento en S3 y pasar por el flujo solo su referencia (claim check)",
+            "explanation": "Es la correcta: el flujo transporta una referencia pequeña y el documento queda íntegro."
+          },
+          {
+            "id": "b",
+            "text": "Pasar el documento completo por la salida de cada estado",
+            "explanation": "Descartada: la entrada o salida de un estado no pasa de 256 KiB."
+          },
+          {
+            "id": "c",
+            "text": "Enviar el documento por una cola estándar de SQS entre los pasos",
+            "explanation": "Descartada: un mensaje de SQS admite 1 MiB, menos que el documento."
+          },
+          {
+            "id": "d",
+            "text": "Dividir el documento en fragmentos de 200 KiB y recomponerlo en cada paso",
+            "explanation": "Descartada: obliga a dividir el documento, que debía conservarse íntegro."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-03",
+      "title": "Documentos de 5 MB entre pasos de un flujo de Step Functions",
+      "statement": "Un flujo de Step Functions pasa documentos de unos 5 MB entre varias funciones de Lambda y falla al superar el límite de datos entre estados. El documento debe conservarse íntegro, sin recortarlo ni dividirlo, y el flujo no debe depender de colas de mensajes con un límite menor que el documento. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "claim check",
+        "S3",
+        "256 KiB"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Que el productor invoque a cada consumidor de forma síncrona",
+            "explanation": "Descartada: cada consumidor nuevo exige modificar el productor."
+          },
+          {
+            "id": "b",
+            "text": "Un estado Parallel en el productor con una rama por consumidor",
+            "explanation": "Descartada: añadir consumidores obligaría a cambiar la definición del productor."
+          },
+          {
+            "id": "c",
+            "text": "Una sola cola de SQS compartida por los cinco consumidores",
+            "explanation": "Descartada: cada mensaje llegaría a un solo consumidor, no a los cinco."
+          },
+          {
+            "id": "d",
+            "text": "Un tema de SNS con una cola de SQS por consumidor suscrita al tema",
+            "explanation": "Es la correcta: difunde a todos y retiene los mensajes de un consumidor caído."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-04",
+      "title": "Añadir consumidores de un pedido sin tocar al productor",
+      "statement": "Un servicio publica cada pedido confirmado y cinco sistemas deben recibirlo, cada uno a su ritmo y con sus reintentos; en el futuro se añadirán más consumidores y no debe modificarse ni redesplegarse el productor para ello. Ningún mensaje puede perderse si un consumidor está caído. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "fan-out",
+        "SNS",
+        "SQS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dejar el escalado por defecto de la función",
+            "explanation": "Descartada: escala 1000 entornos cada 10 segundos, y la cuenta tiene un techo de 1000."
+          },
+          {
+            "id": "b",
+            "text": "Fijar una concurrencia reservada de 8000 sin pedir aumento de cuota",
+            "explanation": "Descartada: no puede superar la cuota de la cuenta y no prepara entornos."
+          },
+          {
+            "id": "c",
+            "text": "Pedir un aumento de la cuota de concurrencia y programar concurrencia aprovisionada antes de las 9:00",
+            "explanation": "Es la correcta: sube el techo y prepara los entornos antes del pico."
+          },
+          {
+            "id": "d",
+            "text": "Subir la memoria de la función a 10 240 MB",
+            "explanation": "Descartada: no cambia la concurrencia, que es el límite del problema."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-05",
+      "title": "Un lanzamiento con 8000 invocaciones simultáneas a las 9:00",
+      "statement": "Una función de Lambda debe absorber un pico predecible de 8000 invocaciones simultáneas a las 9:00 en el lanzamiento de una oferta, sin arranques en frío perceptibles durante el primer minuto. La cuota de concurrencia de la cuenta es la de por defecto (1000). ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Lambda",
+        "concurrencia aprovisionada",
+        "cuota"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una función de Lambda normal que espera con un sleep de 8 horas",
+            "explanation": "Descartada: una invocación dura como máximo 30 minutos."
+          },
+          {
+            "id": "b",
+            "text": "Una función duradera de Lambda con pasos y esperas",
+            "explanation": "Es la correcta: usa puntos de control, dura hasta un año y la espera no cobra cómputo."
+          },
+          {
+            "id": "c",
+            "text": "Un flujo Express de Step Functions",
+            "explanation": "Descartada: Express dura como máximo 5 minutos."
+          },
+          {
+            "id": "d",
+            "text": "Una regla programada de EventBridge que sondea el estado guardado en DynamoDB",
+            "explanation": "Descartada: obliga a gestionar a mano el estado en una tabla."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-06",
+      "title": "Un flujo en código que espera días sin pagar la espera",
+      "statement": "Un equipo prefiere escribir en su lenguaje de programación un proceso de varios pasos con aprobación humana que puede esperar días, y quiere que la espera no se facture como cómputo y que el progreso se recupere tras interrupciones, sin gestionar a mano el estado en una tabla. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "funciones duraderas",
+        "Lambda",
+        "esperas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El historial de un flujo Standard es ilimitado",
+            "explanation": "No cumple: se limita a 25 000 eventos por ejecución."
+          },
+          {
+            "id": "b",
+            "text": "La entrada o la salida de una tarea, un estado o una ejecución no puede superar 256 KiB",
+            "explanation": "Cumple: es el límite documentado de datos."
+          },
+          {
+            "id": "c",
+            "text": "Un flujo Express asíncrono ejecuta cada paso exactamente una vez",
+            "explanation": "No cumple: Express asíncrono es al menos una vez."
+          },
+          {
+            "id": "d",
+            "text": "Express admite los patrones .sync y waitForTaskToken",
+            "explanation": "No cumple: no admite esos patrones de integración."
+          },
+          {
+            "id": "e",
+            "text": "Un flujo Standard puede durar hasta un año y uno Express, hasta cinco minutos",
+            "explanation": "Cumple: son los máximos de ejecución."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-07",
+      "title": "Dos hechos sobre Step Functions Standard y Express",
+      "statement": "Un equipo elige entre flujos Standard y Express para una plataforma de pedidos y debe conocer los límites y la semántica exactos de cada uno antes de presentar el diseño al comité de arquitectura, que exige cifras documentadas. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Step Functions",
+        "cuotas",
+        "Express"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La carga útil de una invocación síncrona de Lambda es de hasta 6 MB y la de una asíncrona, de 1 MB",
+            "explanation": "Cumple: son los límites documentados de la invocación."
+          },
+          {
+            "id": "b",
+            "text": "Un mensaje de SQS admite hasta 2 GB sin ninguna biblioteca adicional",
+            "explanation": "No cumple: el máximo es de 1 MiB; hasta 2 GB exige la biblioteca extendida."
+          },
+          {
+            "id": "c",
+            "text": "La concurrencia por defecto de una cuenta es de 10 000 ejecuciones",
+            "explanation": "No cumple: por defecto es de 1000."
+          },
+          {
+            "id": "d",
+            "text": "Una invocación de Lambda puede durar hasta 15 minutos",
+            "explanation": "No cumple: el máximo documentado es de 30 minutos."
+          },
+          {
+            "id": "e",
+            "text": "Cada función de Lambda escala 1000 entornos de ejecución cada 10 segundos",
+            "explanation": "Cumple: es el límite de escalado por función."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 1,
+        "task": "1.1",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-2-2-quiz-08",
+      "title": "Dos hechos sobre los límites de Lambda y de SQS",
+      "statement": "Un equipo diseña una canalización serverless con cargas de varios megabytes y picos de tráfico, y debe conocer los límites de Lambda y de SQS antes de comprometer la arquitectura con el responsable del proyecto, que exige citar la página oficial de cada cifra. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Lambda",
+        "SQS",
+        "cargas grandes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u6-2-2-reflexion-01",
+      "title": "Reflexión (ADR): orquestar o coreografiar una saga",
+      "statement": "Elige un proceso de negocio que atraviese varios servicios (un pedido, una reserva, un alta de cliente) y escribe un registro de decisión de arquitectura (ADR) breve, en 6 a 8 líneas. El conflicto de requisitos es este: simplicidad operativa y desacoplamiento (cada servicio reacciona a eventos) frente a control y trazabilidad (un orquestador que conoce el estado de todo el proceso).\n\n1) Contexto y decisión: qué patrón eliges (saga orquestada con Step Functions, coreografía con eventos o una función duradera), qué tipo de flujo (Standard o Express) y qué compensaciones definirás.\n\n2) Alternativa descartada: otra opción que parecía válida (por ejemplo, una transacción distribuida con bloqueos o eventos sin coordinador) y la restricción del enunciado que incumplía.\n\n3) Compensación explícita: qué cedes a cambio de lo que ganas (por ejemplo, un punto central de coordinación y coste por transición frente a la facilidad de depurar; o mayor desacoplamiento frente a un proceso difícil de seguir).\n\n4) Consecuencias y riesgo: qué deberá vigilar tu equipo (las cuotas de 256 KiB y de historial, la concurrencia de Lambda y la idempotencia de las compensaciones) y qué métrica o prueba te avisaría de que la decisión deja de ser válida.\n\n5) Evidencia: qué página oficial usarías para comprobar los límites citados.\n\nNo hay una única respuesta correcta: cuenta que el ADR nombre las dos fuerzas en conflicto, la compensación aceptada y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "ADR",
+        "compensación",
+        "simplicidad frente a control"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/saga-pattern.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-parallel.html",
+        "https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html",
+        "https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html",
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+        "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
