@@ -1,0 +1,1493 @@
+{
+  "code": "AWS-U5.5.3",
+  "lessons": [
+    {
+      "slug": "aws-u5-5-3-runbooks-automatizados-e-incident-manager",
+      "title": "Runbooks automatizados e Incident Manager",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-incident-manager-cambio-de-disponibilidad",
+          "order": 0,
+          "note": "Incident Manager ya no admite clientes nuevos desde el 7 de noviembre de 2025."
+        },
+        {
+          "resourceSlug": "aws-incident-manager-guias-de-migracion",
+          "order": 1,
+          "note": "Guías de migración: OpsCenter y soluciones de socios."
+        },
+        {
+          "resourceSlug": "aws-incident-manager-exportar-datos",
+          "order": 2,
+          "note": "Exportar los registros de incidentes y los análisis."
+        },
+        {
+          "resourceSlug": "aws-incident-manager-limpieza",
+          "order": 3,
+          "note": "Limpiar los recursos de Incident Manager y el conjunto de replicación."
+        },
+        {
+          "resourceSlug": "aws-incident-manager-planes-de-respuesta",
+          "order": 4,
+          "note": "Planes de respuesta: participación, runbooks y deduplicación."
+        },
+        {
+          "resourceSlug": "aws-incident-manager-escalado",
+          "order": 5,
+          "note": "Planes de escalada por etapas."
+        },
+        {
+          "resourceSlug": "aws-incident-manager-runbooks",
+          "order": 6,
+          "note": "Runbooks de Automation dentro de Incident Manager: rol de servicio y AssumeRole."
+        },
+        {
+          "resourceSlug": "aws-incident-manager-analisis",
+          "order": 7,
+          "note": "Análisis posterior al incidente, sin culpables."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-runbooks",
+          "order": 8,
+          "note": "Crear runbooks propios de Automation."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-ejecutar-script",
+          "order": 9,
+          "note": "La acción aws:executeScript: límites y permisos."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-bifurcaciones",
+          "order": 10,
+          "note": "La acción aws:branch: pasos condicionales."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-aprobacion",
+          "order": 11,
+          "note": "La acción aws:approve: aprobación manual."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-control-a-escala",
+          "order": 12,
+          "note": "Control de automatizaciones a escala: concurrencia y umbral de errores."
+        },
+        {
+          "resourceSlug": "aws-ssm-automation-solucion-de-problemas",
+          "order": 13,
+          "note": "Solución de problemas de Automation: permisos y roles."
+        },
+        {
+          "resourceSlug": "aws-ssm-opscenter",
+          "order": 14,
+          "note": "OpsCenter: elementos operativos para los problemas de las cargas."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-5",
+          "order": 15,
+          "note": "Guía de DOP-C02, dominio 5: tareas 5.1 a 5.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 16,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Responder bien a un incidente es repetir pasos probados con menos estrés y menos errores: eso es un runbook. Systems Manager Automation los ejecuta con acciones como scripts, llamadas a API, ramas y aprobaciones, y con límites de velocidad para no convertir un arreglo en una caída masiva. Incident Manager añadía planes de respuesta, escalada y análisis, pero desde el 7 de noviembre de 2025 ya no admite clientes nuevos: un profesional debe saber qué usar en una cuenta nueva y cómo migrar una existente sin perder el historial. En el examen DOP-C02, dominio 5, tareas 5.2 y 5.3 (aplicar cambios de configuración en respuesta a eventos y solucionar fallos), cada enunciado fija restricciones de seguridad, de impacto y de disponibilidad del servicio, y cada opción incumple una. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Runbook de Automation: pasos con acciones (hay 20 tipos), en YAML o JSON, con un AssumeRole que debe permitir los servicios que invoca.",
+            "aws:executeScript: Python o PowerShell, 600 segundos como máximo por acción y sin reintento automático por limitación.",
+            "aws:branch y aws:approve: la rama evalúa elecciones en orden con paso por defecto; la aprobación pausa hasta 7 días por defecto (máximo 30) y avisa por un tema SNS que empieza por «Automation».",
+            "Control a escala: concurrencia (en número o porcentaje) y umbral de errores; con 0 se para tras el primer error y las invocaciones en curso terminan.",
+            "Incident Manager: planes de respuesta (participación, runbooks, deduplicación), escalada por etapas y análisis sin culpables; una conmutación entre Regiones no inicia runbooks.",
+            "Permisos: el rol de servicio del runbook inicia el flujo y el AssumeRole ejecuta las acciones; sin PassRole sobre el AssumeRole, el runbook no arranca.",
+            "Disponibilidad: sin clientes nuevos desde el 7 de noviembre de 2025; alternativas, OpsCenter y socios; migrar exportando y limpiando."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Runbooks: acciones, ramas y aprobaciones",
+          "text": "Un runbook de Automation es una lista de pasos que se ejecutan en orden, cada uno con una acción y con salidas que alimentan los siguientes; se escribe en YAML o JSON y hay runbooks AWS-* ya hechos (como AWS-RestartEC2Instance) y propios. Con aws:executeScript se incrusta un script de Python o PowerShell de hasta 600 segundos por acción, que no reintenta solo por limitación: el reintento se programa en el script. Con aws:branch se evalúan elecciones en orden (operadores de texto, numéricos y booleanos, combinables con And, Or y Not) y se salta al paso de la primera verdadera, o al paso por defecto o al siguiente. Con aws:approve el runbook se pausa hasta que los aprobadores aceptan o rechazan, y notifica por un tema SNS cuyo nombre empieza por «Automation»; por defecto espera 7 días y como máximo 30. Toda acción que invoque otros servicios exige que el AssumeRole tenga esos permisos."
+        },
+        {
+          "type": "paragraph",
+          "title": "Velocidad y permisos: que el arreglo no sea el incidente",
+          "text": "Cuando un runbook se lanza sobre una flota por etiqueta, Systems Manager crea una automatización hija por destino. Dos controles limitan el daño: la concurrencia, cuántos destinos a la vez (en número o porcentaje), y el umbral de errores, cuántos fallos se admiten antes de dejar de enviar el runbook a más destinos; las invocaciones en curso terminan, y con concurrencia 1 el avance es de uno en uno. Si el runbook no arranca, la causa suele ser de permisos: falta ssm:StartAutomationExecution (o sobre ese documento), falta iam:PassRole sobre el AssumeRole, o el AssumeRole está mal escrito o no puede asumirse. En runbooks de AWS como AWS-UpdateLinuxAmi, la falta de una VPC predeterminada exige indicar una subred."
+        },
+        {
+          "type": "paragraph",
+          "title": "Incident Manager: qué hace y qué pasa ahora",
+          "text": "Un plan de respuesta es una plantilla con a quién llamar, el impacto esperado, los runbooks que se inician solos, una cadena de deduplicación y los canales de chat; conviene un plan de participación con contactos de respaldo. La escalada va por etapas: cada una dura unos minutos y tiene canales (contactos o guardias), y reconocer la participación puede detener el avance. Un incidente creado por una conmutación entre Regiones no invoca los runbooks del plan. Tras el incidente, el análisis es sin culpables y genera acciones de mejora. Desde el 7 de noviembre de 2025, Incident Manager no admite clientes nuevos y no recibirá nuevas funciones; los actuales siguen usándolo. AWS recomienda OpsCenter para los problemas operativos y socios para el aviso y la respuesta, y al migrar, exportar los registros y análisis y después eliminar el conjunto de replicación, que borra los datos almacenados."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una respuesta a incidentes automatizada para una cuenta nueva",
+          "text": "Una empresa abre una cuenta en 2026 para una tienda en dos Regiones. Paso 1: como Incident Manager no admite clientes nuevos, elige OpsCenter para los elementos operativos y un socio para la guardia y la escalada. Paso 2: una regla de EventBridge convierte las alarmas críticas en elementos operativos. Paso 3: un runbook de reinicio usa aws:branch para elegir el paso según la plataforma, aws:approve antes de tocar la base de datos y un AssumeRole propio con permisos mínimos. Paso 4: se lanza sobre la flota con concurrencia 10 y umbral de errores 2, para no tumbar la tienda. Paso 5: tras el incidente, un análisis sin culpables genera acciones. Resultado: la respuesta es repetible, limitada y no depende de un servicio cerrado."
+        },
+        {
+          "type": "code",
+          "title": "Un runbook condicional con aprobación (esquema ilustrativo)",
+          "language": "typescript",
+          "code": "export const runbook = {\n  schemaVersion: \"0.3\",\n  assumeRole: \"{{ AutomationAssumeRole }}\",\n  mainSteps: [\n    { name: \"elegir\", action: \"aws:branch\", inputs: { Choices: [{ NextStep: \"reiniciarWindows\", Variable: \"{{ plataforma }}\", StringEquals: \"Windows\" }], Default: \"reiniciarLinux\" } },\n    { name: \"aprobar\", action: \"aws:approve\", inputs: { NotificationArn: \"arn:aws:sns:us-east-1:123456789012:AutomationAprobacion\", MinRequiredApprovals: 2 } },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "De la alarma a la respuesta automatizada",
+          "code": "flowchart LR\n  A[\"Alarma o evento\"] --> O[\"Elemento operativo en OpsCenter\"]\n  A --> P[\"Aviso y escalada con una solución de socio\"]\n  O --> R[\"Runbook de Automation\"]\n  R --> B{\"aws:branch: plataforma\"}\n  B --> H[\"aws:approve y SNS Automation\"]\n  H --> F[\"Flota con concurrencia y umbral de errores\"]\n  F --> N[\"Análisis sin culpables\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: el servicio conocido que ya no admite clientes nuevos",
+          "text": "El enunciado pide guardias y planes de respuesta en una cuenta nueva y una opción propone Incident Manager, que encaja con todo. Recuerda: desde el 7 de noviembre de 2025 no admite clientes nuevos; en una cuenta nueva, OpsCenter y una solución de un socio."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: lanzar un runbook sin límites de velocidad",
+          "text": "Causa: aplicar el runbook a toda la flota a la vez, con concurrencia y umbral del 100 %. Consecuencia: un runbook defectuoso rompe todas las instancias antes de poder detenerlo. Solución: fija una concurrencia baja y un umbral de errores estrecho, y valida el runbook en pocos destinos primero."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: olvidar iam:PassRole sobre el AssumeRole",
+          "text": "Causa: dar permiso para iniciar la automatización pero no para pasar el rol que ejecuta las acciones. Consecuencia: el runbook no arranca y devuelve un acceso denegado sobre iam:PassRole. Solución: añade iam:PassRole limitado al ARN del AssumeRole en la política de quien lanza el runbook."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: borrar el conjunto de replicación antes de exportar",
+          "text": "Causa: limpiar Incident Manager al migrar sin guardar los incidentes y los análisis. Consecuencia: se eliminan para siempre los datos de incidentes almacenados. Solución: exporta primero los registros y los análisis y elimina después el conjunto de replicación y los recursos."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Automatizar la respuesta con runbooks de Automation (ramas, aprobaciones, límites de velocidad y permisos) y elegir las herramientas de aviso y escalada sabiendo que Incident Manager ya no admite clientes nuevos. Esta unidad prepara el examen DOP-C02, dominio 5. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la herramienta y el dato que la determina. Explica con tus palabras el diagrama «De la alarma a la respuesta automatizada». Después responde: ¿qué ocurre con las automatizaciones en curso cuando se alcanza el umbral de errores?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El umbral de errores que detiene la automatización un fallo antes y a mitad de tanda»: aplica las reglas por orden. Criterio de paso: las pruebas visibles pasan y conservas la firma de la función."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el ejercicio «El runbook que solo mira la primera elección de aws:branch» y audita el plan de respuesta. Decide qué se acepta y qué se corrige y justifícalo con las páginas oficiales. Criterio de paso: las pruebas pasan y marcas los defectos reales de la auditoría."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando un runbook no arranca o falla a mitad, comprueba primero los permisos (iniciar la automatización, PassRole, AssumeRole), después el paso que falló y por último los límites de velocidad y los tiempos de cada acción. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: cuánto dura como máximo aws:executeScript, qué nombre debe tener el tema de aws:approve, qué hace un umbral de errores 0, qué cubre cada rol de un runbook en Incident Manager y desde cuándo no admite clientes nuevos. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Simulación de incidente: una alarma crítica salta en una cuenta nueva y la flota web falla. Diseña el flujo desde el evento hasta la respuesta, con aviso, runbook, límites y análisis posterior. Pregunta de cierre: un compañero propone activar Incident Manager porque «lo vio en un curso»; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una secuencia de pasos, cada uno con una acción (hay 20 tipos, como executeScript, executeAwsApi o createStack), escrita en YAML o JSON, con salidas que alimentan pasos posteriores. Hay runbooks AWS-* listos para usar y propios. El rol de servicio (AssumeRole) debe tener permiso para los servicios que invocan sus acciones, también en los runbooks AWS-*."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-3-tarjeta-01",
+      "title": "Tarjeta: qué es un runbook de Automation",
+      "statement": "¿Qué contiene un runbook de Systems Manager Automation y qué permiso necesita?",
+      "concepts": [
+        "runbook",
+        "acciones",
+        "AssumeRole"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Ejecuta un script de Python o PowerShell con el entorno y el manejador indicados, un máximo de 600 segundos por acción (se acorta con timeoutSeconds). Si el script llama a API de AWS o envía su salida a CloudWatch Logs, hace falta siempre un rol de servicio. No reintenta solo por limitación (throttling): el reintento se programa en el propio script."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-3-tarjeta-02",
+      "title": "Tarjeta: aws:executeScript",
+      "statement": "¿Qué límites tiene aws:executeScript?",
+      "concepts": [
+        "executeScript",
+        "600 segundos",
+        "throttling"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "aws:branch evalúa en orden las elecciones (con operadores de texto, numéricos o booleanos, y And, Or, Not) y salta al paso de la primera verdadera, o al valor por defecto o al siguiente paso. aws:approve pausa hasta que los aprobadores aceptan o rechazan; avisa por un tema SNS cuyo nombre empieza por «Automation» y espera por defecto 7 días (máximo 30)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-3-tarjeta-03",
+      "title": "Tarjeta: ramas y aprobaciones",
+      "statement": "¿Cómo se hace un runbook condicional y cómo se pausa para pedir aprobación?",
+      "concepts": [
+        "aws:branch",
+        "aws:approve",
+        "SNS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con dos controles de velocidad: la concurrencia (cuántos recursos a la vez, en número o en porcentaje) y el umbral de errores (cuántos fallos se admiten antes de dejar de enviar el runbook a más recursos). Con umbral 0, para tras el primer error; las invocaciones en curso terminan. Con concurrencia 1, se avanza de uno en uno. Cada destino genera una automatización hija."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-3-tarjeta-04",
+      "title": "Tarjeta: controlar una automatización a escala",
+      "statement": "¿Cómo se limita el impacto de un runbook sobre una flota?",
+      "concepts": [
+        "concurrencia",
+        "umbral de errores",
+        "destinos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una plantilla con a quién llamar (mejor un plan de participación que contactos sueltos, y con contactos de respaldo), el impacto esperado, runbooks que se inician solos, una cadena de deduplicación y canales de chat. La escalada va por etapas con duración y canales; reconocer la participación puede detener la escalada. Un incidente creado por una conmutación entre Regiones no invoca runbooks."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-3-tarjeta-05",
+      "title": "Tarjeta: planes de respuesta y escalada",
+      "statement": "¿Qué contiene un plan de respuesta de Incident Manager?",
+      "concepts": [
+        "plan de respuesta",
+        "escalada",
+        "runbooks"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Desde el 7 de noviembre de 2025 no acepta clientes nuevos y no recibirá nuevas funciones; los clientes actuales siguen usándolo donde ya está activado. AWS recomienda OpsCenter para los problemas operativos y socios (PagerDuty, ServiceNow, Jira Service Management) para el aviso y la respuesta. Al migrar: exportar los datos y luego borrar el conjunto de replicación."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-5-3-tarjeta-06",
+      "title": "Tarjeta: Incident Manager ya no admite clientes nuevos",
+      "statement": "¿Qué cambió en la disponibilidad de Incident Manager y qué hacer?",
+      "concepts": [
+        "7 de noviembre de 2025",
+        "OpsCenter",
+        "migración"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Resultado {\n  iniciadas: number;\n  errores: number;\n  detenida: boolean;\n}\nexport function ejecutar(resultados: boolean[], concurrencia: number, umbral: number): Resultado {\n  let iniciadas = 0;\n  let errores = 0;\n  for (const ok of resultados) {\n    if (errores >= umbral) return { iniciadas, errores, detenida: true };\n    iniciadas++;\n    if (!ok) errores++;\n  }\n  return { iniciadas, errores, detenida: false };\n}\n",
+      "solution": {
+        "code": "export interface Resultado {\n  iniciadas: number;\n  errores: number;\n  detenida: boolean;\n}\nexport function ejecutar(resultados: boolean[], concurrencia: number, umbral: number): Resultado {\n  let iniciadas = 0;\n  let errores = 0;\n  while (iniciadas < resultados.length) {\n    const tanda = resultados.slice(iniciadas, iniciadas + concurrencia);\n    iniciadas += tanda.length;\n    errores += tanda.filter((ok) => !ok).length;\n    if (errores > umbral && iniciadas < resultados.length) return { iniciadas, errores, detenida: true };\n  }\n  return { iniciadas, errores, detenida: false };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba con concurrencia 1 y umbral 3: ¿cuántos destinos se inician y cuántos errores hay cuando se detiene?"
+        },
+        {
+          "level": 2,
+          "text": "Hay que procesar por tandas, sumar los errores de la tanda entera y comparar con «mayor que» el umbral solo al terminarla."
+        },
+        {
+          "level": 3,
+          "text": "Avanza iniciadas en tandas con slice, suma los fallos de cada tanda y devuelve detenida true solo si errores > umbral y aún quedan destinos."
+        }
+      ],
+      "tests": [
+        {
+          "name": "con concurrencia 1 se para en el error que supera el umbral",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(ejecutar([false, false, false, false, true, true], 1, 3), { iniciadas: 4, errores: 4, detenida: true });"
+          }
+        },
+        {
+          "name": "la tanda en curso termina aunque se supere el umbral",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(ejecutar([false, false, false, true, true, true], 3, 1), { iniciadas: 3, errores: 3, detenida: true });"
+          }
+        },
+        {
+          "name": "con umbral 0 el primer error detiene la automatización",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(ejecutar([true, false, true, true], 1, 0), { iniciadas: 2, errores: 1, detenida: true });"
+          }
+        },
+        {
+          "name": "sin errores se inician todos los destinos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(ejecutar([true, true, true, true, true], 2, 1), { iniciadas: 5, errores: 0, detenida: false });"
+          }
+        },
+        {
+          "name": "los errores iguales al umbral no detienen la ejecución",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(ejecutar([false, false, true, true], 1, 2), { iniciadas: 4, errores: 2, detenida: false });"
+          }
+        },
+        {
+          "name": "si el umbral se supera en la última tanda no se considera detenida",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(ejecutar([true, false, false], 1, 1), { iniciadas: 3, errores: 2, detenida: false });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-5-3-debug-01",
+      "title": "El umbral de errores que detiene la automatización un fallo antes y a mitad de tanda",
+      "statement": "La función `ejecutar` simula los controles de velocidad de Systems Manager Automation. Recibe el resultado de cada destino en orden (`true` si su automatización termina bien), la `concurrencia` y el `umbral` de errores (un número absoluto) y devuelve cuántas automatizaciones se iniciaron, cuántos errores hubo y si la ejecución se detuvo. Reglas: (1) los destinos se inician en tandas de `concurrencia` destinos, y todos los de una tanda terminan aunque se supere el umbral durante ella; (2) tras cada tanda, si los errores son estrictamente mayores que el `umbral` (con umbral 0, el primer error ya lo supera) y quedan destinos sin iniciar, se deja de enviar el runbook a más destinos y `detenida` es `true`; (3) `iniciadas` cuenta los destinos iniciados y `errores` los fallidos entre ellos; (4) si se inician todos los destinos, `detenida` es `false`. Hoy cuenta destino a destino y para en cuanto los errores alcanzan el umbral. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "umbral de errores",
+        "concurrencia",
+        "control a escala"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export type Valor = string | number | boolean;\nexport interface Eleccion {\n  siguiente: string;\n  variable: string;\n  operador: \"StringEquals\" | \"StartsWith\" | \"Contains\" | \"NumericGreater\" | \"BooleanEquals\";\n  valor: Valor;\n}\nexport interface Rama {\n  elecciones: Eleccion[];\n  porDefecto?: string;\n}\nexport function siguientePaso(rama: Rama, valores: Record<string, Valor>, actual: string, orden: string[]): string | null {\n  const primera = rama.elecciones[0];\n  if (primera && primera.operador === \"StringEquals\" && valores[primera.variable] === primera.valor) return primera.siguiente;\n  const i = orden.indexOf(actual);\n  return i >= 0 && i + 1 < orden.length ? orden[i + 1] : null;\n}\n",
+      "solution": {
+        "code": "export type Valor = string | number | boolean;\nexport interface Eleccion {\n  siguiente: string;\n  variable: string;\n  operador: \"StringEquals\" | \"StartsWith\" | \"Contains\" | \"NumericGreater\" | \"BooleanEquals\";\n  valor: Valor;\n}\nexport interface Rama {\n  elecciones: Eleccion[];\n  porDefecto?: string;\n}\nfunction cumple(e: Eleccion, valores: Record<string, Valor>): boolean {\n  if (!(e.variable in valores)) return false;\n  const v = valores[e.variable];\n  switch (e.operador) {\n    case \"StringEquals\": return v === e.valor;\n    case \"StartsWith\": return typeof v === \"string\" && typeof e.valor === \"string\" && v.startsWith(e.valor);\n    case \"Contains\": return typeof v === \"string\" && typeof e.valor === \"string\" && v.includes(e.valor);\n    case \"NumericGreater\": return typeof v === \"number\" && typeof e.valor === \"number\" && v > e.valor;\n    case \"BooleanEquals\": return typeof v === \"boolean\" && v === e.valor;\n  }\n}\n\nexport function siguientePaso(rama: Rama, valores: Record<string, Valor>, actual: string, orden: string[]): string | null {\n  for (const e of rama.elecciones) {\n    if (cumple(e, valores)) return e.siguiente;\n  }\n  if (rama.porDefecto !== undefined) return rama.porDefecto;\n  const i = orden.indexOf(actual);\n  return i >= 0 && i + 1 < orden.length ? orden[i + 1] : null;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "gana la primera elección verdadera aunque no sea la primera de la lista",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const orden = [\"elegir\", \"linux\", \"windows\", \"sleep\", \"fin\"];\nconst rama = { elecciones: [{ siguiente: \"windows\", variable: \"plataforma\", operador: \"StringEquals\" as const, valor: \"Windows\" }, { siguiente: \"linux\", variable: \"plataforma\", operador: \"StartsWith\" as const, valor: \"Amazon\" }, { siguiente: \"sleep\", variable: \"reintentos\", operador: \"NumericGreater\" as const, valor: 3 }, { siguiente: \"fin\", variable: \"listo\", operador: \"BooleanEquals\" as const, valor: true }] };\nassert.strictEqual(siguientePaso(rama, { plataforma: \"Amazon Linux\" }, \"elegir\", orden), \"linux\");\nassert.strictEqual(siguientePaso(rama, { plataforma: \"Windows\" }, \"elegir\", orden), \"windows\");"
+          }
+        },
+        {
+          "name": "los operadores numéricos y booleanos funcionan",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const orden = [\"elegir\", \"linux\", \"windows\", \"sleep\", \"fin\"];\nconst rama = { elecciones: [{ siguiente: \"windows\", variable: \"plataforma\", operador: \"StringEquals\" as const, valor: \"Windows\" }, { siguiente: \"linux\", variable: \"plataforma\", operador: \"StartsWith\" as const, valor: \"Amazon\" }, { siguiente: \"sleep\", variable: \"reintentos\", operador: \"NumericGreater\" as const, valor: 3 }, { siguiente: \"fin\", variable: \"listo\", operador: \"BooleanEquals\" as const, valor: true }] };\nassert.strictEqual(siguientePaso(rama, { reintentos: 5 }, \"elegir\", orden), \"sleep\");\nassert.strictEqual(siguientePaso(rama, { listo: true }, \"elegir\", orden), \"fin\");"
+          }
+        },
+        {
+          "name": "sin elección verdadera se usa el paso por defecto",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const orden = [\"elegir\", \"linux\", \"windows\", \"sleep\", \"fin\"];\nconst rama = { elecciones: [{ siguiente: \"windows\", variable: \"plataforma\", operador: \"StringEquals\" as const, valor: \"Windows\" }, { siguiente: \"linux\", variable: \"plataforma\", operador: \"StartsWith\" as const, valor: \"Amazon\" }, { siguiente: \"sleep\", variable: \"reintentos\", operador: \"NumericGreater\" as const, valor: 3 }, { siguiente: \"fin\", variable: \"listo\", operador: \"BooleanEquals\" as const, valor: true }] };\nassert.strictEqual(siguientePaso({ ...rama, porDefecto: \"sleep\" }, { plataforma: \"Ubuntu\" }, \"elegir\", orden), \"sleep\");"
+          }
+        },
+        {
+          "name": "sin paso por defecto se continúa con el siguiente paso, o null en el último",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const orden = [\"elegir\", \"linux\", \"windows\", \"sleep\", \"fin\"];\nconst rama = { elecciones: [{ siguiente: \"windows\", variable: \"plataforma\", operador: \"StringEquals\" as const, valor: \"Windows\" }, { siguiente: \"linux\", variable: \"plataforma\", operador: \"StartsWith\" as const, valor: \"Amazon\" }, { siguiente: \"sleep\", variable: \"reintentos\", operador: \"NumericGreater\" as const, valor: 3 }, { siguiente: \"fin\", variable: \"listo\", operador: \"BooleanEquals\" as const, valor: true }] };\nassert.strictEqual(siguientePaso(rama, { plataforma: \"Ubuntu\" }, \"elegir\", orden), \"linux\");\nassert.strictEqual(siguientePaso(rama, {}, \"fin\", orden), null);"
+          }
+        },
+        {
+          "name": "una variable ausente o de otro tipo hace falsa la elección",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const orden = [\"elegir\", \"linux\", \"windows\", \"sleep\", \"fin\"];\nconst rama = { elecciones: [{ siguiente: \"windows\", variable: \"plataforma\", operador: \"StringEquals\" as const, valor: \"Windows\" }, { siguiente: \"linux\", variable: \"plataforma\", operador: \"StartsWith\" as const, valor: \"Amazon\" }, { siguiente: \"sleep\", variable: \"reintentos\", operador: \"NumericGreater\" as const, valor: 3 }, { siguiente: \"fin\", variable: \"listo\", operador: \"BooleanEquals\" as const, valor: true }] };\nassert.strictEqual(siguientePaso({ ...rama, porDefecto: \"fin\" }, { reintentos: \"9\", plataforma: 7 }, \"elegir\", orden), \"fin\");"
+          }
+        },
+        {
+          "name": "las elecciones se evalúan en orden",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const orden = [\"elegir\", \"linux\", \"windows\", \"sleep\", \"fin\"];\nconst rama = { elecciones: [{ siguiente: \"windows\", variable: \"plataforma\", operador: \"StringEquals\" as const, valor: \"Windows\" }, { siguiente: \"linux\", variable: \"plataforma\", operador: \"StartsWith\" as const, valor: \"Amazon\" }, { siguiente: \"sleep\", variable: \"reintentos\", operador: \"NumericGreater\" as const, valor: 3 }, { siguiente: \"fin\", variable: \"listo\", operador: \"BooleanEquals\" as const, valor: true }] };\nassert.strictEqual(siguientePaso({ elecciones: [{ siguiente: \"a\", variable: \"x\", operador: \"Contains\", valor: \"ab\" }, { siguiente: \"b\", variable: \"x\", operador: \"StartsWith\", valor: \"a\" }] }, { x: \"abc\" }, \"p\", [\"p\", \"a\", \"b\"]), \"a\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-5-3-debug-02",
+      "title": "El runbook que solo mira la primera elección de aws:branch",
+      "statement": "La función `siguientePaso` simula la acción `aws:branch` de un runbook. Recibe la `rama` (una lista de `elecciones` y un paso `porDefecto` opcional), los `valores` disponibles (parámetros o salidas de pasos anteriores), el nombre del paso `actual` y el `orden` de los pasos del runbook, y devuelve el nombre del siguiente paso o `null`. Reglas: (1) las elecciones se evalúan en orden y gana la primera verdadera, cuyo `siguiente` se devuelve; (2) una elección es falsa si su `variable` no está en `valores`; (3) los operadores son `StringEquals` (igualdad exacta), `StartsWith` y `Contains` (solo con texto), `NumericGreater` (solo con números) y `BooleanEquals` (solo con booleanos); (4) si ninguna es verdadera, se devuelve `porDefecto` si existe; (5) si no existe, el paso siguiente a `actual` en `orden` o `null` si es el último. Hoy solo evalúa la primera elección con `StringEquals` y no usa el paso por defecto. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "aws:branch",
+        "elecciones",
+        "paso por defecto"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# plan-respuesta.txt (borrador generado por un asistente de IA)\ncuenta: nueva (2026) | cargas: tienda en dos Regiones | objetivo: respuesta a incidentes automatizada con guardias\nCrear un plan de respuesta nuevo en Incident Manager y su conjunto de replicación en esta cuenta\nEn el plan, usar un plan de participación con contactos de respaldo, en lugar de contactos sueltos\nEl runbook usa solo el rol de servicio del runbook, con todos los permisos de las acciones, sin AssumeRole\nAntes de reiniciar la base de datos, un paso aws:approve notifica a un tema SNS llamado «Automation-Aprobacion»\nLanzar el runbook de reinicio sobre toda la flota con concurrencia del 100 % y un umbral de errores del 100 %\nConfiar en que una conmutación entre Regiones inicie los runbooks del plan de respuesta\nTras cada incidente, hacer un análisis sin culpables con acciones de mejora\nPara dejar Incident Manager, exportar los registros y análisis y después eliminar el conjunto de replicación"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Crear un plan nuevo en Incident Manager en una cuenta nueva",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: Incident Manager no admite clientes nuevos desde el 7 de noviembre de 2025; en una cuenta nueva se usa OpsCenter para los problemas operativos y una solución de socio para el aviso y la guardia."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Plan de participación con contactos de respaldo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: es la práctica recomendada para una escalada fiable, porque los contactos pueden no estar disponibles."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Solo el rol de servicio del runbook, sin AssumeRole",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un defecto: sin AssumeRole funciona, pero la recomendación de seguridad es un AssumeRole separado para limitar los permisos de cada rol."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "aws:approve con un tema SNS llamado Automation-Aprobacion",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el nombre del tema de aprobaciones debe empezar por «Automation» y la acción pausa hasta que los aprobadores deciden."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Concurrencia y umbral de errores del 100 %",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: sin límites reales, un runbook defectuoso se aplica a toda la flota a la vez; se fijan una concurrencia baja y un umbral de errores estrecho."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Runbooks iniciados por una conmutación entre Regiones",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: los incidentes creados por una conmutación entre Regiones no invocan los runbooks de los planes de respuesta."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Análisis posterior sin culpables",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el análisis es sin culpables, busca la causa raíz y genera acciones de mejora."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Exportar y luego eliminar el conjunto de replicación",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: exportar primero conserva los datos, y eliminar el conjunto de replicación evita cargos, porque borra los incidentes almacenados."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-5-3-auditoria-01",
+      "title": "Auditar un plan de respuesta a incidentes y runbooks generado por IA",
+      "statement": "Un asistente de IA redactó este plan de respuesta a incidentes para una cuenta de AWS nueva, creada este año. Audítalo contra las páginas oficiales de Incident Manager y de Systems Manager Automation: marca los defectos reales (disponibilidad del servicio, permisos de los runbooks, límites de velocidad, runbooks en conmutaciones entre Regiones), deja sin marcar lo correcto aunque parezca raro y decide si el plan se acepta, se corrige o se descarta.",
+      "concepts": [
+        "Incident Manager",
+        "runbooks",
+        "control a escala",
+        "disponibilidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar Incident Manager con un conjunto de replicación en la cuenta nueva",
+            "explanation": "Descartada: no admite clientes nuevos desde el 7 de noviembre de 2025."
+          },
+          {
+            "id": "b",
+            "text": "Un tema SNS con una lista de correos del equipo como único sistema de escalada",
+            "explanation": "Descartada: no ofrece rotaciones de guardia ni escalada por etapas."
+          },
+          {
+            "id": "c",
+            "text": "Esperar a que AWS vuelva a abrir Incident Manager a clientes nuevos",
+            "explanation": "Descartada: AWS no ha anunciado esa reapertura ni nuevas funciones."
+          },
+          {
+            "id": "d",
+            "text": "OpsCenter para los elementos operativos y una solución de un socio de AWS para el aviso y la escalada de guardia",
+            "explanation": "Es la correcta: es lo que AWS recomienda tras cerrar Incident Manager a clientes nuevos."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-01",
+      "title": "Guardias y escalada en una cuenta creada este año",
+      "statement": "Una empresa crea su primera cuenta de AWS en diciembre de 2026 y quiere gestionar los problemas operativos de sus cargas y avisar a un equipo de guardia con rotaciones y escalada. Exige una solución que AWS siga recomendando para cuentas nuevas y que no dependa de un servicio cerrado a nuevos clientes. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Incident Manager",
+        "disponibilidad",
+        "OpsCenter"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Eliminar primero el conjunto de replicación y exportar después",
+            "explanation": "Descartada: borrar el conjunto elimina para siempre los datos de incidentes."
+          },
+          {
+            "id": "b",
+            "text": "Dejar los recursos de Incident Manager sin tocar tras la migración",
+            "explanation": "Descartada: sigue generando cargos."
+          },
+          {
+            "id": "c",
+            "text": "Exportar registros y análisis con el script oficial y después eliminar el conjunto de replicación y los recursos",
+            "explanation": "Es la correcta: conserva los datos y deja de generar cargos."
+          },
+          {
+            "id": "d",
+            "text": "Exportar los datos y no limpiar ningún recurso del servicio",
+            "explanation": "Descartada: no evita los cargos de los recursos que quedan."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-02",
+      "title": "Dejar Incident Manager sin perder el historial y sin cargos",
+      "statement": "Una empresa que ya usa Incident Manager migra a otra herramienta de incidentes. Exige conservar los registros de incidentes y los análisis posteriores para auditoría y que no queden cargos asociados al servicio una vez terminada la migración. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "migración",
+        "exportar datos",
+        "conjunto de replicación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una concurrencia del 100 % y un umbral de errores del 100 %",
+            "explanation": "Descartada: no limita las instancias simultáneas ni detiene el despliegue."
+          },
+          {
+            "id": "b",
+            "text": "Una concurrencia de 10 y un umbral de errores de 2",
+            "explanation": "Es la correcta: limita las instancias simultáneas y se detiene tras tres errores."
+          },
+          {
+            "id": "c",
+            "text": "Una concurrencia de 10 y un umbral de errores del 100 %",
+            "explanation": "Descartada: limita la concurrencia, pero nunca detiene el despliegue ante fallos."
+          },
+          {
+            "id": "d",
+            "text": "Una concurrencia de 1 y un umbral de errores de 0",
+            "explanation": "Descartada: tardaría unas siete horas y desbordaría la ventana de una hora."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-03",
+      "title": "Reiniciar 200 instancias sin tumbar la tienda",
+      "statement": "Un runbook de Automation reinicia por etiqueta 200 instancias de una flota web que atiende producción. Cada reinicio dura unos dos minutos y la ventana de mantenimiento es de una hora. El equipo exige no tener más de 10 instancias reiniciándose a la vez y detener el despliegue ante los primeros fallos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "concurrencia",
+        "umbral de errores",
+        "Automation"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una acción aws:approve con dos aprobadores mínimos y un tema SNS cuyo nombre empiece por Automation",
+            "explanation": "Es la correcta: pausa hasta que decidan y por defecto espera hasta 7 días."
+          },
+          {
+            "id": "b",
+            "text": "Una acción aws:branch que evalúe un parámetro de aprobación",
+            "explanation": "Descartada: no pausa el runbook para esperar a las personas."
+          },
+          {
+            "id": "c",
+            "text": "Una acción aws:sleep de tres días antes del paso de borrado",
+            "explanation": "Descartada: retrasa el paso, pero nadie aprueba nada."
+          },
+          {
+            "id": "d",
+            "text": "Ejecutar a mano cada paso del runbook desde la consola",
+            "explanation": "Descartada: incumple la exigencia de automatizar y pausar con aviso."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-04",
+      "title": "Aprobación humana antes de borrar datos en un runbook",
+      "statement": "Un runbook de Automation de una sola cuenta y Región elimina réplicas de una base de datos. El equipo exige que se pause antes de ese paso hasta que dos personas concretas lo aprueben, que se las avise por SNS y que pueda esperar varios días sin cancelarse. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "aws:approve",
+        "SNS",
+        "aprobadores"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dos runbooks independientes y que el operador elija cuál lanzar",
+            "explanation": "Descartada: incumple la exigencia de un único runbook sin intervención."
+          },
+          {
+            "id": "b",
+            "text": "Un único paso aws:runCommand con los comandos de las dos plataformas",
+            "explanation": "Descartada: fallaría en la plataforma que no corresponda."
+          },
+          {
+            "id": "c",
+            "text": "Un paso aws:sleep que espere a que la plataforma se defina sola",
+            "explanation": "Descartada: no evalúa ninguna condición ni elige paso."
+          },
+          {
+            "id": "d",
+            "text": "Una acción aws:branch que evalúe la plataforma devuelta por el paso anterior y un paso por defecto de aviso",
+            "explanation": "Es la correcta: elige el paso según la salida y cubre el caso desconocido."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-05",
+      "title": "Un runbook que debe actuar distinto según el sistema operativo",
+      "statement": "Un runbook de reparación debe ejecutar un paso distinto en instancias Windows y en instancias Linux, y la plataforma la devuelve un paso anterior. El equipo exige mantener un único runbook, sin intervención manual, y que una plataforma desconocida pase a un paso seguro de aviso. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "aws:branch",
+        "paso por defecto",
+        "plataforma"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Asignar al ingeniero la política AdministratorAccess",
+            "explanation": "Descartada: incumple el mínimo privilegio."
+          },
+          {
+            "id": "b",
+            "text": "Añadir ssm:* sobre todos los documentos a su política",
+            "explanation": "Descartada: da permisos de Systems Manager, pero no resuelve el PassRole."
+          },
+          {
+            "id": "c",
+            "text": "Añadir a la política del ingeniero iam:PassRole limitado al ARN del rol AssumeRole de Automation",
+            "explanation": "Es la correcta: da justo el permiso que falta, solo sobre ese rol."
+          },
+          {
+            "id": "d",
+            "text": "Quitar el AssumeRole y que el runbook use las credenciales del ingeniero",
+            "explanation": "Descartada: cambia el modelo de permisos y puede dar más privilegios al runbook."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-06",
+      "title": "Un runbook que ni siquiera arranca por falta de PassRole",
+      "statement": "Un ingeniero intenta lanzar un runbook de Automation con un AssumeRole y recibe un error de acceso denegado: no está autorizado a ejecutar iam:PassRole sobre el ARN del rol de Automation. El equipo exige resolverlo con el mínimo privilegio, sin dar permisos de administrador. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "iam:PassRole",
+        "AssumeRole",
+        "mínimo privilegio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El rol de servicio del runbook inicia el flujo; el AssumeRole da permisos a los comandos del runbook",
+            "explanation": "Cumple: cada rol cubre una parte distinta."
+          },
+          {
+            "id": "b",
+            "text": "Eliminar el conjunto de replicación conserva el historial de incidentes",
+            "explanation": "No cumple: borra para siempre los datos de incidentes almacenados."
+          },
+          {
+            "id": "c",
+            "text": "Incident Manager sigue admitiendo clientes nuevos y recibirá nuevas funciones",
+            "explanation": "No cumple: no admite clientes nuevos desde el 7 de noviembre de 2025."
+          },
+          {
+            "id": "d",
+            "text": "Sin AssumeRole, el runbook no puede ejecutarse nunca",
+            "explanation": "No cumple: usa el rol de servicio del runbook y falla solo si le faltan permisos."
+          },
+          {
+            "id": "e",
+            "text": "Los incidentes creados por una conmutación entre Regiones no invocan los runbooks del plan",
+            "explanation": "Cumple: es una limitación documentada."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-07",
+      "title": "Dos hechos sobre runbooks dentro de Incident Manager",
+      "statement": "Un equipo que ya usa Incident Manager revisa cómo se ejecutan los runbooks de Automation de sus planes de respuesta y qué cubre cada rol, antes de aprobar su estrategia de migración con el responsable de plataforma de la empresa. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "rol de servicio del runbook",
+        "AssumeRole",
+        "conmutación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "aws:executeScript reintenta solo las llamadas limitadas por throttling",
+            "explanation": "No cumple: no admite reintento automático; el script debe incluir su propia lógica."
+          },
+          {
+            "id": "b",
+            "text": "Cada acción aws:executeScript puede ejecutarse un máximo de 600 segundos",
+            "explanation": "Cumple: es su límite de duración; se puede acortar con timeoutSeconds."
+          },
+          {
+            "id": "c",
+            "text": "El umbral de errores solo admite un porcentaje, nunca un número absoluto",
+            "explanation": "No cumple: admite un número absoluto o un porcentaje."
+          },
+          {
+            "id": "d",
+            "text": "Con un umbral de errores de 0, la automatización deja de enviarse a más destinos tras el primer error",
+            "explanation": "Cumple: las invocaciones en curso terminan."
+          },
+          {
+            "id": "e",
+            "text": "Al alcanzar el umbral de errores, se cancelan de inmediato las automatizaciones en curso",
+            "explanation": "No cumple: las invocaciones en curso se dejan terminar."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 5,
+        "task": "5.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-5-3-quiz-08",
+      "title": "Dos hechos sobre executeScript y los controles de velocidad",
+      "statement": "Un equipo prepara runbooks con scripts propios y los lanza sobre grandes flotas, y debe conocer los límites de aws:executeScript y cómo funcionan la concurrencia y el umbral de errores antes de dar el visto bueno a su uso en producción, en la reunión de control de cambios de la semana. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "aws:executeScript",
+        "umbral de errores",
+        "límites"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C9"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-5-3-reflexion-01",
+      "title": "Reflexión: qué automatizaría en mi respuesta a incidentes y qué dejaría a una persona",
+      "statement": "Elige una carga que conozcas (por ejemplo, una tienda en dos Regiones con una base de datos y una flota web) y escribe un registro breve de decisión sobre cómo responderías a un incidente, en 5 a 7 líneas:\n\n1) Decisión: qué parte automatizarías con un runbook de Automation (con qué acciones, qué rama o aprobación y qué límites de concurrencia y de errores) y qué herramienta usarías para avisar y escalar, sabiendo que Incident Manager ya no admite clientes nuevos.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, un runbook sin límites sobre toda la flota, un tema SNS como única escalada o una migración sin exportar los datos) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (los roles y sus permisos, los contactos de respaldo, el análisis posterior al incidente y los runbooks al día).\n\n4) Riesgo y comprobación: qué podría fallar (un runbook que falla en mitad de la flota, un permiso PassRole que falta, un incidente que no inicia runbooks) y cómo lo comprobarías.\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la herramienta, la restricción y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "runbooks",
+        "respuesta a incidentes",
+        "decisión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/incident-manager-availability-change.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-guides.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/export-data.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/migration-cleanup.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/response-plans.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/escalation.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/runbooks.html",
+        "https://docs.aws.amazon.com/incident-manager/latest/userguide/analysis.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-documents.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-executeScript.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-branch.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-scale-controls.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "https://docs.aws.amazon.com/systems-manager/latest/userguide/OpsCenter.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain5.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
