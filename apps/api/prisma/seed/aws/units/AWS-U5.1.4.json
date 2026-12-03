@@ -1,0 +1,1686 @@
+{
+  "code": "AWS-U5.1.4",
+  "lessons": [
+    {
+      "slug": "aws-u5-1-4-despliegues-avanzados",
+      "title": "Despliegues avanzados: azul/verde en ECS y EC2, canary con alarmas y reversión automática",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-codedeploy-que-es",
+          "order": 0,
+          "note": "Qué es CodeDeploy: plataformas de cómputo, despliegue en el lugar y azul/verde."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-configuraciones",
+          "order": 1,
+          "note": "Configuraciones de despliegue: EC2, ECS (canary, lineal, todo a la vez) y Lambda."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-alarmas",
+          "order": 2,
+          "note": "Alarmas de CloudWatch en CodeDeploy: hasta diez por grupo y permisos del rol."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-opciones-avanzadas",
+          "order": 3,
+          "note": "Opciones avanzadas del grupo: alarmas, reversión por fallo y por alarma."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-reversion",
+          "order": 4,
+          "note": "Reversión y nuevo despliegue: la reversión es un despliegue nuevo."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-hooks",
+          "order": 5,
+          "note": "Ganchos del AppSpec para ECS, Lambda y EC2."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-appspec-recursos",
+          "order": 6,
+          "note": "Sección Resources del AppSpec para ECS y Lambda."
+        },
+        {
+          "resourceSlug": "aws-codedeploy-appspec-ejemplos",
+          "order": 7,
+          "note": "Ejemplos de AppSpec para ECS, Lambda y EC2."
+        },
+        {
+          "resourceSlug": "aws-ecs-azul-verde",
+          "order": 8,
+          "note": "Despliegues azul/verde de ECS: términos, hooks y tiempo de espera."
+        },
+        {
+          "resourceSlug": "aws-ecs-interruptor-de-circuito",
+          "order": 9,
+          "note": "Interruptor de circuito de ECS: umbral, etapas y reversión."
+        },
+        {
+          "resourceSlug": "aws-ecs-alarmas-de-despliegue",
+          "order": 10,
+          "note": "Alarmas de CloudWatch que detectan fallos de un despliegue de ECS."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-codedeploy-grupo-de-despliegue",
+          "order": 11,
+          "note": "Recurso AWS::CodeDeploy::DeploymentGroup de CloudFormation."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-codedeploy-configuracion-de-alarmas",
+          "order": 12,
+          "note": "AlarmConfiguration: alarmas, Enabled e IgnorePollAlarmFailure."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-codedeploy-reversion-automatica",
+          "order": 13,
+          "note": "AutoRollbackConfiguration: eventos que disparan la reversión."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-codedeploy-estilo-de-despliegue",
+          "order": 14,
+          "note": "DeploymentStyle: IN_PLACE o BLUE_GREEN, con o sin control de tráfico."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-ecs-configuracion-de-despliegue",
+          "order": 15,
+          "note": "DeploymentConfiguration de un servicio de ECS: alarmas, circuito y tiempo de espera."
+        },
+        {
+          "resourceSlug": "aws-cloudformation-ecs-alarmas-de-despliegue",
+          "order": 16,
+          "note": "DeploymentAlarms de ECS: AlarmNames, Enable y Rollback."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-1",
+          "order": 17,
+          "note": "Guía de DOP-C02, dominio 1: tarea 1.4 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 18,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Desplegar es fácil; desplegar sin que un error llegue a todos los usuarios es el trabajo. Un despliegue azul/verde levanta la versión nueva junto a la vieja y mueve el tráfico cuando decides; un canario o uno lineal lo mueven por tramos para observar; y una alarma de CloudWatch bien asociada convierte esa observación en una reversión automática. El fallo clásico es tener la alarma creada y las casillas marcadas, pero no asociada: el despliegue sigue y la versión mala llega a producción. En el examen DOP-C02, dominio 1, tarea 1.4 (implementar estrategias de despliegue para instancias, contenedores y entornos sin servidor), los enunciados son largos, con varias restricciones, y las opciones incorrectas cumplen todas menos una. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las piezas frente a frente",
+          "items": [
+            "Despliegue en el lugar: solo en EC2 o en servidores locales; Lambda y ECS solo admiten azul/verde.",
+            "Azul/verde en EC2: instancias nuevas, instalación, espera opcional, registro en el balanceador y baja de las originales.",
+            "Canario, lineal y todo a la vez: cómo se desplaza el tráfico en ECS y Lambda; con Network Load Balancer, ECS solo admite ECSAllAtOnce.",
+            "Alarmas del grupo: hasta diez por grupo; si una se activa, el despliegue se detiene (Stopped); hacen falta permisos de CloudWatch en el rol de servicio.",
+            "Reversión automática: por fallo del despliegue y por umbral de alarma; redespliega la última revisión buena como un despliegue nuevo.",
+            "ECS gradual: interruptor de circuito (tareas que no se estabilizan) y alarmas de despliegue; ambos solo con el controlador ECS y con vuelta al último COMPLETED.",
+            "Ganchos del AppSpec: en ECS son cinco funciones de Lambda; deben informar a CodeDeploy en una hora."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Mover el tráfico por tramos",
+          "text": "En CodeDeploy, la configuración de despliegue decide la velocidad. En ECS y Lambda hay tres formas: canario (un primer incremento y el resto después de una espera), lineal (el mismo porcentaje cada intervalo) y todo a la vez. Los nombres predefinidos se leen como una frase: CodeDeployDefault.ECSCanary10Percent15Minutes mueve el 10 % y el resto quince minutos después; LambdaLinear10PercentEvery1Minute suma un 10 % cada minuto. En EC2, las configuraciones hablan de instancias sanas mínimas (OneAtATime, HalfAtATime, AllAtOnce), y en un azul/verde también deciden cómo se registra el entorno de reemplazo. Con un Network Load Balancer, ECS solo admite ECSAllAtOnce. ECS ofrece además un azul/verde propio, con tiempo de espera (bake time) durante el que el entorno azul sigue en marcha para poder volver, y ganchos de ciclo de vida."
+        },
+        {
+          "type": "paragraph",
+          "title": "Detectar el fallo y volver atrás",
+          "text": "Un despliegue falla de dos maneras: porque algo no arranca o porque arranca y se comporta mal. Para lo primero, CodeDeploy revierte «cuando falla el despliegue» y ECS tiene el interruptor de circuito, que cuenta tareas que no llegan a RUNNING o no pasan sus comprobaciones. Para lo segundo se necesita una alarma sobre la métrica que importa (errores, latencia, 5xx del balanceador) y dos pasos distintos: asociarla al grupo y activar la reversión por alarma. En CodeDeploy, la alarma activa detiene el despliegue y la opción de reversión redespliega la última revisión buena, como un despliegue nuevo con otro ID; en CloudFormation, los eventos son DEPLOYMENT_FAILURE y DEPLOYMENT_STOP_ON_ALARM. En ECS, si una alarma ya está en ALARM al empezar, ECS ignora las alarmas de ese despliegue, para poder lanzar la corrección."
+        },
+        {
+          "type": "paragraph",
+          "title": "Validar con ganchos y probar la reversión",
+          "text": "Los ganchos del AppSpec son funciones de Lambda que CodeDeploy invoca en puntos del ciclo de vida. En ECS: BeforeInstall, AfterInstall, AfterAllowTestTraffic (con el tráfico del oyente de prueba, ideal para pruebas de humo antes de producción), BeforeAllowTraffic y AfterAllowTraffic; en Lambda solo los dos últimos. La función debe informar Succeeded o Failed con putLifecycleEventHookExecutionStatus; si CodeDeploy no recibe nada en una hora, el despliegue se da por fallido. Una reversión que nunca se ha probado es una suposición: lo profesional es desplegar a propósito, en un entorno previo, una versión que falle y comprobar que la alarma detiene el despliegue y que el servicio vuelve a la versión buena."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: canario de una función de Lambda con reversión",
+          "text": "Un equipo publica una función con un alias. Paso 1: elige CodeDeployDefault.LambdaCanary10Percent5Minutes, porque el enunciado pide el 10 % durante cinco minutos. Paso 2: crea la alarma de errores y la asocia al grupo con Ref, para que se cree antes y no dependa de un nombre escrito a mano. Paso 3: activa la reversión por fallo y por alarma. Paso 4: añade un gancho BeforeAllowTraffic que valide la versión nueva e informe a CodeDeploy. Paso 5: en preproducción despliega una versión con un error a propósito y comprueba que el despliegue se detiene y el alias vuelve a la versión anterior. Resultado: la reversión está probada, no supuesta."
+        },
+        {
+          "type": "code",
+          "title": "Un grupo canario con la alarma asociada y la reversión por alarma (valores ficticios)",
+          "language": "typescript",
+          "code": "export const plantilla = {\n  AWSTemplateFormatVersion: \"2010-09-09\",\n  Resources: {\n    GrupoProduccion: {\n      Type: \"AWS::CodeDeploy::DeploymentGroup\",\n      Properties: {\n        ApplicationName: \"funciones\",\n        ServiceRoleArn: \"arn:aws:iam::123456789012:role/codedeploy\",\n        DeploymentConfigName: \"CodeDeployDefault.LambdaCanary10Percent5Minutes\",\n        DeploymentStyle: { DeploymentType: \"BLUE_GREEN\", DeploymentOption: \"WITH_TRAFFIC_CONTROL\" },\n        AlarmConfiguration: { Enabled: true, Alarms: [{ Name: { Ref: \"AlarmaErrores\" } }] },\n        AutoRollbackConfiguration: { Enabled: true, Events: [\"DEPLOYMENT_FAILURE\", \"DEPLOYMENT_STOP_ON_ALARM\"] },\n      },\n    },\n    AlarmaErrores: { Type: \"AWS::CloudWatch::Alarm\", Properties: { MetricName: \"Errors\", Namespace: \"AWS/Lambda\" } },\n  },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Un canario con reversión automática por alarma",
+          "code": "flowchart LR\n  V[\"Versión nueva publicada\"] --> C[\"Canario: 10 % del tráfico\"]\n  C --> O{\"¿Salta la alarma asociada?\"}\n  O -->|\"No, pasa la espera\"| T[\"Resto del tráfico a la versión nueva\"]\n  O -->|\"Sí\"| S[\"Despliegue detenido (Stopped)\"]\n  S --> R[\"Reversión por alarma: redespliega la última revisión buena\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la alarma creada no es la alarma asociada",
+          "text": "El enunciado dice que existe una alarma y que el despliegue no revirtió. Las opciones proponen crear más alarmas o endurecer el umbral. Recuerda: una alarma solo detiene un despliegue si está asociada al grupo, y solo lo revierte si además está activada la reversión por alarma."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: crear la alarma pero no asociarla al grupo",
+          "text": "Causa: dar por hecho que una alarma de CloudWatch vigila el despliegue solo porque mide la función o el servicio. Consecuencia: una versión defectuosa recibe todo el tráfico y nadie revierte, aunque la alarma salte. Solución: añade la alarma al grupo de despliegue (con Ref en CloudFormation, para que se cree antes), activa la supervisión y la reversión por alarma, y pruébalo en preproducción."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: mezclar los ganchos de EC2 con los de ECS o Lambda",
+          "text": "Causa: copiar un AppSpec de una instancia, con ValidateService o ApplicationStart, en un despliegue de ECS. Consecuencia: los ganchos no existen en esa plataforma y la prueba de humo no se ejecuta nunca. Solución: usa los ganchos de cada plataforma (en ECS, AfterAllowTestTraffic para probar antes de producción) y haz que cada función informe Succeeded o Failed a CodeDeploy."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: esperar un canario con una configuración que no lo admite",
+          "text": "Causa: elegir ECSCanary o ECSLinear con un Network Load Balancer, o un despliegue en el lugar para Lambda o ECS. Consecuencia: el despliegue falla al crearse o mueve el tráfico de golpe, sin la ventana de observación que el enunciado exigía. Solución: con Network Load Balancer, ECS solo admite ECSAllAtOnce; para un canario, usa un Application Load Balancer, y recuerda que Lambda y ECS son siempre azul/verde."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir y configurar un despliegue avanzado en ECS, EC2 o Lambda: la configuración de tráfico, la alarma asociada, la reversión automática y los ganchos de validación, y probar que revierte. Esta unidad prepara el examen DOP-C02, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la decisión y el dato del enunciado que la determina. Explica con tus palabras el diagrama «Un canario con reversión automática por alarma». Después responde: ¿por qué una alarma que existe y salta puede no revertir nada?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El despliegue canario que no revierte: la alarma no está asociada» y después el laboratorio guiado «Servicio de ECS con reversión por alarmas y por interruptor de circuito»: usa el arnés para validar la plantilla y comprobar el orden de creación. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Preproducción rápida y producción prudente con CodeDeploy y Lambda» y el ejercicio del AppSpec de ECS. Decide qué configuración, qué alarmas y qué ganchos corresponden a cada entorno. Criterio de paso: las pruebas pasan y justificas cada decisión con las páginas de configuraciones, alarmas y ganchos."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando un despliegue no revierte, no subas el umbral de la alarma: comprueba primero si la alarma está asociada al grupo, si la reversión por alarma está activada, si el controlador de ECS admite el método y si los ganchos son los de tu plataforma. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué reparte cada configuración de despliegue, qué dos ajustes hacen falta para revertir por alarma, qué detecta el interruptor de circuito y qué ganchos hay en ECS. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: el servicio de ECS usa un Network Load Balancer y el equipo exige un canario. Decide qué cambias y qué pierdes. Pregunta de cierre: un compañero propone subir el umbral de la alarma para que «no moleste» durante los despliegues; ¿qué riesgo le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Canario: un primer incremento (por ejemplo, 10 %) y el resto después de la espera (CodeDeployDefault.ECSCanary10Percent5Minutes o LambdaCanary10Percent10Minutes). Lineal: el mismo porcentaje cada intervalo hasta completar. Todo a la vez: ECSAllAtOnce o LambdaAllAtOnce. Con un Network Load Balancer, ECS solo admite ECSAllAtOnce."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-4-tarjeta-01",
+      "title": "Tarjeta: canario, lineal o todo a la vez",
+      "statement": "¿Cómo reparte el tráfico cada tipo de configuración de despliegue de ECS y de Lambda?",
+      "concepts": [
+        "canario",
+        "lineal",
+        "ECSAllAtOnce"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Aprovisiona las instancias del entorno de reemplazo, instala en ellas la última revisión, admite una espera opcional para pruebas, las registra en el balanceador para que reciba el tráfico y da de baja las del entorno original, que pueden terminarse o conservarse. Solo funciona con instancias de Amazon EC2."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-4-tarjeta-02",
+      "title": "Tarjeta: azul/verde en EC2",
+      "statement": "¿Qué pasos sigue CodeDeploy en un despliegue azul/verde sobre instancias EC2?",
+      "concepts": [
+        "azul/verde",
+        "entorno de reemplazo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Crear la alarma antes, añadirla al grupo de despliegue con su nombre exacto (hasta diez por grupo) y conceder permisos de CloudWatch al rol de servicio. Si alguna se activa, el despliegue se detiene con estado Stopped. Con ignorePollAlarmFailure en true, continúa aunque no se pueda leer el estado de las alarmas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-4-tarjeta-03",
+      "title": "Tarjeta: la alarma debe estar asociada",
+      "statement": "¿Qué hace falta para que una alarma de CloudWatch detenga un despliegue de CodeDeploy?",
+      "concepts": [
+        "alarmas",
+        "Stopped",
+        "ignorePollAlarmFailure"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Hay dos opciones independientes: revertir cuando falla el despliegue y revertir cuando se cumple el umbral de una alarma (en CloudFormation, los eventos DEPLOYMENT_FAILURE y DEPLOYMENT_STOP_ON_ALARM). La reversión redespliega la última revisión buena como un despliegue nuevo, con un ID nuevo."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-4-tarjeta-04",
+      "title": "Tarjeta: reversión automática",
+      "statement": "¿Cuándo revierte solo un grupo de CodeDeploy y qué hace exactamente?",
+      "concepts": [
+        "reversión",
+        "DEPLOYMENT_STOP_ON_ALARM"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El interruptor falla el despliegue si las tareas no llegan a un estado estable (no pasan a RUNNING o fallan sus comprobaciones de estado); las alarmas lo hacen cuando una alarma pasa a ALARM. Ambos requieren el controlador ECS, y con rollback vuelven al último despliegue COMPLETED. Si una alarma ya está en ALARM al empezar, ECS ignora las alarmas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-4-tarjeta-05",
+      "title": "Tarjeta: circuito y alarmas en ECS",
+      "statement": "¿Qué diferencia hay entre el interruptor de circuito y las alarmas de despliegue de ECS?",
+      "concepts": [
+        "interruptor de circuito",
+        "COMPLETED"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "En ECS: BeforeInstall, AfterInstall, AfterAllowTestTraffic, BeforeAllowTraffic y AfterAllowTraffic; cada uno es una función de Lambda. La función debe informar Succeeded o Failed con putLifecycleEventHookExecutionStatus. Si CodeDeploy no recibe respuesta en una hora, el despliegue se da por fallido."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-4-tarjeta-06",
+      "title": "Tarjeta: ganchos de validación",
+      "statement": "¿Qué ganchos de AppSpec existen en ECS y qué espera CodeDeploy de la función?",
+      "concepts": [
+        "AfterAllowTestTraffic",
+        "putLifecycleEventHookExecutionStatus"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Grupo de despliegue canario de producción (Lambda).\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"RolServicioArn\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"AplicacionFunciones\": {\n      \"Type\": \"AWS::CodeDeploy::Application\",\n      \"Properties\": {\n        \"ComputePlatform\": \"Lambda\"\n      }\n    },\n    \"GrupoProduccion\": {\n      \"Type\": \"AWS::CodeDeploy::DeploymentGroup\",\n      \"Properties\": {\n        \"ApplicationName\": {\n          \"Ref\": \"AplicacionFunciones\"\n        },\n        \"ServiceRoleArn\": {\n          \"Ref\": \"RolServicioArn\"\n        },\n        \"DeploymentConfigName\": \"CodeDeployDefault.LambdaCanary10Percent5Minutes\",\n        \"DeploymentStyle\": {\n          \"DeploymentType\": \"BLUE_GREEN\",\n          \"DeploymentOption\": \"WITH_TRAFFIC_CONTROL\"\n        },\n        \"AlarmConfiguration\": {\n          \"Enabled\": true,\n          \"Alarms\": []\n        },\n        \"AutoRollbackConfiguration\": {\n          \"Enabled\": true,\n          \"Events\": [\n            \"DEPLOYMENT_FAILURE\"\n          ]\n        }\n      }\n    },\n    \"AlarmaErrores\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/Lambda\",\n        \"MetricName\": \"Errors\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 1,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Grupo de despliegue canario de producción (Lambda).\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"RolServicioArn\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"AplicacionFunciones\": {\n      \"Type\": \"AWS::CodeDeploy::Application\",\n      \"Properties\": {\n        \"ComputePlatform\": \"Lambda\"\n      }\n    },\n    \"GrupoProduccion\": {\n      \"Type\": \"AWS::CodeDeploy::DeploymentGroup\",\n      \"Properties\": {\n        \"ApplicationName\": {\n          \"Ref\": \"AplicacionFunciones\"\n        },\n        \"ServiceRoleArn\": {\n          \"Ref\": \"RolServicioArn\"\n        },\n        \"DeploymentConfigName\": \"CodeDeployDefault.LambdaCanary10Percent5Minutes\",\n        \"DeploymentStyle\": {\n          \"DeploymentType\": \"BLUE_GREEN\",\n          \"DeploymentOption\": \"WITH_TRAFFIC_CONTROL\"\n        },\n        \"AlarmConfiguration\": {\n          \"Enabled\": true,\n          \"Alarms\": [\n            {\n              \"Name\": {\n                \"Ref\": \"AlarmaErrores\"\n              }\n            }\n          ]\n        },\n        \"AutoRollbackConfiguration\": {\n          \"Enabled\": true,\n          \"Events\": [\n            \"DEPLOYMENT_FAILURE\",\n            \"DEPLOYMENT_STOP_ON_ALARM\"\n          ]\n        }\n      }\n    },\n    \"AlarmaErrores\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/Lambda\",\n        \"MetricName\": \"Errors\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 1,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Mira dentro de GrupoProduccion qué alarmas hay en AlarmConfiguration y qué eventos hay en AutoRollbackConfiguration, y contrástalo con lo que dice el enunciado de la noche del jueves."
+        },
+        {
+          "level": 2,
+          "text": "Hay dos defectos: la lista de alarmas está vacía (la alarma existe pero no está asociada al grupo) y la reversión solo escucha el fallo del despliegue, no la parada por alarma."
+        },
+        {
+          "level": 3,
+          "text": "Pon Alarms con un elemento { Name: { Ref: \"AlarmaErrores\" } } y añade DEPLOYMENT_STOP_ON_ALARM a Events, sin quitar DEPLOYMENT_FAILURE."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la plantilla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);"
+          }
+        },
+        {
+          "name": "la alarma se crea antes que el grupo de despliegue",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const orden = aws.cfn.dependencyOrder(plantilla);\nassert.ok(orden !== null, \"La plantilla tiene un ciclo\");\nassert.ok(orden.indexOf(\"AlarmaErrores\") < orden.indexOf(\"GrupoProduccion\"), \"AlarmaErrores debe crearse antes de GrupoProduccion\");"
+          }
+        },
+        {
+          "name": "la alarma de errores está asociada al grupo y la supervisión está activada",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const c = plantilla.Resources.GrupoProduccion.Properties.AlarmConfiguration;\nassert.strictEqual(c.Enabled, true);\nassert.deepStrictEqual(c.Alarms, [{ Name: { Ref: \"AlarmaErrores\" } }]);"
+          }
+        },
+        {
+          "name": "la reversión escucha el fallo y la parada por alarma",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const r = plantilla.Resources.GrupoProduccion.Properties.AutoRollbackConfiguration;\nassert.strictEqual(r.Enabled, true);\nassert.ok(r.Events.includes(\"DEPLOYMENT_FAILURE\"), \"Falta DEPLOYMENT_FAILURE\");\nassert.ok(r.Events.includes(\"DEPLOYMENT_STOP_ON_ALARM\"), \"Falta DEPLOYMENT_STOP_ON_ALARM\");"
+          }
+        },
+        {
+          "name": "conserva el canario, el estilo azul/verde y no usa la propiedad Deployment",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const p = plantilla.Resources.GrupoProduccion.Properties;\nassert.strictEqual(p.DeploymentConfigName, \"CodeDeployDefault.LambdaCanary10Percent5Minutes\");\nassert.strictEqual(p.DeploymentStyle.DeploymentType, \"BLUE_GREEN\");\nassert.strictEqual(p.Deployment, undefined);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-4-debug-01",
+      "title": "El despliegue canario que no revierte: la alarma no está asociada",
+      "statement": "Un equipo despliega una función de Lambda con CodeDeploy en modo canario (`CodeDeployDefault.LambdaCanary10Percent5Minutes`, azul/verde con control de tráfico). La noche del jueves una versión con un error de lógica recibió el 10 % del tráfico, la alarma de errores `AlarmaErrores` saltó, y el despliegue siguió y terminó moviendo todo el tráfico a la versión mala: nada revirtió. El código inicial exporta la plantilla (`export const plantilla = {...}`, con el modelo del evaluador cfn del arnés): el arnés la da por válida, pero el grupo `GrupoProduccion` tiene dos defectos que explican lo ocurrido. Localízalos leyendo las páginas de AlarmConfiguration y de AutoRollbackConfiguration, y corrígelos con el cambio mínimo: sin quitar la configuración canaria ni el estilo azul/verde, sin escribir el nombre de la alarma como texto fijo (usa `Ref` para que CloudFormation la cree antes del grupo) y sin cambiar el nombre del valor exportado. Explica por qué fallaba y cómo lo comprobaste con `aws.cfn.validateTemplate` y `aws.cfn.dependencyOrder`. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "AlarmConfiguration",
+        "DEPLOYMENT_STOP_ON_ALARM",
+        "Ref"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// AppSpec del servicio pedidos (ECS, azul/verde).\nexport const appspec = {\n  \"version\": 0,\n  \"Resources\": [\n    {\n      \"TargetService\": {\n        \"Type\": \"AWS::ECS::Service\",\n        \"Properties\": {\n          \"TaskDefinition\": \"arn:aws:ecs:us-east-1:123456789012:task-definition/pedidos:7\",\n          \"LoadBalancerInfo\": {\n            \"ContainerName\": \"pedidos\",\n            \"ContainerPort\": \"8080\"\n          }\n        }\n      }\n    }\n  ],\n  \"Hooks\": [\n    {\n      \"BeforeInstall\": \"pedidos-valida-antes\"\n    },\n    {\n      \"ValidateService\": \"pedidos-prueba-de-humo\"\n    },\n    {\n      \"AfterAllowTraffic\": \"pedidos-valida-produccion\"\n    }\n  ]\n};\n",
+      "solution": {
+        "code": "// AppSpec del servicio pedidos (ECS, azul/verde).\nexport const appspec = {\n  \"version\": 0,\n  \"Resources\": [\n    {\n      \"TargetService\": {\n        \"Type\": \"AWS::ECS::Service\",\n        \"Properties\": {\n          \"TaskDefinition\": \"arn:aws:ecs:us-east-1:123456789012:task-definition/pedidos:7\",\n          \"LoadBalancerInfo\": {\n            \"ContainerName\": \"pedidos\",\n            \"ContainerPort\": 8080\n          }\n        }\n      }\n    }\n  ],\n  \"Hooks\": [\n    {\n      \"BeforeInstall\": \"pedidos-valida-antes\"\n    },\n    {\n      \"AfterAllowTestTraffic\": \"pedidos-prueba-de-humo\"\n    },\n    {\n      \"AfterAllowTraffic\": \"pedidos-valida-produccion\"\n    }\n  ]\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "todos los ganchos son ganchos válidos de ECS",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const validos = [\"BeforeInstall\", \"AfterInstall\", \"AfterAllowTestTraffic\", \"BeforeAllowTraffic\", \"AfterAllowTraffic\"];\nconst nombres = appspec.Hooks.map((h) => Object.keys(h)[0]);\nassert.deepStrictEqual(nombres.filter((n) => !validos.includes(n)), [], \"Hay ganchos que no existen en ECS\");"
+          }
+        },
+        {
+          "name": "la prueba de humo corre con el tráfico de prueba, antes de producción",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const h = appspec.Hooks.find((x) => x.AfterAllowTestTraffic !== undefined);\nassert.ok(h, \"Falta AfterAllowTestTraffic\");\nassert.strictEqual(h.AfterAllowTestTraffic, \"pedidos-prueba-de-humo\");"
+          }
+        },
+        {
+          "name": "el puerto del contenedor es un número",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = appspec.Resources[0].TargetService.Properties.LoadBalancerInfo;\nassert.strictEqual(p.ContainerName, \"pedidos\");\nassert.strictEqual(p.ContainerPort, 8080);"
+          }
+        },
+        {
+          "name": "conserva la comprobación previa y la validación posterior a la producción",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const nombres = appspec.Hooks.map((h) => Object.keys(h)[0]);\nconst por = Object.fromEntries(appspec.Hooks.map((h) => Object.entries(h)[0]));\nassert.ok(nombres.includes(\"BeforeInstall\") && nombres.includes(\"AfterAllowTraffic\"));\nassert.strictEqual(por.BeforeInstall, \"pedidos-valida-antes\");\nassert.strictEqual(por.AfterAllowTraffic, \"pedidos-valida-produccion\");"
+          }
+        },
+        {
+          "name": "conserva el servicio, la definición de tareas y la versión del AppSpec",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const r = appspec.Resources[0].TargetService;\nassert.strictEqual(appspec.version, 0);\nassert.strictEqual(r.Type, \"AWS::ECS::Service\");\nassert.ok(r.Properties.TaskDefinition.startsWith(\"arn:aws:ecs:\"));"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-4-debug-02",
+      "title": "El AppSpec de ECS cuya prueba de humo no se ejecuta nunca",
+      "statement": "Un equipo despliega un servicio de Amazon ECS de forma azul/verde con CodeDeploy y un oyente de prueba. El AppSpec, que el código inicial exporta como `export const appspec = {...}`, debe cumplir tres cosas: la prueba de humo contra el conjunto de tareas de reemplazo se ejecuta con el tráfico del oyente de prueba y ANTES de que reciba tráfico de producción; la validación posterior a la producción sigue ejecutándose después del cambio de tráfico; y la comprobación previa a la instalación se conserva. Hoy la prueba de humo nunca se ejecuta y un servicio roto llegó a producción. Corrige el AppSpec con el cambio mínimo, sin cambiar los nombres de las funciones de Lambda ni el nombre del valor exportado. Pista de método: contrasta cada nombre de gancho con la lista de ganchos de ECS de la página oficial y cada propiedad con la sección `Resources` para ECS. Recuerda: el AppSpec se modela aquí como objeto de JavaScript con la forma del JSON de la guía; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "AppSpec",
+        "AfterAllowTestTraffic",
+        "ganchos de ECS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Servicio de pedidos con protecciones de despliegue.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"ServicioPedidos\": {\n      \"Type\": \"AWS::ECS::Service\",\n      \"Properties\": {\n        \"Cluster\": \"produccion\",\n        \"ServiceName\": \"pedidos\",\n        \"DesiredCount\": 3,\n        \"TaskDefinition\": \"arn:aws:ecs:us-east-1:123456789012:task-definition/pedidos:7\",\n        \"DeploymentController\": {\n          \"Type\": \"CODE_DEPLOY\"\n        },\n        \"DeploymentConfiguration\": {\n          \"MaximumPercent\": 200,\n          \"MinimumHealthyPercent\": 100,\n          \"Alarms\": {\n            \"AlarmNames\": [\n              \"pedidos-5xx\"\n            ],\n            \"Enable\": true,\n            \"Rollback\": false\n          },\n          \"DeploymentCircuitBreaker\": {\n            \"Enable\": true,\n            \"Rollback\": false\n          }\n        }\n      }\n    },\n    \"AlarmaHttp5xx\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/ApplicationELB\",\n        \"MetricName\": \"HTTPCode_ELB_5XX_Count\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 10,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    },\n    \"AlarmaCpu\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/ECS\",\n        \"MetricName\": \"CPUUtilization\",\n        \"Statistic\": \"Average\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 3,\n        \"Threshold\": 90,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Servicio de pedidos con protecciones de despliegue.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Resources\": {\n    \"ServicioPedidos\": {\n      \"Type\": \"AWS::ECS::Service\",\n      \"Properties\": {\n        \"Cluster\": \"produccion\",\n        \"ServiceName\": \"pedidos\",\n        \"DesiredCount\": 3,\n        \"TaskDefinition\": \"arn:aws:ecs:us-east-1:123456789012:task-definition/pedidos:7\",\n        \"DeploymentController\": {\n          \"Type\": \"ECS\"\n        },\n        \"DeploymentConfiguration\": {\n          \"MaximumPercent\": 200,\n          \"MinimumHealthyPercent\": 100,\n          \"Alarms\": {\n            \"AlarmNames\": [\n              {\n                \"Ref\": \"AlarmaHttp5xx\"\n              },\n              {\n                \"Ref\": \"AlarmaCpu\"\n              }\n            ],\n            \"Enable\": true,\n            \"Rollback\": true\n          },\n          \"DeploymentCircuitBreaker\": {\n            \"Enable\": true,\n            \"Rollback\": true\n          }\n        }\n      }\n    },\n    \"AlarmaHttp5xx\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/ApplicationELB\",\n        \"MetricName\": \"HTTPCode_ELB_5XX_Count\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 10,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    },\n    \"AlarmaCpu\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/ECS\",\n        \"MetricName\": \"CPUUtilization\",\n        \"Statistic\": \"Average\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 3,\n        \"Threshold\": 90,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.cfn.dependencyOrder y revisa DeploymentController, Alarms y DeploymentCircuitBreaker: cada regla del enunciado debe verse en una propiedad."
+        },
+        {
+          "level": 2,
+          "text": "Hay cuatro defectos: el controlador es CODE_DEPLOY (ni el circuito ni las alarmas se admiten con él), Rollback es false en las alarmas y en el circuito, y la lista de alarmas usa un nombre fijo y solo una alarma."
+        },
+        {
+          "level": 3,
+          "text": "Pon DeploymentController.Type en ECS, Rollback en true en los dos bloques y AlarmNames con [{ Ref: \"AlarmaHttp5xx\" }, { Ref: \"AlarmaCpu\" }]."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la plantilla es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);"
+          }
+        },
+        {
+          "name": "las dos alarmas se crean antes que el servicio",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const orden = aws.cfn.dependencyOrder(plantilla);\nassert.ok(orden !== null, \"La plantilla tiene un ciclo\");\nassert.ok(orden.indexOf(\"AlarmaHttp5xx\") < orden.indexOf(\"ServicioPedidos\"), \"AlarmaHttp5xx debe crearse antes de ServicioPedidos\");\nassert.ok(orden.indexOf(\"AlarmaCpu\") < orden.indexOf(\"ServicioPedidos\"), \"AlarmaCpu debe crearse antes de ServicioPedidos\");"
+          }
+        },
+        {
+          "name": "el servicio usa el controlador ECS de actualización gradual",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(plantilla.Resources.ServicioPedidos.Properties.DeploymentController.Type, \"ECS\");"
+          }
+        },
+        {
+          "name": "las dos alarmas están activadas, referenciadas y con reversión",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const a = plantilla.Resources.ServicioPedidos.Properties.DeploymentConfiguration.Alarms;\nassert.strictEqual(a.Enable, true);\nassert.strictEqual(a.Rollback, true);\nassert.deepStrictEqual(a.AlarmNames, [{ Ref: \"AlarmaHttp5xx\" }, { Ref: \"AlarmaCpu\" }]);"
+          }
+        },
+        {
+          "name": "el interruptor de circuito está activado con reversión",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const c = plantilla.Resources.ServicioPedidos.Properties.DeploymentConfiguration.DeploymentCircuitBreaker;\nassert.strictEqual(c.Enable, true);\nassert.strictEqual(c.Rollback, true);"
+          }
+        },
+        {
+          "name": "conserva la capacidad durante el despliegue y el número de tareas",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const p = plantilla.Resources.ServicioPedidos.Properties;\nassert.strictEqual(p.DesiredCount, 3);\nassert.strictEqual(p.DeploymentConfiguration.MinimumHealthyPercent, 100);\nassert.strictEqual(p.DeploymentConfiguration.MaximumPercent, 200);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u5-1-4-lab-guiado-01",
+      "title": "Servicio de ECS con reversión por alarmas y por interruptor de circuito",
+      "statement": "Un servicio de Amazon ECS (`ServicioPedidos`, plantilla JSON exportada como `export const plantilla = {…}`) se actualiza de forma gradual y debe cumplir tres reglas: (1) si las tareas de una revisión nueva no se estabilizan, el despliegue falla y el servicio vuelve al último despliegue completado (interruptor de circuito con reversión); (2) si cualquiera de las dos alarmas de la plantilla, `AlarmaHttp5xx` (errores 5xx del balanceador) o `AlarmaCpu` (CPU del servicio), pasa a ALARM durante el despliegue, este falla y vuelve al despliegue anterior; (3) las dos alarmas se crean en la misma pila y se referencian con `Ref`, no con nombres fijos. El código inicial tiene varios defectos, entre ellos uno que anula las dos protecciones por igual: corrígelo con ayuda del arnés (`aws.cfn.validateTemplate` y `aws.cfn.dependencyOrder`) y de las páginas de DeploymentAlarms y de interruptor de circuito, sin cambiar el nombre del valor exportado ni los porcentajes de capacidad ni el número de tareas. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "DeploymentAlarms",
+        "interruptor de circuito",
+        "controlador ECS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Dos grupos de despliegue para las funciones de la aplicación.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"RolServicioArn\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"AplicacionFunciones\": {\n      \"Type\": \"AWS::CodeDeploy::Application\",\n      \"Properties\": {\n        \"ComputePlatform\": \"Lambda\"\n      }\n    },\n    \"GrupoPre\": {\n      \"Type\": \"AWS::CodeDeploy::DeploymentGroup\",\n      \"Properties\": {\n        \"ApplicationName\": {\n          \"Ref\": \"AplicacionFunciones\"\n        },\n        \"ServiceRoleArn\": {\n          \"Ref\": \"RolServicioArn\"\n        },\n        \"DeploymentConfigName\": \"CodeDeployDefault.LambdaCanary10Percent5Minutes\",\n        \"DeploymentStyle\": {\n          \"DeploymentType\": \"BLUE_GREEN\",\n          \"DeploymentOption\": \"WITH_TRAFFIC_CONTROL\"\n        },\n        \"AutoRollbackConfiguration\": {\n          \"Enabled\": true,\n          \"Events\": [\n            \"DEPLOYMENT_FAILURE\"\n          ]\n        }\n      }\n    },\n    \"GrupoProd\": {\n      \"Type\": \"AWS::CodeDeploy::DeploymentGroup\",\n      \"Properties\": {\n        \"ApplicationName\": {\n          \"Ref\": \"AplicacionFunciones\"\n        },\n        \"ServiceRoleArn\": {\n          \"Ref\": \"RolServicioArn\"\n        },\n        \"DeploymentConfigName\": \"CodeDeployDefault.LambdaLinear10PercentEvery10Minutes\",\n        \"DeploymentStyle\": {\n          \"DeploymentType\": \"IN_PLACE\",\n          \"DeploymentOption\": \"WITH_TRAFFIC_CONTROL\"\n        },\n        \"AlarmConfiguration\": {\n          \"Enabled\": true,\n          \"IgnorePollAlarmFailure\": true,\n          \"Alarms\": [\n            {\n              \"Name\": \"errores-funciones\"\n            }\n          ]\n        },\n        \"AutoRollbackConfiguration\": {\n          \"Enabled\": true,\n          \"Events\": [\n            \"DEPLOYMENT_FAILURE\"\n          ]\n        }\n      }\n    },\n    \"AlarmaErrores\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/Lambda\",\n        \"MetricName\": \"Errors\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 1,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    },\n    \"AlarmaDuracion\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/Lambda\",\n        \"MetricName\": \"Throttles\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 1,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    }\n  }\n};\n",
+      "solution": {
+        "code": "// Dos grupos de despliegue para las funciones de la aplicación.\nexport const plantilla = {\n  \"AWSTemplateFormatVersion\": \"2010-09-09\",\n  \"Parameters\": {\n    \"RolServicioArn\": {\n      \"Type\": \"String\"\n    }\n  },\n  \"Resources\": {\n    \"AplicacionFunciones\": {\n      \"Type\": \"AWS::CodeDeploy::Application\",\n      \"Properties\": {\n        \"ComputePlatform\": \"Lambda\"\n      }\n    },\n    \"GrupoPre\": {\n      \"Type\": \"AWS::CodeDeploy::DeploymentGroup\",\n      \"Properties\": {\n        \"ApplicationName\": {\n          \"Ref\": \"AplicacionFunciones\"\n        },\n        \"ServiceRoleArn\": {\n          \"Ref\": \"RolServicioArn\"\n        },\n        \"DeploymentConfigName\": \"CodeDeployDefault.LambdaAllAtOnce\",\n        \"DeploymentStyle\": {\n          \"DeploymentType\": \"BLUE_GREEN\",\n          \"DeploymentOption\": \"WITH_TRAFFIC_CONTROL\"\n        },\n        \"AutoRollbackConfiguration\": {\n          \"Enabled\": true,\n          \"Events\": [\n            \"DEPLOYMENT_FAILURE\"\n          ]\n        }\n      }\n    },\n    \"GrupoProd\": {\n      \"Type\": \"AWS::CodeDeploy::DeploymentGroup\",\n      \"Properties\": {\n        \"ApplicationName\": {\n          \"Ref\": \"AplicacionFunciones\"\n        },\n        \"ServiceRoleArn\": {\n          \"Ref\": \"RolServicioArn\"\n        },\n        \"DeploymentConfigName\": \"CodeDeployDefault.LambdaCanary10Percent10Minutes\",\n        \"DeploymentStyle\": {\n          \"DeploymentType\": \"BLUE_GREEN\",\n          \"DeploymentOption\": \"WITH_TRAFFIC_CONTROL\"\n        },\n        \"AlarmConfiguration\": {\n          \"Enabled\": true,\n          \"IgnorePollAlarmFailure\": false,\n          \"Alarms\": [\n            {\n              \"Name\": {\n                \"Ref\": \"AlarmaErrores\"\n              }\n            },\n            {\n              \"Name\": {\n                \"Ref\": \"AlarmaDuracion\"\n              }\n            }\n          ]\n        },\n        \"AutoRollbackConfiguration\": {\n          \"Enabled\": true,\n          \"Events\": [\n            \"DEPLOYMENT_FAILURE\",\n            \"DEPLOYMENT_STOP_ON_ALARM\"\n          ]\n        }\n      }\n    },\n    \"AlarmaErrores\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/Lambda\",\n        \"MetricName\": \"Errors\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 1,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    },\n    \"AlarmaDuracion\": {\n      \"Type\": \"AWS::CloudWatch::Alarm\",\n      \"Properties\": {\n        \"Namespace\": \"AWS/Lambda\",\n        \"MetricName\": \"Throttles\",\n        \"Statistic\": \"Sum\",\n        \"Period\": 60,\n        \"EvaluationPeriods\": 1,\n        \"Threshold\": 1,\n        \"ComparisonOperator\": \"GreaterThanOrEqualToThreshold\"\n      }\n    }\n  }\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la plantilla es válida y las alarmas se crean antes que el grupo de producción",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.cfn.validateTemplate(plantilla), []);\nconst orden = aws.cfn.dependencyOrder(plantilla);\nassert.ok(orden !== null, \"La plantilla tiene un ciclo\");\nassert.ok(orden.indexOf(\"AlarmaErrores\") < orden.indexOf(\"GrupoProd\"), \"AlarmaErrores debe crearse antes de GrupoProd\");\nassert.ok(orden.indexOf(\"AlarmaDuracion\") < orden.indexOf(\"GrupoProd\"), \"AlarmaDuracion debe crearse antes de GrupoProd\");"
+          }
+        },
+        {
+          "name": "preproducción mueve todo el tráfico de golpe",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(plantilla.Resources.GrupoPre.Properties.DeploymentConfigName, \"CodeDeployDefault.LambdaAllAtOnce\");"
+          }
+        },
+        {
+          "name": "preproducción revierte solo por fallo y no supervisa alarmas",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const p = plantilla.Resources.GrupoPre.Properties;\nassert.strictEqual(p.AutoRollbackConfiguration.Enabled, true);\nassert.deepStrictEqual(p.AutoRollbackConfiguration.Events, [\"DEPLOYMENT_FAILURE\"]);\nassert.ok(p.AlarmConfiguration === undefined || p.AlarmConfiguration.Enabled !== true, \"Preproducción no debe supervisar alarmas\");"
+          }
+        },
+        {
+          "name": "producción usa el canario de 10 % y diez minutos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(plantilla.Resources.GrupoProd.Properties.DeploymentConfigName, \"CodeDeployDefault.LambdaCanary10Percent10Minutes\");"
+          }
+        },
+        {
+          "name": "producción asocia las dos alarmas con Ref y se detiene si no lee su estado",
+          "isHidden": true,
+          "weight": 3,
+          "spec": {
+            "code": "const c = plantilla.Resources.GrupoProd.Properties.AlarmConfiguration;\nassert.strictEqual(c.Enabled, true);\nassert.strictEqual(c.IgnorePollAlarmFailure, false);\nassert.deepStrictEqual(c.Alarms, [{ Name: { Ref: \"AlarmaErrores\" } }, { Name: { Ref: \"AlarmaDuracion\" } }]);"
+          }
+        },
+        {
+          "name": "producción revierte por fallo y por parada por alarma",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const r = plantilla.Resources.GrupoProd.Properties.AutoRollbackConfiguration;\nassert.strictEqual(r.Enabled, true);\nassert.ok(r.Events.includes(\"DEPLOYMENT_FAILURE\") && r.Events.includes(\"DEPLOYMENT_STOP_ON_ALARM\"));"
+          }
+        },
+        {
+          "name": "los dos grupos son azul/verde con control de tráfico",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "for (const n of [\"GrupoPre\", \"GrupoProd\"]) {\n  const e = plantilla.Resources[n].Properties.DeploymentStyle;\n  assert.strictEqual(e.DeploymentType, \"BLUE_GREEN\", n);\n  assert.strictEqual(e.DeploymentOption, \"WITH_TRAFFIC_CONTROL\", n);\n}"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u5-1-4-lab-autonomo-01",
+      "title": "Preproducción rápida y producción prudente con CodeDeploy y Lambda",
+      "statement": "Una aplicación de funciones de Lambda se despliega con CodeDeploy a dos grupos de despliegue de la misma aplicación; la plantilla JSON (`export const plantilla = {…}`) tiene defectos. (1) `GrupoPre` (preproducción): azul/verde con control de tráfico y configuración que mueva todo el tráfico de golpe (queremos rapidez), con reversión solo cuando falla el despliegue y sin supervisión de alarmas (no debe tener AlarmConfiguration activada). (2) `GrupoProd` (producción): azul/verde con control de tráfico (los despliegues de Lambda nunca son «en el lugar»), la configuración predefinida canaria que mueve el 10 % primero y el 90 % restante diez minutos después, las dos alarmas de la plantilla (`AlarmaErrores` y `AlarmaDuracion`) asociadas con `Ref`, supervisión activada, que el despliegue se detenga si no se puede leer el estado de las alarmas, y reversión tanto por fallo como por parada por alarma. Comprueba con `aws.cfn.validateTemplate` y `aws.cfn.dependencyOrder`; los nombres de las configuraciones predefinidas salen de la página de configuraciones de CodeDeploy. No cambies los nombres de los recursos ni del valor exportado. Recuerda: la forma de la plantilla es la de CloudFormation; los conceptos salen de las páginas oficiales.",
+      "concepts": [
+        "configuración de despliegue",
+        "reversión por alarma",
+        "IgnorePollAlarmFailure"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una función de Lambda en el gancho AfterAllowTraffic que informe Succeeded o Failed a CodeDeploy",
+            "explanation": "Descartada: corre cuando producción ya recibe tráfico, así que la prueba llega tarde."
+          },
+          {
+            "id": "b",
+            "text": "Una función de Lambda en el gancho AfterAllowTestTraffic que informe Succeeded o Failed a CodeDeploy",
+            "explanation": "Es la correcta: corre con el tráfico de prueba, antes de producción, y su fallo puede revertir."
+          },
+          {
+            "id": "c",
+            "text": "Una función de Lambda en el gancho BeforeInstall que informe Succeeded o Failed a CodeDeploy",
+            "explanation": "Descartada: corre antes de crear el conjunto de reemplazo y ahí no es posible revertir."
+          },
+          {
+            "id": "d",
+            "text": "Un script en el gancho ValidateService del AppSpec que ejecute la prueba de humo",
+            "explanation": "Descartada: ValidateService es un gancho de EC2; en ECS los ganchos son funciones de Lambda."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-01",
+      "title": "Probar con el oyente de prueba antes de abrir producción en ECS",
+      "statement": "Un servicio de Amazon ECS se despliega de forma azul/verde con CodeDeploy y tiene un oyente de prueba configurado. El equipo exige dos cosas: ejecutar pruebas de humo contra el conjunto de tareas de reemplazo con el tráfico del oyente de prueba ANTES de que reciba tráfico de producción, y que un resultado fallido revierta el despliegue sin intervención humana. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "AfterAllowTestTraffic",
+        "ganchos de ECS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "CodeDeployDefault.LambdaCanary10Percent5Minutes, con la alarma asociada al grupo y la reversión por alarma activada",
+            "explanation": "Es la correcta: cumple el 10 %, la espera de cinco minutos y la reversión automática."
+          },
+          {
+            "id": "b",
+            "text": "CodeDeployDefault.LambdaCanary10Percent5Minutes, con la alarma asociada al grupo pero solo reversión por fallo",
+            "explanation": "Descartada: la alarma detiene el despliegue, pero no lanza la reversión automática."
+          },
+          {
+            "id": "c",
+            "text": "CodeDeployDefault.LambdaLinear10PercentEvery1Minute, con la alarma asociada y la reversión por alarma activada",
+            "explanation": "Descartada: mueve un 10 % más cada minuto: no es un canario de cinco minutos."
+          },
+          {
+            "id": "d",
+            "text": "CodeDeployDefault.LambdaAllAtOnce, con la alarma asociada y la reversión por alarma activada",
+            "explanation": "Descartada: traslada todo el tráfico de golpe, sin ventana de observación."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-02",
+      "title": "Canario de Lambda con reversión automática por alarma",
+      "statement": "Una función de Lambda crítica se publica con CodeDeploy y un alias. Producción exige que solo el 10 % del tráfico use la versión nueva durante los cinco primeros minutos, que el 90 % restante pase después de esa espera y que, si la alarma de errores de la función se activa durante la ventana, la versión anterior vuelva a recibir todo el tráfico sin intervención humana. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "canario",
+        "reversión por alarma"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Activar el interruptor de circuito del despliegue sin la opción de reversión",
+            "explanation": "Descartada: marcaría FAILED, pero el servicio no volvería al despliegue anterior."
+          },
+          {
+            "id": "b",
+            "text": "Crear una alarma de errores 5xx del balanceador y asociarla con la opción de reversión",
+            "explanation": "Descartada: pide crear una alarma, que el enunciado excluye, y sin tareas no hay tráfico que la active."
+          },
+          {
+            "id": "c",
+            "text": "Cambiar al controlador CODE_DEPLOY y activar ahí el interruptor de circuito",
+            "explanation": "Descartada: el interruptor solo se admite con el controlador ECS de actualización gradual."
+          },
+          {
+            "id": "d",
+            "text": "Activar el interruptor de circuito del despliegue con la opción de reversión",
+            "explanation": "Es la correcta: marca FAILED y revierte al último COMPLETED sin alarmas."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-03",
+      "title": "Tareas que nunca arrancan en una actualización gradual",
+      "statement": "Un servicio de Amazon ECS con el controlador de despliegue ECS (actualización gradual) recibe una revisión cuyas tareas nunca llegan a RUNNING porque la imagen no arranca. El equipo quiere que el despliegue pase a FAILED por sí solo y que el servicio vuelva al último despliegue COMPLETED, sin crear alarmas de CloudWatch ni cambiar el flujo del pipeline. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "interruptor de circuito",
+        "reversión"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "La reversión por alarma solo se aplica a los despliegues azul/verde de CodeDeploy",
+            "explanation": "Descartada: ECS admite alarmas con reversión en el controlador de actualización gradual."
+          },
+          {
+            "id": "b",
+            "text": "El interruptor de circuito tiene prioridad y desactiva las alarmas mientras el servicio no es estable",
+            "explanation": "Descartada: cualquiera de los dos métodos puede marcar el fallo en cuanto cumple su criterio."
+          },
+          {
+            "id": "c",
+            "text": "Si una alarma ya está en ALARM al empezar, ECS ignora la configuración de alarmas durante ese despliegue",
+            "explanation": "Es la correcta: permite lanzar una corrección sin que la alarma anterior la bloquee."
+          },
+          {
+            "id": "d",
+            "text": "Con un tiempo de espera de cero, ECS deja de leer las alarmas del despliegue",
+            "explanation": "Descartada: el tiempo de espera no desactiva la lectura; la causa es la alarma ya activa."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-04",
+      "title": "El despliegue correctivo no revierte con la alarma activa",
+      "statement": "Tras un incidente, un servicio de Amazon ECS (controlador ECS, alarmas de despliegue con reversión activadas) mantiene su alarma de errores 5xx en estado ALARM. El equipo lanza un despliegue correctivo con la versión arreglada y, aunque la alarma sigue en ALARM durante todo el despliegue, el servicio no revierte. ¿Qué es lo MÁS probable que explique el comportamiento?",
+      "concepts": [
+        "alarmas de ECS",
+        "ALARM al inicio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Mantener el Network Load Balancer y usar CodeDeployDefault.ECSCanary10Percent15Minutes",
+            "explanation": "Descartada: con un Network Load Balancer solo se admite ECSAllAtOnce."
+          },
+          {
+            "id": "b",
+            "text": "Poner el servicio detrás de un Application Load Balancer y usar CodeDeployDefault.ECSCanary10Percent15Minutes",
+            "explanation": "Es la correcta: es la predefinida de 10 % y quince minutos, y no depende del Network Load Balancer."
+          },
+          {
+            "id": "c",
+            "text": "Mantener el Network Load Balancer y usar CodeDeployDefault.ECSLinear10PercentEvery3Minutes",
+            "explanation": "Descartada: la lineal tampoco se admite con él, y además no es un canario."
+          },
+          {
+            "id": "d",
+            "text": "Mantener el Network Load Balancer y usar CodeDeployDefault.ECSAllAtOnce con una alarma asociada",
+            "explanation": "Descartada: es compatible, pero mueve todo el tráfico de golpe y no un 10 % inicial."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-05",
+      "title": "Canario de ECS detrás de un Network Load Balancer",
+      "statement": "Una aplicación en Amazon ECS se despliega con CodeDeploy (azul/verde) y atiende tráfico HTTPS detrás de un Network Load Balancer heredado de una migración. El equipo quiere probar cada versión con el 10 % del tráfico y esperar quince minutos antes de mover el resto, usando solo configuraciones predefinidas de CodeDeploy. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Network Load Balancer",
+        "ECSCanary"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Pasada una hora sin recibir el resultado, CodeDeploy da el despliegue por fallido y lo revierte",
+            "explanation": "Es la correcta: es el límite documentado de espera del resultado de un gancho."
+          },
+          {
+            "id": "b",
+            "text": "Como la función termina sin errores, CodeDeploy la toma como Succeeded y desplaza el tráfico",
+            "explanation": "Descartada: CodeDeploy solo conoce el resultado que la función le notifica."
+          },
+          {
+            "id": "c",
+            "text": "CodeDeploy espera de forma indefinida y el despliegue queda en curso hasta intervenir a mano",
+            "explanation": "Descartada: la espera tiene un límite documentado de una hora."
+          },
+          {
+            "id": "d",
+            "text": "CodeDeploy reintenta la función de validación tres veces y luego continúa con el cambio de tráfico",
+            "explanation": "Descartada: la guía no describe reintentos; fija un límite de una hora."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-06",
+      "title": "El gancho de validación que no informa a CodeDeploy",
+      "statement": "Durante un despliegue azul/verde de una función de Lambda con CodeDeploy, el gancho BeforeAllowTraffic invoca una función de validación que ejecuta sus pruebas y termina sin errores, pero nunca llama a putLifecycleEventHookExecutionStatus. El grupo tiene activada la reversión por fallo del despliegue. ¿Qué es lo MÁS probable que ocurra?",
+      "concepts": [
+        "putLifecycleEventHookExecutionStatus",
+        "una hora"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "El rol de servicio no necesita permisos de CloudWatch para consultar las alarmas",
+            "explanation": "No cumple: hay que conceder permisos de CloudWatch al rol de servicio."
+          },
+          {
+            "id": "b",
+            "text": "Un grupo admite hasta 25 alarmas asociadas, y basta con una para detener el despliegue",
+            "explanation": "No cumple: el máximo es de diez alarmas por grupo de despliegue."
+          },
+          {
+            "id": "c",
+            "text": "Para revertir al activarse una alarma, esta debe estar asociada al grupo y la reversión por alarma activada",
+            "explanation": "Cumple: son dos ajustes distintos y se necesitan los dos."
+          },
+          {
+            "id": "d",
+            "text": "La reversión redespliega la última revisión buena como un despliegue nuevo, con un ID nuevo",
+            "explanation": "Cumple: así lo describe la documentación de la reversión."
+          },
+          {
+            "id": "e",
+            "text": "La reversión restaura el despliegue anterior con su ID original, sin crear ninguno nuevo",
+            "explanation": "No cumple: una reversión es técnicamente un despliegue nuevo."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-07",
+      "title": "Dos hechos sobre la reversión de un grupo de CodeDeploy",
+      "statement": "Un equipo de plataforma revisa, antes de una auditoría, cómo funciona la reversión automática de un grupo de despliegue de CodeDeploy que usa alarmas de CloudWatch en producción y que debe revertir sin intervención humana cuando una versión nueva falle. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "reversión automática",
+        "alarmas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Si no hay ningún despliegue COMPLETED, el interruptor lanza tareas de la revisión anterior",
+            "explanation": "No cumple: no lanza tareas nuevas y el despliegue queda detenido."
+          },
+          {
+            "id": "b",
+            "text": "Cualquiera de los dos métodos puede marcar el despliegue como fallido en cuanto cumple su criterio",
+            "explanation": "Cumple: la reversión depende del método que provocó el fallo."
+          },
+          {
+            "id": "c",
+            "text": "Con el umbral por defecto, el interruptor exige exactamente diez fallos de tareas",
+            "explanation": "No cumple: el umbral por defecto es un porcentaje, acotado entre 3 y 200."
+          },
+          {
+            "id": "d",
+            "text": "El interruptor y las alarmas funcionan igual con el controlador CODE_DEPLOY",
+            "explanation": "No cumple: solo se admiten con el controlador ECS de actualización gradual."
+          },
+          {
+            "id": "e",
+            "text": "Al fallar, la reversión toma como destino el despliegue más reciente en estado COMPLETED",
+            "explanation": "Cumple: así elige ECS el despliegue al que volver."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.4",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-4-quiz-08",
+      "title": "Dos hechos sobre cómo ECS detecta un despliegue fallido",
+      "statement": "Un equipo configura un servicio de Amazon ECS con actualización gradual y activa a la vez el interruptor de circuito y las alarmas de despliegue, ambos con reversión, y quiere entender qué método dispara el fallo y a qué versión vuelve el servicio. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "interruptor de circuito",
+        "alarmas de ECS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "p1",
+            "term": "LambdaCanary10Percent5Minutes",
+            "definition": "10 % del tráfico primero y el 90 % restante cinco minutos después"
+          },
+          {
+            "id": "p2",
+            "term": "LambdaLinear10PercentEvery1Minute",
+            "definition": "Un 10 % más de tráfico cada minuto hasta completar"
+          },
+          {
+            "id": "p3",
+            "term": "ECSAllAtOnce",
+            "definition": "Todo el tráfico de golpe; única compatible con un Network Load Balancer"
+          },
+          {
+            "id": "p4",
+            "term": "AfterAllowTestTraffic",
+            "definition": "Gancho de ECS tras el tráfico de prueba; su fallo puede revertir"
+          },
+          {
+            "id": "p5",
+            "term": "DEPLOYMENT_STOP_ON_ALARM",
+            "definition": "Evento de reversión: se activa una alarma asociada al grupo"
+          },
+          {
+            "id": "p6",
+            "term": "Interruptor de circuito",
+            "definition": "Falla y revierte al último COMPLETED si las tareas no se estabilizan"
+          },
+          {
+            "id": "p7",
+            "term": "ignorePollAlarmFailure",
+            "definition": "En true, continúa aunque no se lea el estado de las alarmas"
+          },
+          {
+            "id": "p8",
+            "term": "Espera de un gancho",
+            "definition": "Una hora sin resultado y CodeDeploy da el despliegue por fallido"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada término con su significado. Si dudas, piensa si se trata de repartir tráfico, de detectar un fallo o de validar un paso.",
+          "list": {
+            "title": "Las preguntas que repasa el juego",
+            "ordered": true,
+            "items": [
+              "Qué reparte cada configuración",
+              "Qué evento dispara la reversión por alarma",
+              "Qué detecta el interruptor de circuito",
+              "Qué gancho de ECS prueba antes de producción"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u5-1-4-memoria-01",
+      "title": "Despliegues avanzados: término y significado",
+      "statement": "Empareja cada término de despliegue con lo que significa.",
+      "concepts": [
+        "canario",
+        "reversión",
+        "ganchos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 19
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-1-4-reflexion-01",
+      "title": "Reflexión: cómo desplegarías un servicio crítico sin arriesgar producción",
+      "statement": "Elige un servicio que conozcas (por ejemplo, una API en contenedores o una función de Lambda con tráfico real) y escribe un registro breve de decisión sobre cómo lo desplegarías de forma segura, en 5 a 7 líneas:\n\n1) Decisión: qué estrategia usas (azul/verde, canario, lineal o actualización gradual con interruptor de circuito), con qué plataforma (ECS, EC2 o Lambda) y qué alarma asociarías al despliegue.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, desplegar todo a la vez o una alarma que solo avisa por correo) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (alarmas asociadas y probadas, permisos del rol de servicio, ganchos de validación que informen a CodeDeploy, coste de duplicar el entorno durante el despliegue).\n\n4) Reversión probada: cómo comprobarías, antes de producción, que una versión mala se revierte sola (por ejemplo, desplegando a propósito una versión que falla en preproducción).\n\n5) Evidencia: qué página oficial usarías para comprobar tu decisión.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre el servicio, la estrategia y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "canario",
+        "reversión probada",
+        "alarmas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/welcome.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-configurations.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/monitoring-create-alarms.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployment-groups-configure-advanced-options.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/deployments-rollback-and-redeploy.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-hooks.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-structure-resources.html",
+        "https://docs.aws.amazon.com/codedeploy/latest/userguide/reference-appspec-file-example.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-blue-green.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html",
+        "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codedeploy-deploymentgroup.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-alarmconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-autorollbackconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-codedeploy-deploymentgroup-deploymentstyle.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html",
+        "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentalarms.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 20
+    }
+  ]
+}
