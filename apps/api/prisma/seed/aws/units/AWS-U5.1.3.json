@@ -1,0 +1,1389 @@
+{
+  "code": "AWS-U5.1.3",
+  "lessons": [
+    {
+      "slug": "aws-u5-1-3-pruebas-en-el-pipeline-unitarias-integracion-carga-y-seguridad",
+      "title": "Pruebas en el pipeline: unitarias, integración, carga y seguridad",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-codebuild-buildspec",
+          "order": 0,
+          "note": "Referencia del buildspec: reports, fases y on-failure."
+        },
+        {
+          "resourceSlug": "aws-codebuild-informes-de-pruebas",
+          "order": 1,
+          "note": "Informes de pruebas: formatos, grupos de informes y caducidad de 30 días."
+        },
+        {
+          "resourceSlug": "aws-codebuild-cobertura",
+          "order": 2,
+          "note": "Informes de cobertura de líneas y de ramas, con sus formatos."
+        },
+        {
+          "resourceSlug": "aws-codebuild-fases-de-compilacion",
+          "order": 3,
+          "note": "Transiciones de fase: UPLOAD_ARTIFACTS se intenta siempre."
+        },
+        {
+          "resourceSlug": "aws-codebuild-webhooks-github",
+          "order": 4,
+          "note": "Webhooks de GitHub: grupos de filtros y tipos de evento."
+        },
+        {
+          "resourceSlug": "aws-codebuild-aprobacion-de-pull-requests",
+          "order": 5,
+          "note": "Política de aprobación de pull requests por comentario."
+        },
+        {
+          "resourceSlug": "aws-codebuild-lotes",
+          "order": 6,
+          "note": "Compilaciones por lotes para ejecutar pruebas en paralelo."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-accion-lambda",
+          "order": 7,
+          "note": "Acción de invocación de Lambda: PutJobSuccessResult y PutJobFailureResult."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-accion-step-functions",
+          "order": 8,
+          "note": "Acción de invocación de Step Functions: Standard y Express."
+        },
+        {
+          "resourceSlug": "aws-codepipeline-aprobacion-manual",
+          "order": 9,
+          "note": "Aprobación manual: pausa hasta que alguien decide."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-dominio-1",
+          "order": 10,
+          "note": "Dominio 1 de la guía de DOP-C02."
+        },
+        {
+          "resourceSlug": "aws-dop-c02-guia-de-examen",
+          "order": 11,
+          "note": "Guía de DOP-C02: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Una canalización de entrega continua vale lo que valgan sus puertas. Las pruebas son esas puertas: cuanto antes cierran, menos cuesta el fallo, pero no todas se pueden ejecutar en cada commit. Las unitarias son rápidas y van primero; las de integración necesitan un entorno real; las de carga cuestan tiempo y dinero; los análisis de seguridad deben ocurrir antes de crear el artefacto. En el examen DOP-C02, dominio 1, tarea 1.2 (integrar pruebas automatizadas en las canalizaciones), el enunciado describe plazos, riesgos y requisitos, y tú eliges dónde y con qué se ejecuta cada prueba y cómo se mide la salud del resultado. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-03; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Los conceptos frente a frente",
+          "items": [
+            "Unitarias y análisis de dependencias: en la compilación, rápidas y en cada commit o pull request.",
+            "Integración y aceptación: tras desplegar en un entorno de pruebas con servicios reales, antes de producción.",
+            "Carga y rendimiento: en un entorno comparable, orquestadas, con limpieza garantizada; una función de Lambda tiene tiempo máximo limitado.",
+            "Informes de CodeBuild: grupo de informes con formato (JUnit XML, Cucumber JSON, NUnit, TestNG, TRX); caducan a los 30 días y se exportan a S3.",
+            "Cobertura: de líneas y de ramas, con JaCoCo, SimpleCov, Clover, Cobertura o LCOV.",
+            "Salud por código de salida: un comando con código distinto de cero falla la fase; || true lo oculta; UPLOAD_ARTIFACTS siempre se intenta.",
+            "Pull requests: grupos de filtros del webhook (AND dentro, OR entre grupos) y aprobación por comentario para desconocidos."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Qué prueba va en cada etapa",
+          "text": "El orden de las puertas se decide por el coste del fallo y el coste de ejecutar la prueba. En la compilación, que corre en cada commit y en cada pull request, van las pruebas unitarias, el análisis de dependencias y la cobertura: tardan segundos o minutos y no necesitan infraestructura. Tras desplegar en un entorno de pruebas se ejecutan las de integración, que ejercitan servicios reales como una base de datos, y las de aceptación y de interfaz. Antes de producción, y no en cada commit, van las pruebas de carga y de rendimiento, en un entorno comparable al real. Las acciones de Lambda y de Step Functions sirven para invocar servicios de AWS desde la canalización, por ejemplo una prueba de humo o una orquestación larga. La regla de oro es que un fallo en cualquier puerta impide que el artefacto avance hacia producción."
+        },
+        {
+          "type": "paragraph",
+          "title": "Medir la salud: informes, cobertura y códigos de salida",
+          "text": "CodeBuild decide si una fase va bien por el código de salida de los comandos: si uno devuelve un valor distinto de cero, la fase falla y se saltan sus comandos restantes, aunque los de finally se ejecutan siempre. Añadir || true oculta el fallo y es un defecto clásico. on-failure admite ABORT, CONTINUE o RETRY. La fase UPLOAD_ARTIFACTS se intenta incluso si BUILD falla, de modo que los informes se suben aunque la prueba falle. Los informes se declaran con reports, indicando un grupo, los archivos y el formato; si das un nombre, CodeBuild crea el grupo. Un informe caduca a los 30 días y, para conservarlo más, se exportan los archivos a S3, donde no caducan. Un informe de cobertura mide líneas y ramas con JaCoCo, SimpleCov, Clover, Cobertura o LCOV; el umbral mínimo lo aplica un comando que falle."
+        },
+        {
+          "type": "paragraph",
+          "title": "Pull requests, pruebas a escala e invocación de servicios",
+          "text": "Para probar cada pull request, el webhook usa grupos de filtros: un evento (PULL_REQUEST_CREATED, PULL_REQUEST_UPDATED, PULL_REQUEST_REOPENED o PULL_REQUEST_MERGED, entre otros) y filtros por rama de origen (HEAD_REF), rama base (BASE_REF, solo en pull requests) y actor, con expresiones RE2 (sin anticipaciones ni retrorreferencias). La compilación se inicia si algún grupo se cumple, y un grupo se cumple si lo hacen todos sus filtros. Por defecto, la política de aprobación exige que un colaborador de confianza comente /codebuild_run para compilar el pull request de un desconocido. Las compilaciones por lotes (lista, matriz, grafo) ejecutan pruebas en paralelo. Una acción de Lambda debe llamar a PutJobSuccessResult o PutJobFailureResult, o se cuelga hasta agotar el tiempo, y no debe registrar el evento porque lleva credenciales. Una acción de Step Functions arranca una máquina de estados Standard o Express, la herramienta natural para orquestar una prueba de carga larga con su limpieza."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una canalización con cuatro puertas",
+          "text": "Un equipo tiene una API con una base de datos. Paso 1: en el webhook, un grupo con PULL_REQUEST_CREATED, PULL_REQUEST_UPDATED y BASE_REF de main; la aprobación por comentario sigue activa porque el repositorio es público. Paso 2: la compilación ejecuta npm test con un informe JUnit XML, el análisis de dependencias y la cobertura, sin || true; si algo falla, la fase falla y los informes se suben igualmente. Paso 3: tras desplegar en preparación, una acción ejecuta las pruebas de integración contra la base de datos real. Paso 4: una acción de Step Functions orquesta la prueba de carga de 40 minutos y limpia los generadores. Paso 5: solo si todo pasa, una aprobación manual deja entrar a producción. Resultado: respuesta rápida en cada commit y cuatro puertas en orden, y cada decisión salió de lo que describen las guías."
+        },
+        {
+          "type": "code",
+          "title": "La sección reports de un buildspec como valor (identificadores ficticios)",
+          "language": "typescript",
+          "code": "export const reports = {\n  \"resultados-unitarias\": { files: [\"reports/junit.xml\"], \"file-format\": \"JUNITXML\" },\n  \"cobertura\": { files: [\"coverage/cobertura-coverage.xml\"], \"file-format\": \"COBERTURAXML\" },\n};\nexport const comandos = [\n  \"npm ci\",\n  \"npm test -- --ci --reporters=jest-junit\",\n  \"npm audit --audit-level=high\",\n];"
+        },
+        {
+          "type": "mermaid",
+          "title": "Las puertas de calidad de una canalización",
+          "code": "flowchart LR\n  PR[\"Pull request: webhook con filtros\"] --> U[\"Compilación: unitarias, dependencias y cobertura\"]\n  U -->|\"Código de salida 0\"| D[\"Despliegue en preparación\"]\n  U -->|\"Distinto de 0\"| X[\"Fase fallida: informes subidos\"]\n  D --> I[\"Integración y aceptación\"]\n  I --> L[\"Carga: Step Functions\"]\n  L --> A{\"Aprobación manual\"}\n  A --> P[\"Producción\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la prueba de carga dentro de una función de Lambda",
+          "text": "El enunciado pide una prueba de carga de decenas de minutos con limpieza garantizada. Las opciones la ponen dentro de una acción de Lambda. Comprueba el tiempo: una función tiene un tiempo máximo corto, y una orquestación larga con estados de captura y limpieza encaja mejor en una máquina de estados de Step Functions."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: ocultar los fallos con || true",
+          "text": "Causa: añadir || true a los comandos de prueba para que la compilación no se detenga. Consecuencia: la fase termina en verde aunque la prueba falle y el artefacto avanza hacia producción. Solución: deja que el código de salida distinto de cero falle la fase y usa los informes para ver qué falló."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: no resolver la acción de Lambda",
+          "text": "Causa: terminar la función sin llamar a PutJobSuccessResult ni a PutJobFailureResult. Consecuencia: la etapa queda colgada hasta que se agota el tiempo de la acción. Solución: llama siempre a una de las dos API, también en el camino de error, y no registres el evento."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: compilar pull requests ajenos sin revisión",
+          "text": "Causa: desactivar la aprobación por comentario en un repositorio público para ahorrar pasos. Consecuencia: se ejecuta código de contribuyentes desconocidos con los permisos del proyecto. Solución: deja la aprobación activa en todos los pull requests y compila de inmediato solo los de colaboradores de confianza."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Repartir las pruebas de una canalización por etapas, declarar informes y cobertura en CodeBuild, iniciar compilaciones con filtros de webhook y resolver las acciones de Lambda y Step Functions. Esta unidad prepara el examen DOP-C02, dominio 1. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la prueba, la etapa y el dato que lo determina. Explica con tus palabras el diagrama «Las puertas de calidad de una canalización». Después responde: ¿qué hace || true y por qué es un defecto?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La fase de pruebas que solo mira el último comando»: la función solo mira el último código. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «El webhook que compila con solo cumplir un filtro». Decide cuándo un grupo se cumple y cuándo se inicia la compilación. Criterio de paso: las pruebas pasan y justificas la regla con la página de eventos de webhook."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó un plan de pruebas de canalización. Audítalo en «Auditar un plan de pruebas de canalización generado por IA»: marca solo los defectos reales y deja sin marcar lo correcto aunque parezca raro. Contrasta con las páginas oficiales y decide si se acepta, se corrige o se descarta."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué prueba va en cada etapa, cuándo caduca un informe de CodeBuild, qué mide la cobertura, qué ocurre si una acción de Lambda no devuelve resultado y cómo se combinan los filtros de un webhook. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe el dato y el calificador de cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: una aplicación móvil con pruebas de interfaz de 90 minutos y un equipo de 30 personas. Decide qué pruebas van en cada commit, cuáles en paralelo con una compilación por lotes y cuáles antes de publicar. Pregunta de cierre: un compañero propone saltarse la prueba de integración si la unitaria pasa; ¿qué le explicas?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Las unitarias y los análisis de dependencias, rápidas y en cada commit o pull request, en la compilación. Las de integración, tras desplegar en un entorno de pruebas con servicios reales. Las de aceptación y de interfaz, en preparación. Las de carga, antes de producción y en un entorno comparable. Un fallo en cualquier etapa debe impedir que el artefacto avance hacia producción."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-3-tarjeta-01",
+      "title": "Tarjeta: qué prueba va en cada etapa",
+      "statement": "¿Qué pruebas se ejecutan en cada punto de una canalización?",
+      "concepts": [
+        "pruebas unitarias",
+        "integración",
+        "carga"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con una sección reports en el buildspec: un grupo de informes con el formato (JUnit XML, Cucumber JSON, NUnit, TestNG o Visual Studio TRX) y los archivos de resultados. Si das un nombre, CodeBuild crea el grupo. Un informe caduca a los 30 días; para conservarlo se exportan los archivos a S3 y esos archivos no caducan. El rol de servicio sube a S3."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-3-tarjeta-02",
+      "title": "Tarjeta: informes de pruebas",
+      "statement": "¿Cómo conserva CodeBuild los resultados de las pruebas?",
+      "concepts": [
+        "reports",
+        "JUnit XML",
+        "30 días"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cobertura de líneas (sentencias cubiertas entre el total) y de ramas (ramas cubiertas de if o case entre todas las posibles). Admite JaCoCo XML, SimpleCov JSON, Clover XML, Cobertura XML y LCOV INFO. Se declara como un grupo de informes con file-format y las pruebas se ejecutan en build o post_build. El umbral se aplica con un comando que falle."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-3-tarjeta-03",
+      "title": "Tarjeta: cobertura",
+      "statement": "¿Qué mide un informe de cobertura de CodeBuild?",
+      "concepts": [
+        "cobertura de líneas",
+        "cobertura de ramas",
+        "file-format"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Por el código de salida de los comandos: si uno falla, la fase falla y se saltan sus comandos restantes, aunque finally se ejecuta siempre. Un || true lo oculta. on-failure admite ABORT, CONTINUE o RETRY. La fase UPLOAD_ARTIFACTS se intenta incluso si BUILD falla, de modo que los informes se suben aunque la prueba falle."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-3-tarjeta-04",
+      "title": "Tarjeta: salud por código de salida",
+      "statement": "¿Cómo decide CodeBuild si una fase de pruebas ha fallado?",
+      "concepts": [
+        "código de salida",
+        "on-failure",
+        "UPLOAD_ARTIFACTS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con grupos de filtros del webhook: eventos como PULL_REQUEST_CREATED, PULL_REQUEST_UPDATED, PULL_REQUEST_REOPENED y PULL_REQUEST_MERGED, y filtros HEAD_REF, BASE_REF (solo con pull requests) y ACTOR_ACCOUNT_ID con expresiones RE2. Se inicia si algún grupo se cumple, y un grupo se cumple si todos sus filtros lo hacen."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-3-tarjeta-05",
+      "title": "Tarjeta: compilar pull requests",
+      "statement": "¿Cómo se inicia una compilación al abrir o actualizar un pull request?",
+      "concepts": [
+        "webhook",
+        "grupo de filtros",
+        "BASE_REF"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La función de Lambda debe llamar a PutJobSuccessResult o a PutJobFailureResult; si no, la acción se cuelga hasta agotar el tiempo. No se debe registrar el evento, porque lleva credenciales en artifactCredentials. La acción de Step Functions arranca una máquina de estados Standard o Express con una entrada literal o un archivo, y tiene los límites de artefactos de Lambda."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u5-1-3-tarjeta-06",
+      "title": "Tarjeta: invocar servicios desde la canalización",
+      "statement": "¿Qué hay que cuidar al invocar Lambda o Step Functions desde una canalización?",
+      "concepts": [
+        "PutJobSuccessResult",
+        "Step Functions",
+        "artifactCredentials"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export type Fallo = \"ABORT\" | \"CONTINUE\";\nexport interface Fase { estado: \"OK\" | \"FALLO\"; ejecutados: number; siguienteFase: boolean; subeArtefactos: boolean }\nexport function evaluarFase(codigos: number[], onFailure: Fallo): Fase {\n  const ultimo = codigos.length > 0 ? codigos[codigos.length - 1] : 0;\n  const ok = ultimo === 0;\n  return { estado: ok ? \"OK\" : \"FALLO\", ejecutados: codigos.length, siguienteFase: ok, subeArtefactos: ok };\n}\n",
+      "solution": {
+        "code": "export type Fallo = \"ABORT\" | \"CONTINUE\";\nexport interface Fase { estado: \"OK\" | \"FALLO\"; ejecutados: number; siguienteFase: boolean; subeArtefactos: boolean }\nexport function evaluarFase(codigos: number[], onFailure: Fallo): Fase {\n  const fallo = codigos.findIndex((c) => c !== 0);\n  if (fallo === -1) return { estado: \"OK\", ejecutados: codigos.length, siguienteFase: true, subeArtefactos: true };\n  return { estado: \"FALLO\", ejecutados: fallo + 1, siguienteFase: onFailure === \"CONTINUE\", subeArtefactos: true };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba con los códigos [0, 1, 0]. ¿Qué estado devuelve ahora y cuántos comandos dice que se ejecutaron?"
+        },
+        {
+          "level": 2,
+          "text": "El estado depende de cualquier código distinto de cero, no del último; y tras el primer fallo no se ejecutan los demás."
+        },
+        {
+          "level": 3,
+          "text": "Busca el índice del primer código distinto de cero: ejecutados es ese índice más uno, siguienteFase depende de onFailure y subeArtefactos es siempre true."
+        }
+      ],
+      "tests": [
+        {
+          "name": "un fallo seguido de un comando correcto sigue siendo un fallo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(evaluarFase([0, 1, 0], \"ABORT\"), { estado: \"FALLO\", ejecutados: 2, siguienteFase: false, subeArtefactos: true });"
+          }
+        },
+        {
+          "name": "con CONTINUE la fase fallida deja pasar a la siguiente",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(evaluarFase([2], \"CONTINUE\"), { estado: \"FALLO\", ejecutados: 1, siguienteFase: true, subeArtefactos: true });"
+          }
+        },
+        {
+          "name": "con todos los códigos a cero la fase va bien",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(evaluarFase([0, 0, 0], \"ABORT\"), { estado: \"OK\", ejecutados: 3, siguienteFase: true, subeArtefactos: true });"
+          }
+        },
+        {
+          "name": "los artefactos y los informes se suben aunque falle",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(evaluarFase([1, 0, 0], \"ABORT\").subeArtefactos, true);\nassert.strictEqual(evaluarFase([1, 0, 0], \"ABORT\").ejecutados, 1);"
+          }
+        },
+        {
+          "name": "una fase sin comandos va bien",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(evaluarFase([], \"ABORT\"), { estado: \"OK\", ejecutados: 0, siguienteFase: true, subeArtefactos: true });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-3-debug-01",
+      "title": "La fase de pruebas que solo mira el último comando",
+      "statement": "La función `evaluarFase` simula una fase de CodeBuild que ejecuta comandos de prueba. Recibe los `codigos` de salida de los comandos, en orden, y `onFailure` (`ABORT` o `CONTINUE`). Los comandos se ejecutan en orden y, en cuanto uno devuelve un código distinto de cero, la fase falla y se saltan los restantes. Devuelve `{ estado, ejecutados, siguienteFase, subeArtefactos }`: `estado` es `FALLO` si algún comando falló y `OK` en otro caso; `ejecutados` cuenta los comandos que llegaron a ejecutarse, incluido el que falló; `siguienteFase` es `true` si la fase fue bien o si falló con `CONTINUE`; y `subeArtefactos` es siempre `true`, porque la fase UPLOAD_ARTIFACTS se intenta incluso si BUILD falla. Hoy solo mira el último código. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "código de salida",
+        "on-failure",
+        "UPLOAD_ARTIFACTS"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "export interface Filtro { tipo: \"EVENT\" | \"HEAD_REF\" | \"BASE_REF\" | \"ACTOR_ACCOUNT_ID\"; patron: string }\nexport interface Evento { tipo: string; headRef: string; baseRef?: string; actor: string }\nfunction coincide(f: Filtro, e: Evento): boolean {\n  switch (f.tipo) {\n    case \"EVENT\": return f.patron.split(\",\").map((s) => s.trim()).includes(e.tipo);\n    case \"HEAD_REF\": return new RegExp(f.patron).test(e.headRef);\n    case \"BASE_REF\": return e.tipo.startsWith(\"PULL_REQUEST\") && e.baseRef !== undefined && new RegExp(f.patron).test(e.baseRef);\n    case \"ACTOR_ACCOUNT_ID\": return new RegExp(f.patron).test(e.actor);\n    default: return false;\n  }\n}\nexport function debeIniciar(grupos: Filtro[][], e: Evento): boolean {\n  return grupos.some((g) => g.some((f) => coincide(f, e)));\n}\n",
+      "solution": {
+        "code": "export interface Filtro { tipo: \"EVENT\" | \"HEAD_REF\" | \"BASE_REF\" | \"ACTOR_ACCOUNT_ID\"; patron: string }\nexport interface Evento { tipo: string; headRef: string; baseRef?: string; actor: string }\nfunction coincide(f: Filtro, e: Evento): boolean {\n  switch (f.tipo) {\n    case \"EVENT\": return f.patron.split(\",\").map((s) => s.trim()).includes(e.tipo);\n    case \"HEAD_REF\": return new RegExp(f.patron).test(e.headRef);\n    case \"BASE_REF\": return e.tipo.startsWith(\"PULL_REQUEST\") && e.baseRef !== undefined && new RegExp(f.patron).test(e.baseRef);\n    case \"ACTOR_ACCOUNT_ID\": return new RegExp(f.patron).test(e.actor);\n    default: return false;\n  }\n}\nexport function debeIniciar(grupos: Filtro[][], e: Evento): boolean {\n  return grupos.some((g) => g.length > 0 && g.every((f) => coincide(f, e)));\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "un push a otra rama no inicia la compilación de main",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const g = [[{ tipo: \"EVENT\", patron: \"PUSH\" }, { tipo: \"HEAD_REF\", patron: \"^refs/heads/main$\" }]];\nassert.strictEqual(debeIniciar(g, { tipo: \"PUSH\", headRef: \"refs/heads/dev\", actor: \"1\" }), false);\nassert.strictEqual(debeIniciar(g, { tipo: \"PUSH\", headRef: \"refs/heads/main\", actor: \"1\" }), true);"
+          }
+        },
+        {
+          "name": "un pull request a main exige evento y rama base a la vez",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const g = [[{ tipo: \"EVENT\", patron: \"PULL_REQUEST_CREATED, PULL_REQUEST_UPDATED\" }, { tipo: \"BASE_REF\", patron: \"^refs/heads/main$\" }]];\nassert.strictEqual(debeIniciar(g, { tipo: \"PULL_REQUEST_UPDATED\", headRef: \"refs/heads/f1\", baseRef: \"refs/heads/main\", actor: \"1\" }), true);\nassert.strictEqual(debeIniciar(g, { tipo: \"PULL_REQUEST_UPDATED\", headRef: \"refs/heads/f1\", baseRef: \"refs/heads/dev\", actor: \"1\" }), false);"
+          }
+        },
+        {
+          "name": "basta con que se cumpla uno de los grupos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const g = [[{ tipo: \"EVENT\", patron: \"PUSH\" }, { tipo: \"HEAD_REF\", patron: \"^refs/heads/main$\" }], [{ tipo: \"EVENT\", patron: \"PULL_REQUEST_CREATED\" }]];\nassert.strictEqual(debeIniciar(g, { tipo: \"PULL_REQUEST_CREATED\", headRef: \"refs/heads/f1\", baseRef: \"refs/heads/main\", actor: \"1\" }), true);"
+          }
+        },
+        {
+          "name": "sin grupos o con un grupo vacío no se inicia nada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(debeIniciar([], { tipo: \"PUSH\", headRef: \"refs/heads/main\", actor: \"1\" }), false);\nassert.strictEqual(debeIniciar([[]], { tipo: \"PUSH\", headRef: \"refs/heads/main\", actor: \"1\" }), false);"
+          }
+        },
+        {
+          "name": "el filtro de actor y de evento deben cumplirse juntos",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const g = [[{ tipo: \"EVENT\", patron: \"PUSH\" }, { tipo: \"ACTOR_ACCOUNT_ID\", patron: \"^(101|102)$\" }]];\nassert.strictEqual(debeIniciar(g, { tipo: \"PUSH\", headRef: \"refs/heads/main\", actor: \"102\" }), true);\nassert.strictEqual(debeIniciar(g, { tipo: \"PUSH\", headRef: \"refs/heads/main\", actor: \"999\" }), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u5-1-3-debug-02",
+      "title": "El webhook que compila con solo cumplir un filtro",
+      "statement": "La función `debeIniciar` simula los grupos de filtros de un webhook de CodeBuild. Recibe `grupos` (una lista de grupos; cada grupo es una lista de filtros con `tipo` y `patron`) y un `Evento`. Se inicia una compilación si algún grupo se cumple, y un grupo se cumple cuando todos sus filtros se cumplen; un grupo sin filtros no inicia nada y sin grupos no se inicia nada. La función auxiliar `coincide` ya evalúa un filtro y es correcta: `EVENT` es una lista de eventos separados por comas, `HEAD_REF`, `BASE_REF` y `ACTOR_ACCOUNT_ID` son expresiones regulares, y `BASE_REF` solo vale en eventos de pull request. Hoy basta con que un filtro de algún grupo se cumpla. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "webhook",
+        "grupos de filtros",
+        "pull request"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "Plan de pruebas de la canalización de la API (borrador generado por un asistente)\nEscenario: repositorio público en GitHub, compilación con CodeBuild y una acción de Lambda con pruebas de humo tras el despliegue.\n1. Las pruebas unitarias se ejecutan en la fase build de CodeBuild en cada pull request.\n2. Si una prueba falla, el comando « npm test || true » sigue haciendo que la fase falle.\n3. Los informes de pruebas de CodeBuild se conservan indefinidamente sin hacer nada más.\n4. La función de Lambda de la acción debe llamar a PutJobSuccessResult o a PutJobFailureResult al terminar.\n5. Los pull requests de contribuyentes desconocidos se compilan de inmediato por defecto.\n6. Un grupo de filtros del webhook inicia la compilación en cuanto se cumple cualquiera de sus filtros.\n7. La fase UPLOAD_ARTIFACTS se intenta incluso cuando falla la fase BUILD."
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Unitarias en build",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: las pruebas rápidas se ejecutan en la compilación y los webhooks de pull request las inician en cada cambio."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "npm test con || true",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: el || true devuelve siempre cero y oculta el fallo, así que la fase pasa aunque la prueba falle."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Informes indefinidos",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: un informe de CodeBuild caduca a los 30 días; para conservarlo hay que exportar los archivos a S3."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Resultado de la acción de Lambda",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: sin PutJobSuccessResult o PutJobFailureResult la acción se cuelga hasta que se agota el tiempo."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Pull requests desconocidos",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la política de pull requests está activa por defecto y exige aprobación por comentario de un colaborador de confianza antes de compilar código de contribuyentes desconocidos."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "Grupo de filtros con cualquiera",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: un grupo se cumple solo cuando todos sus filtros lo hacen; la compilación se inicia si algún grupo se cumple."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "UPLOAD_ARTIFACTS tras un fallo",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la fase UPLOAD_ARTIFACTS se intenta siempre, incluso si BUILD falla."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u5-1-3-auditoria-01",
+      "title": "Auditar un plan de pruebas de canalización generado por IA",
+      "statement": "Un asistente de IA redactó este plan de pruebas para una canalización con CodeBuild, Lambda y un repositorio público. Audítalo contra las páginas oficiales: marca los defectos reales, deja sin marcar lo correcto aunque parezca raro y decide si el plan se acepta, se corrige o se descarta.",
+      "concepts": [
+        "informes de pruebas",
+        "código de salida",
+        "pull requests"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "El mismo grupo de filtros, pero con la aprobación por comentario desactivada",
+            "explanation": "Descartada: ejecutaría el código de contribuyentes desconocidos sin revisión."
+          },
+          {
+            "id": "b",
+            "text": "Un grupo de filtros con PULL_REQUEST_CREATED, PULL_REQUEST_UPDATED y BASE_REF de main, y la aprobación por comentario en todos los pull requests",
+            "explanation": "Es la correcta: compila los cambios y exige revisión de los desconocidos."
+          },
+          {
+            "id": "c",
+            "text": "Un grupo de filtros solo con el evento PUSH y BASE_REF de main",
+            "explanation": "Descartada: los pull requests no producen eventos de push en main hasta fusionarse."
+          },
+          {
+            "id": "d",
+            "text": "Un grupo de filtros con PULL_REQUEST_MERGED y la aprobación por comentario activada",
+            "explanation": "Descartada: compila solo tras fusionar, cuando las pruebas ya no protegen main."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-01",
+      "title": "Pruebas en cada pull request de un repositorio público sin ejecutar código ajeno",
+      "statement": "Un repositorio público de GitHub recibe contribuciones de personas externas. CodeBuild debe ejecutar las pruebas unitarias cuando se abre o se actualiza un pull request hacia main, pero el código de contribuyentes desconocidos no debe ejecutarse hasta que un colaborador de confianza lo revise. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "webhook",
+        "PULL_REQUEST_UPDATED",
+        "aprobación por comentario"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Declarar el informe en reports y configurar el grupo para exportar los archivos a un bucket de S3",
+            "explanation": "Es la correcta: los archivos exportados no caducan y el informe se ve en CodeBuild."
+          },
+          {
+            "id": "b",
+            "text": "Declarar el informe en reports y confiar en el informe de la consola durante un año",
+            "explanation": "Descartada: un informe de CodeBuild caduca a los 30 días."
+          },
+          {
+            "id": "c",
+            "text": "Guardar solo el registro de la compilación en CloudWatch Logs con retención de un año",
+            "explanation": "Descartada: no conserva los archivos de resultados ni el informe."
+          },
+          {
+            "id": "d",
+            "text": "Subir los resultados como artefacto de la compilación y no declarar reports",
+            "explanation": "Descartada: no habría informes que ver en CodeBuild en las revisiones."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-02",
+      "title": "Conservar los resultados de pruebas durante un año para una auditoría",
+      "statement": "Una canalización ejecuta pruebas con resultados en JUnit XML y una auditoría exige conservar los resultados de cada ejecución durante un año, con los archivos originales disponibles. Los informes deben verse en CodeBuild durante las revisiones diarias. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "grupo de informes",
+        "exportación a S3",
+        "30 días"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Un grupo de informes con el archivo de cobertura y file-format JUNITXML",
+            "explanation": "Descartada: ese formato es de resultados de pruebas, no de cobertura."
+          },
+          {
+            "id": "b",
+            "text": "El archivo de cobertura como artefacto, sin sección reports",
+            "explanation": "Descartada: se guarda el archivo, pero no se genera ningún informe."
+          },
+          {
+            "id": "c",
+            "text": "Un grupo de informes con el archivo de cobertura y file-format de Cucumber JSON",
+            "explanation": "Descartada: ese formato no corresponde a un archivo de Cobertura XML."
+          },
+          {
+            "id": "d",
+            "text": "Un grupo de informes en reports con el archivo de cobertura y file-format de Cobertura XML",
+            "explanation": "Es la correcta: CodeBuild interpreta el archivo y crea el informe de cobertura."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-03",
+      "title": "Ver la cobertura de líneas y de ramas en la consola de CodeBuild",
+      "statement": "Un proyecto de Java genera un informe de cobertura en Cobertura XML con las pruebas. El equipo exige ver la cobertura de líneas y de ramas de cada compilación en CodeBuild, sin herramientas externas, y que el informe se cree solo con cada ejecución. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "cobertura",
+        "file-format",
+        "Cobertura XML"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Terminar la función con un error y no llamar a ninguna API de CodePipeline",
+            "explanation": "Descartada: la acción se cuelga hasta agotar el tiempo."
+          },
+          {
+            "id": "b",
+            "text": "Registrar el evento completo de CodePipeline para tener el contexto de cada fallo",
+            "explanation": "Descartada: incluye credenciales temporales en artifactCredentials."
+          },
+          {
+            "id": "c",
+            "text": "Llamar a PutJobFailureResult con el identificador del trabajo si falla y a PutJobSuccessResult si va bien",
+            "explanation": "Es la correcta: la acción se resuelve al instante y sin registrar el evento."
+          },
+          {
+            "id": "d",
+            "text": "Quitar la acción de Lambda y pedir a una persona que compruebe la API a mano",
+            "explanation": "Descartada: sustituye la comprobación automática por una intervención humana."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-04",
+      "title": "Una prueba de humo con Lambda que no deje la etapa colgada",
+      "statement": "Tras desplegar en preparación, una acción de Lambda de CodePipeline comprueba la salud de la API por HTTP. Si la comprobación falla, la etapa debe fallar de inmediato, sin esperar a que se agote el tiempo de la acción, y el registro de la función no puede contener credenciales. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "PutJobFailureResult",
+        "acción de Lambda"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una acción de Lambda que haga todo el recorrido dentro de una sola invocación",
+            "explanation": "Descartada: una función no puede ejecutarse 40 minutos seguidos."
+          },
+          {
+            "id": "b",
+            "text": "Una acción de Step Functions que inicie una máquina de estados que orqueste el aprovisionamiento, la prueba y la limpieza",
+            "explanation": "Es la correcta: orquesta todo, con la limpieza en un estado de captura."
+          },
+          {
+            "id": "c",
+            "text": "Una acción de aprobación manual para que una persona lance la prueba a mano",
+            "explanation": "Descartada: elimina la decisión automática que pide el enunciado."
+          },
+          {
+            "id": "d",
+            "text": "Añadir la prueba de carga a la fase build de las pruebas unitarias de cada commit",
+            "explanation": "Descartada: ejecuta 40 minutos de carga en cada commit, sin la limpieza pedida."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-05",
+      "title": "Prueba de carga de 40 minutos antes de producción con limpieza garantizada",
+      "statement": "Antes de producción debe ejecutarse una prueba de carga de unos 40 minutos que crea generadores de carga, lanza el tráfico, recoge las métricas y destruye los generadores aunque la prueba falle. El resultado debe decidir de forma automática si la canalización continúa. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Step Functions",
+        "pruebas de carga"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Pruebas unitarias y análisis de dependencias en la compilación e integración tras el despliegue en preparación, antes de producción",
+            "explanation": "Es la correcta: da respuesta rápida y bloquea producción ante cualquier fallo."
+          },
+          {
+            "id": "b",
+            "text": "Todas las pruebas, incluidas las de integración, en producción tras el despliegue",
+            "explanation": "Descartada: las fallas se descubrirían cuando ya llegó a producción."
+          },
+          {
+            "id": "c",
+            "text": "Las pruebas unitarias solo tras el despliegue en preparación para ver su resultado una vez",
+            "explanation": "Descartada: la respuesta tarda más y falta el análisis antes del artefacto."
+          },
+          {
+            "id": "d",
+            "text": "Pruebas unitarias con bases de datos simuladas como única prueba de integración",
+            "explanation": "Descartada: no ejercitan una base de datos real, como se exige."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-06",
+      "title": "Qué prueba va en la compilación y cuál después del despliegue",
+      "statement": "Una canalización tiene las etapas origen, compilación, despliegue en preparación y producción. El equipo exige respuesta en menos de cinco minutos para cada commit, un análisis de dependencias antes de crear el artefacto, pruebas de integración con una base de datos real y que nada llegue a producción si algo falla. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "pruebas por etapa",
+        "integración",
+        "análisis de dependencias"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "c",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Los informes de pruebas solo admiten el formato JUnit XML",
+            "explanation": "No cumple: también admiten Cucumber JSON, NUnit, TestNG y TRX."
+          },
+          {
+            "id": "b",
+            "text": "Hay que crear el grupo de informes antes de la primera compilación",
+            "explanation": "No cumple: CodeBuild crea el grupo al dar un nombre en el buildspec."
+          },
+          {
+            "id": "c",
+            "text": "La cobertura se mide en líneas y en ramas",
+            "explanation": "Cumple: son los dos tipos de informe de cobertura."
+          },
+          {
+            "id": "d",
+            "text": "Un informe caduca a los 30 días y los archivos exportados a S3 no caducan",
+            "explanation": "Cumple: la exportación sirve para conservar más tiempo."
+          },
+          {
+            "id": "e",
+            "text": "Los informes de cobertura solo admiten el formato JaCoCo XML",
+            "explanation": "No cumple: también admiten SimpleCov, Clover, Cobertura y LCOV."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-07",
+      "title": "Dos hechos sobre los informes de pruebas y de cobertura de CodeBuild",
+      "statement": "Un equipo configura informes de pruebas y de cobertura en CodeBuild para una auditoría trimestral, con resultados en distintos formatos y revisión de la cobertura de ramas. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "informes",
+        "cobertura",
+        "grupo de informes"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "La aprobación por comentario está desactivada por defecto en los proyectos nuevos",
+            "explanation": "No cumple: está activa por defecto para todos los pull requests."
+          },
+          {
+            "id": "b",
+            "text": "Un grupo de filtros se cumple cuando todos sus filtros se cumplen y la compilación se inicia si se cumple algún grupo",
+            "explanation": "Cumple: así se combinan el AND dentro del grupo y el OR entre grupos."
+          },
+          {
+            "id": "c",
+            "text": "Los patrones se evalúan con una sintaxis que admite anticipaciones y retrorreferencias",
+            "explanation": "No cumple: RE2 no admite lookahead, lookbehind ni retrorreferencias."
+          },
+          {
+            "id": "d",
+            "text": "Un colaborador de confianza que abre un pull request debe aprobarlo con un comentario",
+            "explanation": "No cumple: sus pull requests se compilan automáticamente."
+          },
+          {
+            "id": "e",
+            "text": "El filtro BASE_REF solo puede usarse con eventos de pull request",
+            "explanation": "Cumple: la rama base solo existe en un pull request."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "DOP-C02",
+        "domain": 1,
+        "task": "1.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u5-1-3-quiz-08",
+      "title": "Dos hechos sobre los filtros de webhook y la aprobación de pull requests",
+      "statement": "Un equipo revisa cómo inician sus compilaciones los pull requests de GitHub y quiere evitar que el código de personas desconocidas se ejecute sin revisión, usando filtros de rama y de evento. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "webhook",
+        "RE2",
+        "política de pull requests"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C8"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u5-1-3-reflexion-01",
+      "title": "Reflexión: qué prueba va en cada etapa y qué puerta cierra la entrada a producción",
+      "statement": "Elige una aplicación que conozcas (por ejemplo, una API con una base de datos) y escribe un registro breve de decisión sobre cómo repartirías sus pruebas en una canalización de CodePipeline y CodeBuild, en 5 a 7 líneas:\n\n1) Decisión: qué pruebas (unitarias, de integración, de aceptación, de carga, de seguridad) irían en cada etapa, qué comando o acción las ejecutaría y qué resultado cerraría la puerta hacia producción.\n\n2) Alternativa descartada: otra forma que parecía válida (por ejemplo, ejecutar todo en una sola etapa o dejar las pruebas de carga para después del despliegue) y la razón por la que la descartaste.\n\n3) Consecuencia: qué deberá mantener tu equipo (los informes y su exportación, los umbrales de cobertura, los entornos de prueba y su coste).\n\n4) Pilar de Well-Architected: a qué pilar sirve tu decisión (por ejemplo, Fiabilidad o Excelencia operativa) y por qué.\n\n5) Evidencia: qué página oficial usarías para comprobarlo.\n\nNo hay una única respuesta correcta: cuenta que el razonamiento nombre la carga, la decisión y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "pruebas en pipeline",
+        "decisión",
+        "puertas de calidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/test-reporting.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/code-coverage-report.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/view-build-details-phases.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/pull-request-build-policy.html",
+        "https://docs.aws.amazon.com/codebuild/latest/userguide/batch-build.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-Lambda.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-StepFunctions.html",
+        "https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02-domain1.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/devops-engineer-professional-02/devops-engineer-professional-02.html"
+      ],
+      "order": 18
+    }
+  ]
+}
