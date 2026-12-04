@@ -1,0 +1,1451 @@
+{
+  "code": "AWS-U6.3.1",
+  "lessons": [
+    {
+      "slug": "aws-u6-3-1-perimetros-de-datos-cuatro-capas-de-control",
+      "title": "Perímetros de datos: SCP, RCP, políticas de endpoint y de recurso",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-perimetro-de-datos",
+          "order": 0,
+          "note": "El perímetro de datos: identidades de confianza, recursos de confianza y redes esperadas."
+        },
+        {
+          "resourceSlug": "aws-scp",
+          "order": 1,
+          "note": "SCP: máximo de permisos de los usuarios y roles de las cuentas miembro."
+        },
+        {
+          "resourceSlug": "aws-organizations-rcp",
+          "order": 2,
+          "note": "RCP: máximo de permisos sobre los recursos de las cuentas miembro."
+        },
+        {
+          "resourceSlug": "aws-politicas-de-endpoint",
+          "order": 3,
+          "note": "Políticas de endpoint: quién puede usar un punto de enlace de VPC."
+        },
+        {
+          "resourceSlug": "aws-politicas-basadas-en-recurso",
+          "order": 4,
+          "note": "Políticas basadas en recurso: cómo conceden y qué condiciones del perímetro expresan."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-dominio-2",
+          "order": 5,
+          "note": "Guía de SAP-C03, dominio 2: seguridad, cumplimiento y gobierno."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-guia-de-examen",
+          "order": 6,
+          "note": "Guía de SAP-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Un perímetro de datos no es una política suelta: es una promesa de que el acceso solo ocurre si la identidad es de confianza, el recurso es de confianza y la red es la esperada. Esa promesa se sostiene con cuatro capas que miran lados distintos de la misma solicitud: la SCP limita a los principales de las cuentas miembro, la RCP limita a los recursos de las cuentas miembro, la política de endpoint controla quién usa un punto de enlace de VPC y la política basada en recurso otorga (o niega) sobre el recurso concreto. En el examen SAP-C03, dominio 2, tarea 2.3, el enunciado describe un acceso no deseado (un principal externo, una red inesperada, un recurso de otra cuenta) y tú eliges qué capa lo corta; y cuando el perímetro choca con un acceso legítimo, debes decir en voz alta qué se compensa. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-04; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las cuatro capas y qué garantiza cada una",
+          "items": [
+            "SCP: guardarraíl del lado del principal; limita lo que pueden hacer los usuarios y roles IAM de las cuentas miembro, incluido el usuario raíz. No concede nada y no alcanza a la cuenta de administración, a los roles vinculados a servicio ni a los principales externos.",
+            "RCP: guardarraíl del lado del recurso; limita lo que cualquier principal (interno o externo) puede hacer sobre los recursos de las cuentas miembro, en un subconjunto de servicios. No alcanza a la cuenta de administración ni a los roles vinculados a servicio.",
+            "Política de endpoint: política basada en recurso sobre un punto de enlace de VPC; controla qué principales y acciones pueden usarlo para llegar al servicio. Por defecto da acceso total y no sustituye a las políticas de identidad ni de recurso.",
+            "Política basada en recurso: adjunta al recurso (bucket, cola, clave); concede acceso y expresa el perímetro con aws:PrincipalOrgID, aws:SourceVpc y aws:SourceVpce.",
+            "Identidades de confianza (aws:PrincipalOrgID, aws:PrincipalAccount), recursos de confianza (aws:ResourceOrgID, aws:ResourceAccount) y redes esperadas (aws:SourceVpc, aws:SourceVpce, aws:SourceIp)."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "El perímetro y sus tres condiciones",
+          "text": "El libro blanco define el perímetro con una frase que lo resume: el acceso solo puede permitirse si la identidad es de confianza, el recurso es de confianza y la red es la esperada; si cualquiera es falsa, el acceso no es deseado y debe denegarse. La identidad de confianza se comprueba con el identificador de organización del que llama (aws:PrincipalOrgID) en las políticas de recurso; el recurso de confianza, con el identificador de organización del recurso (aws:ResourceOrgID) en las políticas de identidad y en las SCP; la red esperada, con la VPC o el punto de enlace por el que llega la solicitud (aws:SourceVpc, aws:SourceVpce). La ventaja de estas claves frente a listar cuentas es que se actualizan solas cuando entran o salen cuentas de la organización."
+        },
+        {
+          "type": "paragraph",
+          "title": "SCP y RCP: dos guardarraíles que no conceden",
+          "text": "Una SCP limita a los usuarios y roles IAM de las cuentas miembro, incluido su usuario raíz; no afecta a la cuenta de administración, a los roles vinculados a servicio, a los principales de fuera de la organización ni, directamente, a las políticas de recurso. Una RCP limita a cualquier principal que acceda a los recursos de las cuentas miembro, sea de dentro o de fuera de la organización; no afecta a los recursos de la cuenta de administración, a los roles vinculados a servicio ni a las claves administradas por AWS, y solo se aplica a un subconjunto de servicios. Ninguna de las dos concede permisos: fijan el máximo y el acceso efectivo es la intersección con lo que conceden las políticas de identidad y de recurso. De ahí la división del trabajo: para que un principal de la organización no toque recursos de fuera, SCP con aws:ResourceOrgID; para que un principal de fuera no toque recursos de dentro, RCP con aws:PrincipalOrgID."
+        },
+        {
+          "type": "paragraph",
+          "title": "Política de endpoint y política de recurso: la red y el recurso",
+          "text": "Una política de endpoint es una política basada en recurso que se adjunta al punto de enlace de VPC y decide qué principales pueden usarlo para alcanzar el servicio; debe llevar el elemento Principal, no puede superar 20 480 caracteres y, si no se adjunta ninguna, AWS aplica la predeterminada, que concede acceso total. No anula ni sustituye a las políticas de identidad ni de recurso: las tres se evalúan juntas. La política basada en recurso es la que otorga el acceso sobre el recurso concreto y el lugar natural de las condiciones del perímetro. Para los puntos de enlace de pasarela (S3 y DynamoDB) el Principal debe ser *, y el principal se limita con la clave de condición aws:PrincipalArn."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: impedir que un bucket salga del perímetro",
+          "text": "A una organización con 40 cuentas le exigen que sus buckets de S3 solo acepten identidades de la organización y solicitudes que lleguen por la VPC de producción. Paso 1: en la raíz, una SCP que deniega s3:PutObject y s3:GetObject cuando aws:ResourceOrgID no coincide con la organización, para que ningún principal de las cuentas miembro escriba ni lea fuera. Paso 2: en la raíz, una RCP que deniega el acceso a los buckets de las cuentas miembro cuando aws:PrincipalOrgID no coincide, para que ningún principal externo entre. Paso 3: en cada bucket, una política de recurso que concede el acceso solo con aws:PrincipalOrgID y aws:SourceVpc. Paso 4: un punto de enlace de pasarela de S3 con una política que restringe las acciones y los principales que pueden usarlo. Compensación aceptada: CloudTrail deja de poder escribir en un bucket que no la exceptúe, así que se añade una sentencia para aws:PrincipalIsAWSService, y se acepta el riesgo de una excepción por servicio."
+        },
+        {
+          "type": "code",
+          "title": "Una política de recurso con perímetro (identificadores ficticios)",
+          "language": "typescript",
+          "code": "// Política de recurso de un bucket: solo identidades de la organización y la VPC esperada.\nexport const bucketPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowOrgFromVpc\",\n      Effect: \"Allow\",\n      Principal: \"*\",\n      Action: \"s3:GetObject\",\n      Resource: \"arn:aws:s3:::amzn-s3-demo-bucket/*\",\n      Condition: {\n        StringEquals: {\n          \"aws:PrincipalOrgID\": \"o-a1b2c3d4e5\",\n          \"aws:SourceVpc\": \"vpc-0abc123\",\n        },\n      },\n    },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Las cuatro capas alrededor de una solicitud",
+          "code": "flowchart TD\n  S[\"Solicitud: un principal quiere un recurso\"] --> A[\"SCP: limita al principal\"]\n  S --> B[\"RCP: limita al recurso\"]\n  S --> C[\"Política de endpoint: limita la red\"]\n  S --> D[\"Política de recurso: otorga el acceso\"]\n  A --> A1[\"Condición: aws:ResourceOrgID\"]\n  B --> B1[\"Condición: aws:PrincipalOrgID\"]\n  C --> C1[\"Condición: aws:SourceVpce\"]\n  D --> D1[\"Condición: aws:PrincipalOrgID y aws:SourceVpc\"]\n  A1 --> OK[\"Solo si identidad, recurso y red son de confianza\"]\n  B1 --> OK\n  C1 --> OK\n  D1 --> OK"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la SCP que no frena a los de fuera",
+          "text": "El enunciado exige que ningún principal de fuera de la organización lea un bucket, y una opción propone adjuntar una SCP que deniega s3:GetObject cuando aws:PrincipalOrgID es distinto. Comprueba a quién afecta: la SCP solo limita a los usuarios y roles de las cuentas miembro; un principal externo no está bajo esa SCP. Para frenar a los de fuera hace falta una RCP sobre los recursos de las cuentas miembro, o una política de recurso con aws:PrincipalOrgID."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: confundir el lado de la SCP y el de la RCP",
+          "text": "Causa: suponer que una SCP controla el acceso externo a los recursos de la organización. Consecuencia: los principales de fuera siguen entrando por la política de recurso. Solución: usa la SCP para lo que salen a buscar los principales de las cuentas miembro (aws:ResourceOrgID) y la RCP para lo que entra a los recursos (aws:PrincipalOrgID)."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: creer que una política de endpoint basta para proteger el dato",
+          "text": "Causa: pensar que una política de endpoint restrictiva ya cierra el acceso a los datos. Consecuencia: la política de endpoint limita el punto de enlace, pero la política del recurso sigue concediendo a quien se presente por otra vía. Solución: trata la política de endpoint como una capa más y comprueba también la política del recurso."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: el perímetro estricto que bloquea a un servicio de AWS",
+          "text": "Causa: escribir una política de recurso con aws:PrincipalOrgID (o una RCP con aws:PrincipalOrgID) sin pensar en CloudTrail u otros servicios. Consecuencia: el servicio, que no es una identidad de la organización, deja de poder escribir y se pierden registros. Solución: añade una excepción con aws:PrincipalIsAWSService o aws:ViaAWSService y documenta por qué ese servicio queda fuera del perímetro."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar el perímetro de datos de un enunciado eligiendo entre SCP, RCP, política de endpoint y política de recurso según qué condición se incumple, y defender por escrito la compensación aceptada cuando el perímetro choca con un acceso legítimo. Esta unidad prepara el examen SAP-C03, dominio 2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la capa, la clave de condición que la decide y qué acceso legítimo exige excepción, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto del bucket con otro conflicto inventado por ti (por ejemplo, un socio que comparte datos de facturación). Explica con tus palabras el diagrama de las cuatro capas. Después responde: ¿por qué una SCP no frena a un principal externo?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El perímetro que acepta lo que falta» y después el laboratorio guiado «Un perímetro de identidad y red sobre un bucket de S3»: usa el arnés para validar la política y comprobar qué solicitud pasa y cuál se deniega. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «El perímetro estricto que bloquea a CloudTrail». Decide qué sentencia de excepción hace falta para que el servicio de AWS siga escribiendo sin abrir el bucket. Criterio de paso: las pruebas pasan y justificas la excepción con las páginas oficiales de IAM."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando un acceso legítimo se bloquea, comprueba qué capa lo corta: la SCP (principal), la RCP (recurso), la política de endpoint (red) o la política de recurso. Cuando un servicio de AWS falla, mira si falta una excepción con aws:PrincipalIsAWSService. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué condición guarda cada una de las cuatro capas, qué limita una SCP y qué una RCP, y para qué sirven aws:PrincipalOrgID, aws:ResourceOrgID y aws:SourceVpc. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe qué condición del perímetro incumple cada opción. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la empresa firma un acuerdo con un proveedor externo que debe leer una sola tabla de DynamoDB desde una VPC concreta, sin entrar en la organización. Decide qué capa abre la excepción (política de recurso con aws:PrincipalAccount y aws:SourceVpc) y qué sigues denegando con la RCP. Pregunta de cierre: ¿qué restricción te haría aflojar el perímetro y cómo lo dejas escrito en tu ADR?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El acceso solo se permite si la identidad es de confianza, el recurso es de confianza y la red es la esperada; si alguna condición falla, el acceso no es deseado y se deniega. Se sostiene con controles sobre identidades, recursos y redes, normalmente dentro de una organización de AWS Organizations."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-1-tarjeta-01",
+      "title": "Tarjeta: el perímetro de datos y sus tres condiciones",
+      "statement": "¿Qué promete un perímetro de datos?",
+      "concepts": [
+        "perímetro de datos",
+        "identidad de confianza",
+        "red esperada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con la clave de condición aws:PrincipalOrgID en una política basada en recurso: compara el identificador de la organización a la que pertenece quien llama con el que fija la política. Al dar de alta o de baja cuentas, la política se ajusta sola, sin listar cada cuenta."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-1-tarjeta-02",
+      "title": "Tarjeta: identidades de confianza con aws:PrincipalOrgID",
+      "statement": "¿Cómo se confía solo en identidades de la organización?",
+      "concepts": [
+        "aws:PrincipalOrgID",
+        "política de recurso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con aws:ResourceOrgID en una política de identidad o en una SCP: compara la organización a la que pertenece el recurso de destino. Así un principal de las cuentas miembro no puede leer ni escribir en recursos que están fuera de la organización."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-1-tarjeta-03",
+      "title": "Tarjeta: recursos de confianza con aws:ResourceOrgID",
+      "statement": "¿Cómo se confía solo en recursos de la organización?",
+      "concepts": [
+        "aws:ResourceOrgID",
+        "SCP"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es el guardarraíl del lado del recurso: limita lo que cualquier principal, interno o externo, puede hacer sobre los recursos de las cuentas miembro, en un subconjunto de servicios. No concede permisos y no alcanza a la cuenta de administración ni a los roles vinculados a servicio."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-1-tarjeta-04",
+      "title": "Tarjeta: la RCP como control del lado del recurso",
+      "statement": "¿Qué aporta una RCP al perímetro?",
+      "concepts": [
+        "RCP",
+        "principal externo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es una política basada en recurso sobre un punto de enlace de VPC: decide qué principales y acciones pueden usarlo para llegar al servicio. Por defecto concede acceso total y no anula las políticas de identidad ni de recurso; en los endpoints de pasarela el Principal debe ser *."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-1-tarjeta-05",
+      "title": "Tarjeta: política de endpoint",
+      "statement": "¿Qué controla una política de endpoint?",
+      "concepts": [
+        "política de endpoint",
+        "VPC endpoint"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con aws:SourceVpc (la VPC por la que llegó la solicitud), aws:SourceVpce (el punto de enlace concreto) y aws:SourceIp. Solo están presentes si la solicitud pasa por un punto de enlace de VPC; sin la clave, una condición con operador de igualdad falla."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-1-tarjeta-06",
+      "title": "Tarjeta: la red esperada",
+      "statement": "¿Cómo se expresa la red esperada en una política?",
+      "concepts": [
+        "aws:SourceVpc",
+        "aws:SourceVpce"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Porque ninguna de las dos concede permisos: solo fijan el máximo. Hace falta una política de identidad o de recurso que otorgue la acción, y las cuatro capas se evalúan juntas. La SCP cubre el principal, la RCP el recurso, el endpoint la red y la política de recurso el otorgamiento."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-1-tarjeta-07",
+      "title": "Tarjeta: SCP y RCP no bastan solas",
+      "statement": "¿Por qué SCP y RCP no bastan solas?",
+      "concepts": [
+        "intersección",
+        "cuatro capas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Decide si una solicitud cumple las tres condiciones del perímetro de datos:\n// identidad de confianza (principalOrgId === ORG_ID), recurso de confianza\n// (resourceOrgId === ORG_ID) y red esperada (sourceVpc === VPC_ID).\nexport interface Solicitud {\n  principalOrgId?: string;\n  resourceOrgId?: string;\n  sourceVpc?: string;\n}\nexport const ORG_ID = \"o-1234567890\";\nexport const VPC_ID = \"vpc-0abc123\";\n\nexport function perimetroPermite(s: Solicitud): boolean {\n  return (\n    (s.principalOrgId === ORG_ID || s.principalOrgId === undefined) &&\n    (s.resourceOrgId === ORG_ID || s.resourceOrgId === undefined) &&\n    (s.sourceVpc === VPC_ID || s.sourceVpc === undefined)\n  );\n}\n",
+      "solution": {
+        "code": "// Decide si una solicitud cumple las tres condiciones del perímetro de datos:\n// identidad de confianza (principalOrgId === ORG_ID), recurso de confianza\n// (resourceOrgId === ORG_ID) y red esperada (sourceVpc === VPC_ID).\nexport interface Solicitud {\n  principalOrgId?: string;\n  resourceOrgId?: string;\n  sourceVpc?: string;\n}\nexport const ORG_ID = \"o-1234567890\";\nexport const VPC_ID = \"vpc-0abc123\";\n\nexport function perimetroPermite(s: Solicitud): boolean {\n  return s.principalOrgId === ORG_ID && s.resourceOrgId === ORG_ID && s.sourceVpc === VPC_ID;\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba una solicitud sin principalOrgId. ¿Qué devuelve? ¿Y una con la red equivocada?"
+        },
+        {
+          "level": 2,
+          "text": "Un valor ausente (undefined) no cumple su condición: undefined !== ORG_ID y undefined !== VPC_ID."
+        },
+        {
+          "level": 3,
+          "text": "Las tres condiciones se exigen a la vez con &&, sin el || undefined que hoy convierte en «cumplida» una condición que falta."
+        }
+      ],
+      "tests": [
+        {
+          "name": "las tres condiciones cumplidas permiten",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(perimetroPermite({ principalOrgId: ORG_ID, resourceOrgId: ORG_ID, sourceVpc: VPC_ID }), true);"
+          }
+        },
+        {
+          "name": "una identidad sin organización se deniega",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(perimetroPermite({ resourceOrgId: ORG_ID, sourceVpc: VPC_ID }), false);"
+          }
+        },
+        {
+          "name": "un recurso fuera de la organización se deniega",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(perimetroPermite({ principalOrgId: ORG_ID, resourceOrgId: \"o-9999999999\", sourceVpc: VPC_ID }), false);"
+          }
+        },
+        {
+          "name": "una red inesperada se deniega",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(perimetroPermite({ principalOrgId: ORG_ID, resourceOrgId: ORG_ID, sourceVpc: \"vpc-99999999\" }), false);"
+          }
+        },
+        {
+          "name": "una identidad de otra organización se deniega",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(perimetroPermite({ principalOrgId: \"o-9999999999\", resourceOrgId: ORG_ID, sourceVpc: VPC_ID }), false);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u6-3-1-debug-01",
+      "title": "El perímetro que acepta lo que falta",
+      "statement": "La función `perimetroPermite` decide si una solicitud cumple las tres condiciones del perímetro de datos. Reglas: la identidad es de confianza si `principalOrgId === ORG_ID`, el recurso es de confianza si `resourceOrgId === ORG_ID` y la red es la esperada si `sourceVpc === VPC_ID`; las tres deben cumplirse a la vez, y un valor ausente (`undefined`) NO cumple su condición. Hoy trata los valores ausentes como cumplidos (con `|| undefined`) y por eso deja pasar solicitudes incompletas. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "perímetro de datos",
+        "aws:PrincipalOrgID",
+        "condición ausente"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de recurso de un bucket de S3 que guarda datos sensibles.\n// Debe permitir s3:GetObject SOLO a identidades de la organización\n// (aws:PrincipalOrgID) que lleguen por la VPC esperada (aws:SourceVpc).\nexport const bucketPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowOrgOnly\",\n      Effect: \"Allow\",\n      Principal: \"*\",\n      Action: \"s3:GetObject\",\n      Resource: \"arn:aws:s3:::amzn-s3-demo-bucket/*\",\n      Condition: {\n        StringEquals: { \"aws:ResourceOrgID\": \"o-1234567890\" },\n      },\n    },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de recurso de un bucket de S3 que guarda datos sensibles.\n// Debe permitir s3:GetObject SOLO a identidades de la organización\n// (aws:PrincipalOrgID) que lleguen por la VPC esperada (aws:SourceVpc).\nexport const bucketPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowOrgAndVpc\",\n      Effect: \"Allow\",\n      Principal: \"*\",\n      Action: \"s3:GetObject\",\n      Resource: \"arn:aws:s3:::amzn-s3-demo-bucket/*\",\n      Condition: {\n        StringEquals: {\n          \"aws:PrincipalOrgID\": \"o-1234567890\",\n          \"aws:SourceVpc\": \"vpc-0abc123\",\n        },\n      },\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.iam.validatePolicy(bucketPolicy) y aws.iam.evaluate con una solicitud de lectura. Fíjate en qué clave de condición comprueba tu política."
+        },
+        {
+          "level": 2,
+          "text": "La identidad de confianza se comprueba con aws:PrincipalOrgID (quién llama), no con aws:ResourceOrgID (el recurso de destino)."
+        },
+        {
+          "level": 3,
+          "text": "Usa StringEquals con aws:PrincipalOrgID = \"o-1234567890\" y aws:SourceVpc = \"vpc-0abc123\" en la misma sentencia."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(bucketPolicy), []);"
+          }
+        },
+        {
+          "name": "una identidad de la organización desde la VPC esperada puede leer",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const req = (context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action: \"s3:GetObject\", resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket/datos.txt\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req({ \"aws:PrincipalOrgID\": \"o-1234567890\", \"aws:SourceVpc\": \"vpc-0abc123\" }), resourcePolicy: bucketPolicy });\nassert.strictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "una identidad de fuera de la organización se queda sin acceso",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const req = (context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action: \"s3:GetObject\", resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket/datos.txt\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req({ \"aws:PrincipalOrgID\": \"o-9999999999\", \"aws:SourceVpc\": \"vpc-0abc123\" }), resourcePolicy: bucketPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "una VPC inesperada se queda sin acceso",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action: \"s3:GetObject\", resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket/datos.txt\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req({ \"aws:PrincipalOrgID\": \"o-1234567890\", \"aws:SourceVpc\": \"vpc-99999999\" }), resourcePolicy: bucketPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "sin clave de red (sin VPC) no hay acceso",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action: \"s3:GetObject\", resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket/datos.txt\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req({ \"aws:PrincipalOrgID\": \"o-1234567890\" }), resourcePolicy: bucketPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u6-3-1-lab-guiado-01",
+      "title": "Un perímetro de identidad y red sobre un bucket de S3",
+      "statement": "Un bucket de S3 guarda datos sensibles y su política de recurso aún no está bien escrita. Debe permitir `s3:GetObject` SOLO a identidades que pertenezcan a la organización (`aws:PrincipalOrgID` igual a `o-1234567890`) y que lleguen por la VPC esperada (`aws:SourceVpc` igual a `vpc-0abc123`); cualquier otra solicitud se queda sin acceso (denegación implícita). El código inicial exporta una política con defectos: usa la clave equivocada y no comprueba la red. Corrígela con ayuda del arnés (`aws.iam.validatePolicy` y `aws.iam.evaluate`) sin cambiar el nombre del valor exportado (`export const bucketPolicy = { … }`). Recuerda: la forma de la política (Version, Statement, Effect, Principal, Action, Resource y Condition con StringEquals) y las claves del contexto (`aws:PrincipalOrgID`, `aws:SourceVpc`) son las que modela el evaluador iam; el arnés no interpreta el nombre del bucket, que es una convención.",
+      "concepts": [
+        "aws:PrincipalOrgID",
+        "aws:SourceVpc",
+        "política de recurso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Bucket de registros: la política exige un perímetro estricto de identidad y red.\n// Hoy solo deja leer a la organización desde la VPC; CloudTrail, que es un servicio\n// de AWS y no una identidad de la organización, ya no puede escribir sus registros.\nexport const bucketPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowOrgFromVpc\",\n      Effect: \"Allow\",\n      Principal: \"*\",\n      Action: \"s3:GetObject\",\n      Resource: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/*\",\n      Condition: {\n        StringEquals: {\n          \"aws:PrincipalOrgID\": \"o-1234567890\",\n          \"aws:SourceVpc\": \"vpc-0abc123\",\n        },\n      },\n    },\n  ],\n};\n",
+      "solution": {
+        "code": "// Bucket de registros: la política exige un perímetro estricto de identidad y red,\n// y una excepción para que CloudTrail (un servicio de AWS) pueda escribir los registros.\nexport const bucketPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowOrgFromVpc\",\n      Effect: \"Allow\",\n      Principal: \"*\",\n      Action: \"s3:GetObject\",\n      Resource: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/*\",\n      Condition: {\n        StringEquals: {\n          \"aws:PrincipalOrgID\": \"o-1234567890\",\n          \"aws:SourceVpc\": \"vpc-0abc123\",\n        },\n      },\n    },\n    {\n      Sid: \"AllowAwsServicePut\",\n      Effect: \"Allow\",\n      Principal: \"*\",\n      Action: \"s3:PutObject\",\n      Resource: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/AWSLogs/*\",\n      Condition: {\n        Bool: { \"aws:PrincipalIsAWSService\": \"true\" },\n      },\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(bucketPolicy), []);"
+          }
+        },
+        {
+          "name": "la identidad de la organización desde la VPC puede leer",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (action, context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action, resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/AWSLogs/123456789012/CloudTrail/file.json\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req(\"s3:GetObject\", { \"aws:PrincipalOrgID\": \"o-1234567890\", \"aws:SourceVpc\": \"vpc-0abc123\" }), resourcePolicy: bucketPolicy });\nassert.strictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "CloudTrail, un servicio de AWS, puede escribir los registros",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const req = (action, context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action, resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/AWSLogs/123456789012/CloudTrail/file.json\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req(\"s3:PutObject\", { \"aws:PrincipalIsAWSService\": true }), resourcePolicy: bucketPolicy });\nassert.strictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "una identidad de fuera no puede leer",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (action, context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action, resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/AWSLogs/123456789012/CloudTrail/file.json\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req(\"s3:GetObject\", { \"aws:PrincipalOrgID\": \"o-9999999999\", \"aws:SourceVpc\": \"vpc-0abc123\" }), resourcePolicy: bucketPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "un principal de la organización sin VPC no puede leer",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (action, context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action, resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/AWSLogs/123456789012/CloudTrail/file.json\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req(\"s3:GetObject\", { \"aws:PrincipalOrgID\": \"o-1234567890\" }), resourcePolicy: bucketPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "un servicio de AWS no puede leer datos, solo escribir registros",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (action, context) => ({ principal: { arn: \"arn:aws:iam::123456789012:user/ana\", accountId: \"123456789012\" }, action, resource: { arn: \"arn:aws:s3:::amzn-s3-demo-bucket-logs/AWSLogs/123456789012/CloudTrail/file.json\", accountId: \"123456789012\" }, context });\nconst r = aws.iam.evaluate({ request: req(\"s3:GetObject\", { \"aws:PrincipalIsAWSService\": true }), resourcePolicy: bucketPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u6-3-1-lab-autonomo-01",
+      "title": "El perímetro estricto que bloquea a CloudTrail",
+      "statement": "Un bucket de registros (`amzn-s3-demo-bucket-logs`) tiene una política de recurso que solo deja leer a la organización desde la VPC, y por eso CloudTrail —un servicio de AWS, no una identidad de la organización— ha dejado de poder entregar sus registros. Debes conservar el perímetro de identidad y red intacto para las personas y, A LA VEZ, permitir que un servicio de AWS escriba (`s3:PutObject`) en la carpeta `AWSLogs/*` del bucket, con la condición `aws:PrincipalIsAWSService` en `true`. Un servicio de AWS no debe poder leer datos (solo escribir registros), y las identidades de fuera o sin VPC siguen sin acceso. El código inicial exporta la política incompleta: añade la sentencia que falta sin cambiar el nombre del valor exportado (`export const bucketPolicy = { … }`). Recuerda: la forma de la política y las claves del contexto (`aws:PrincipalOrgID`, `aws:SourceVpc`, `aws:PrincipalIsAWSService`) son las que modela el evaluador iam.",
+      "concepts": [
+        "aws:PrincipalIsAWSService",
+        "excepción de servicio",
+        "perímetro de identidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "scp",
+            "term": "SCP",
+            "definition": "Lado del principal: limita a los usuarios y roles de las cuentas miembro"
+          },
+          {
+            "id": "rcp",
+            "term": "RCP",
+            "definition": "Lado del recurso: limita a cualquier principal sobre los recursos miembro"
+          },
+          {
+            "id": "endpoint",
+            "term": "Política de endpoint",
+            "definition": "Controla qué principales y acciones usan un punto de enlace de VPC"
+          },
+          {
+            "id": "recurso",
+            "term": "Política de recurso",
+            "definition": "Adjunta al recurso: concede el acceso y expresa el perímetro"
+          },
+          {
+            "id": "principal-org",
+            "term": "aws:PrincipalOrgID",
+            "definition": "Identidad de confianza: la organización a la que pertenece quien llama"
+          },
+          {
+            "id": "resource-org",
+            "term": "aws:ResourceOrgID",
+            "definition": "Recurso de confianza: la organización a la que pertenece el recurso"
+          },
+          {
+            "id": "source-vpc",
+            "term": "aws:SourceVpc",
+            "definition": "Red esperada: la VPC por la que llega la solicitud"
+          },
+          {
+            "id": "source-vpce",
+            "term": "aws:SourceVpce",
+            "definition": "Red esperada: el punto de enlace concreto usado"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada capa o clave de condición con lo que protege. Si dudas entre dos definiciones, pregúntate de qué lado de la solicitud actúa cada pieza: el principal, el recurso, la red o el otorgamiento.",
+          "list": {
+            "title": "Los cuatro lados de una solicitud",
+            "ordered": true,
+            "items": [
+              "El principal que llama lo limita la SCP",
+              "El recurso de destino lo limita la RCP",
+              "La red por la que viaja la limita la política de endpoint",
+              "La política de recurso otorga el acceso y expresa el perímetro"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u6-3-1-memoria-01",
+      "title": "Las cuatro capas y la condición que guarda cada una",
+      "statement": "Empareja cada capa del perímetro o clave de condición con lo que protege en una solicitud.",
+      "concepts": [
+        "SCP y RCP",
+        "política de endpoint",
+        "claves de condición"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una SCP en la raíz que deniegue s3:* cuando aws:PrincipalOrgID no coincida",
+            "explanation": "Descartada: la SCP limita a los principales de las cuentas miembro, no a un principal externo."
+          },
+          {
+            "id": "b",
+            "text": "Una RCP en la raíz que deniegue el acceso a los recursos cuando aws:PrincipalOrgID no coincida",
+            "explanation": "Es la correcta: la RCP limita a cualquier principal sobre los recursos de las cuentas miembro, una sola vez."
+          },
+          {
+            "id": "c",
+            "text": "Una política de endpoint que restrinja las acciones de S3",
+            "explanation": "Descartada: solo limita el punto de enlace, no a quien llega por otra vía."
+          },
+          {
+            "id": "d",
+            "text": "Una política de identidad en cada cuenta que deniegue s3:*",
+            "explanation": "Descartada: no alcanza a los principales externos y obliga a tocar cuenta por cuenta."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-01",
+      "title": "Frenar a los principales de fuera de la organización",
+      "statement": "Una organización de 40 cuentas descubre que un proveedor externo sigue leyendo objetos de sus buckets de S3 gracias a una política de bucket demasiado abierta. La norma exige que NINGÚN principal que no pertenezca a la organización pueda leer ni escribir en los recursos de las cuentas miembro, y el control debe aplicarse una sola vez para toda la organización, sin tocar bucket por bucket. El equipo también necesita que los usuarios internos sigan trabajando sin cambios. ¿Qué capa de control es la MÁS adecuada?",
+      "concepts": [
+        "RCP",
+        "principal externo",
+        "perímetro de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una RCP en la raíz que deniegue el acceso a los recursos externos",
+            "explanation": "Descartada: la RCP limita los recursos de la organización, no lo que hacen los principales hacia fuera."
+          },
+          {
+            "id": "b",
+            "text": "Una política de bucket en cada cuenta que deniegue a los usuarios externos",
+            "explanation": "Descartada: no impide que los propios usuarios copien datos hacia fuera."
+          },
+          {
+            "id": "c",
+            "text": "Una SCP en la raíz que deniegue las acciones cuando aws:ResourceOrgID no coincida",
+            "explanation": "Es la correcta: la SCP limita a los principales de las cuentas miembro, incluido el usuario raíz."
+          },
+          {
+            "id": "d",
+            "text": "Una política de endpoint que restrinja el destino de las llamadas",
+            "explanation": "Descartada: solo limita la red, no el recurso de destino de cada acción."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-02",
+      "title": "Impedir que los principales escriban en recursos de fuera",
+      "statement": "El equipo de seguridad de una organización detecta que varios usuarios de las cuentas miembro están copiando datos hacia buckets de S3 de otra organización. La política exige que los usuarios y roles de las cuentas miembro solo puedan leer y escribir en recursos que pertenezcan a su propia organización, y la regla debe valer para TODAS las cuentas miembro y para TODOS los servicios, incluido el usuario raíz. ¿Qué capa de control es la MÁS adecuada?",
+      "concepts": [
+        "SCP",
+        "aws:ResourceOrgID",
+        "perímetro de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Quitar la condición aws:PrincipalOrgID para que todo vuelva a funcionar",
+            "explanation": "Descartada: reabre el bucket a cualquier identidad y destruye el perímetro."
+          },
+          {
+            "id": "b",
+            "text": "Mover el bucket a la cuenta de administración, fuera de las SCP",
+            "explanation": "Descartada: la cuenta de administración no está pensada para cargas y no resuelve el perímetro."
+          },
+          {
+            "id": "c",
+            "text": "Añadir una sentencia que permita a los servicios de AWS escribir con aws:PrincipalIsAWSService",
+            "explanation": "Es la correcta: conserva el perímetro de identidad y exceptúa al servicio que escribe los registros."
+          },
+          {
+            "id": "d",
+            "text": "Adjuntar una RCP que deniegue s3:PutObject para los principales externos",
+            "explanation": "Descartada: la RCP no hace que CloudTrail, un servicio de AWS, recupere el permiso de escritura."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-03",
+      "title": "El perímetro que rompe CloudTrail",
+      "statement": "Una organización endureció un bucket de S3 con una política de recurso que solo permite el acceso cuando aws:PrincipalOrgID coincide con la organización. A los pocos días se da cuenta de que CloudTrail ha dejado de entregar los registros al bucket, porque el servicio no es una identidad de la organización. El requisito es conservar el perímetro de identidad intacto para las personas y, A LA VEZ, que el servicio de AWS siga escribiendo los registros en la carpeta AWSLogs. ¿Qué ajuste es el MÁS adecuado?",
+      "concepts": [
+        "aws:PrincipalIsAWSService",
+        "perímetro de datos",
+        "CloudTrail"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una SCP que deniegue dynamodb:* a los roles de producción",
+            "explanation": "Descartada: limitaría a los propios roles de producción y no al punto de enlace."
+          },
+          {
+            "id": "b",
+            "text": "Una política de endpoint sobre el punto de enlace que restrinja las acciones y los principales",
+            "explanation": "Es la correcta: controla quién usa el punto de enlace para llegar al servicio."
+          },
+          {
+            "id": "c",
+            "text": "Una política de recurso sobre la tabla de DynamoDB",
+            "explanation": "Descartada: DynamoDB no admite políticas de recurso y no limita el punto de enlace."
+          },
+          {
+            "id": "d",
+            "text": "Una RCP que deniegue dynamodb:* en la raíz",
+            "explanation": "Descartada: es demasiado amplia y no distingue el punto de enlace ni el rol."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-04",
+      "title": "Restringir el tráfico que llega por el punto de enlace",
+      "statement": "Una aplicación de una subred privada accede a DynamoDB por un punto de enlace de pasarela. El equipo quiere asegurarse de que SOLO los roles de producción de la organización puedan usar ese punto de enlace para leer una tabla concreta, y que cualquier otra cuenta o rol quede fuera, sin cambiar las políticas de identidad de cada rol. ¿Qué control es el MÁS adecuado?",
+      "concepts": [
+        "política de endpoint",
+        "VPC endpoint",
+        "DynamoDB"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una política de bucket que permita al socio con aws:PrincipalAccount y aws:SourceVpc",
+            "explanation": "Es la correcta: la excepción se expresa sobre el recurso, acotada a la cuenta y a la VPC."
+          },
+          {
+            "id": "b",
+            "text": "Una SCP que permita al socio leer de ese bucket",
+            "explanation": "Descartada: la SCP no afecta a principales de fuera de la organización."
+          },
+          {
+            "id": "c",
+            "text": "Una RCP que permita al socio sobre todos los buckets",
+            "explanation": "Descartada: abre el acceso externo a toda la organización, no solo a un bucket."
+          },
+          {
+            "id": "d",
+            "text": "Quitar la política de endpoint para que el socio entre por Internet",
+            "explanation": "Descartada: expone el acceso y no lo acota a la VPC del socio."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-05",
+      "title": "Una excepción para el socio externo",
+      "statement": "Un socio de negocio, con su propia cuenta de AWS fuera de la organización, necesita leer los objetos de un único bucket de S3 desde una VPC concreta. El perímetro de datos exige que nadie externo toque los recursos, pero el acuerdo comercial obliga a permitir este acceso puntual y AUDITABLE, sin abrir el resto de la organización ni listar al socio en una SCP. ¿Qué control es el MÁS adecuado?",
+      "concepts": [
+        "aws:PrincipalAccount",
+        "excepción de recurso",
+        "perímetro de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "aws:SourceVpc",
+            "explanation": "Descartada: identifica la VPC, no el punto de enlace concreto."
+          },
+          {
+            "id": "b",
+            "text": "aws:SourceIp",
+            "explanation": "Descartada: depende de la IP, que puede cambiar, y no identifica el punto de enlace."
+          },
+          {
+            "id": "c",
+            "text": "aws:SourceVpce",
+            "explanation": "Es la correcta: identifica el punto de enlace de VPC concreto por el que llega la solicitud."
+          },
+          {
+            "id": "d",
+            "text": "aws:PrincipalOrgID",
+            "explanation": "Descartada: identifica la organización del que llama, no la red."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-06",
+      "title": "La clave que distingue el punto de enlace",
+      "statement": "Un servicio de contabilidad debe aceptar lecturas únicamente desde un punto de enlace de VPC de interfaz concreto, porque por ese punto de enlace también se sirve a otras aplicaciones. El equipo quiere escribir una política que distinga ESE punto de enlace de cualquier otro, incluso de la misma VPC. ¿Qué clave de condición es la MÁS adecuada?",
+      "concepts": [
+        "aws:SourceVpce",
+        "aws:SourceVpc",
+        "red esperada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una SCP limita a los usuarios y roles de las cuentas miembro, incluido el usuario raíz, y no concede permisos",
+            "explanation": "Cumple: es el guardarraíl del lado del principal."
+          },
+          {
+            "id": "b",
+            "text": "Una SCP se aplica a los principales externos que acceden a los recursos de la organización",
+            "explanation": "No cumple: la SCP no afecta a los principales de fuera de la organización."
+          },
+          {
+            "id": "c",
+            "text": "Una RCP limita lo que cualquier principal puede hacer sobre los recursos de las cuentas miembro",
+            "explanation": "Cumple: es el guardarraíl del lado del recurso."
+          },
+          {
+            "id": "d",
+            "text": "Una RCP afecta a los recursos de la cuenta de administración",
+            "explanation": "No cumple: no alcanza a los recursos de la cuenta de administración."
+          },
+          {
+            "id": "e",
+            "text": "Una política de endpoint sustituye a la política de identidad del principal",
+            "explanation": "No cumple: no anula las políticas de identidad ni de recurso."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-07",
+      "title": "Dos hechos sobre las cuatro capas",
+      "statement": "Un comité de arquitectura revisa el diseño del perímetro de datos de una organización multi-cuenta y exige que cada afirmación del plan pueda citarse de la documentación oficial. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "SCP",
+        "RCP",
+        "política de endpoint"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "b"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "aws:PrincipalOrgID identifica la organización a la que pertenece el principal que llama",
+            "explanation": "Cumple: es la clave de la identidad de confianza."
+          },
+          {
+            "id": "b",
+            "text": "aws:ResourceOrgID identifica la organización a la que pertenece el recurso al que se accede",
+            "explanation": "Cumple: es la clave del recurso de confianza."
+          },
+          {
+            "id": "c",
+            "text": "aws:SourceVpc está presente en toda solicitud firmada, aunque no pase por un punto de enlace",
+            "explanation": "No cumple: solo aparece si la solicitud pasa por un punto de enlace de VPC."
+          },
+          {
+            "id": "d",
+            "text": "aws:SourceVpce identifica la organización del punto de enlace",
+            "explanation": "No cumple: identifica el punto de enlace concreto, no su organización."
+          },
+          {
+            "id": "e",
+            "text": "aws:PrincipalOrgID se usa en las SCP para permitir a los servicios de AWS",
+            "explanation": "No cumple: se usa en políticas de recurso; los servicios se exceptúan con aws:PrincipalIsAWSService."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-1-quiz-08",
+      "title": "Dos hechos sobre las claves de condición",
+      "statement": "Un arquitecto debe dejar por escrito, antes de que el comité de arquitectura apruebe el presupuesto de seguridad, las claves de condición que sostienen el perímetro de datos de una organización multi-cuenta y el alcance exacto de cada una, para que nadie las confunda al redactar las políticas de recurso, de identidad y las SCP. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "aws:PrincipalOrgID",
+        "aws:ResourceOrgID",
+        "aws:SourceVpc"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 19
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C2",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u6-3-1-reflexion-01",
+      "title": "Reflexión (ADR): el perímetro estricto frente a un acceso legítimo",
+      "statement": "Elige un sistema con datos sensibles en una organización multi-cuenta y escribe un registro de decisión de arquitectura (ADR) breve, en 6 a 8 líneas. El conflicto de requisitos es este: un perímetro de datos estricto (solo identidades de confianza, solo recursos de confianza y solo redes esperadas) frente a un acceso legítimo que se queda fuera (un servicio de AWS como CloudTrail, o un socio externo que debe leer un bucket concreto).\n\n1) Contexto y decisión: qué dato proteges, qué cuatro capas usas (SCP, RCP, política de endpoint y política de recurso) y qué clave de condición sostiene cada una.\n\n2) Alternativa descartada: la capa o el enfoque que parecía suficiente (por ejemplo, una SCP para frenar a un principal externo, o una RCP para impedir que los propios principales salgan) y la restricción que incumplía.\n\n3) Compensación explícita: qué cedes a cambio de lo que ganas (por ejemplo, permitir a un servicio de AWS escribir con aws:PrincipalIsAWSService, o permitir a un socio con aws:PrincipalAccount y aws:SourceVpc, a cambio de una excepción auditada y acotada).\n\n4) Consecuencias y riesgo: qué tendrá que vigilar tu equipo (que la excepción no se ensanche, que el servicio no lea más de lo previsto, que la red esperada siga siéndolo) y qué métrica o prueba te avisaría de que la decisión deja de ser válida.\n\n5) Evidencia: qué página oficial usarías para comprobar los límites citados.\n\nNo hay una única respuesta correcta: cuenta que el ADR nombre las dos fuerzas en conflicto, la compensación aceptada y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "ADR",
+        "perímetro de datos",
+        "excepción auditada"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/whitepapers/latest/building-a-data-perimeter-on-aws/building-a-data-perimeter-on-aws.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+        "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html",
+        "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_identity-vs-resource.html",
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 20
+    }
+  ]
+}
