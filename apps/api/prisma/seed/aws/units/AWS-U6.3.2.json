@@ -1,0 +1,1350 @@
+{
+  "code": "AWS-U6.3.2",
+  "lessons": [
+    {
+      "slug": "aws-u6-3-2-claves-y-cifrado-multi-cuenta-y-multi-region",
+      "title": "Claves y cifrado multi-cuenta y multi-región: KMS multi-Región, políticas, concesiones y contexto de cifrado",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-kms-claves-multi-region",
+          "order": 0,
+          "note": "Claves multi-Región: primaria, réplicas, propiedades compartidas e independientes, y cuándo usarlas frente a claves por Región."
+        },
+        {
+          "resourceSlug": "aws-kms-politicas-de-clave",
+          "order": 1,
+          "note": "La política de clave es la vía principal de control de acceso y toda clave la tiene."
+        },
+        {
+          "resourceSlug": "aws-kms-concesiones",
+          "order": 2,
+          "note": "Concesiones (grants): permiso temporal, consistencia eventual, grant token y restricciones."
+        },
+        {
+          "resourceSlug": "aws-kms-contexto-de-cifrado",
+          "order": 3,
+          "note": "Contexto de cifrado: AAD unido al texto cifrado, condiciona políticas y concesiones."
+        },
+        {
+          "resourceSlug": "aws-kms-almacen-externo",
+          "order": 4,
+          "note": "Almacén de claves externo (XKS): custodia HYOK con tu gestor fuera de AWS y doble cifrado."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-dominio-2",
+          "order": 5,
+          "note": "Guía de SAP-C03, dominio 2, tarea 2.2: cifrado y estrategias de gestión de claves."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-guia-de-examen",
+          "order": 6,
+          "note": "Guía de SAP-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "El cifrado de una organización no se resuelve con una sola clave KMS: es un diseño que responde a tres preguntas: dónde vive el material (por Región o multi-Región, dentro de AWS o en tu propio gestor), quién puede usar cada clave (política de clave, política de IAM y concesiones), y qué condiciones se exigen en cada uso (contexto de cifrado). La regla de oro es que ninguna identidad de AWS tiene permiso sobre una clave salvo que se lo concedan explícitamente la política de clave, una política de IAM o una concesión, y que la política de clave es la vía principal. En el examen SAP-C03, dominio 2, tarea 2.2 (diseñar soluciones de cifrado y gestión de claves), el enunciado fija requisitos de recuperación entre Regiones, residencia o custodia del material y mínimo privilegio entre cuentas, y cada opción incumple al menos uno. Los datos de abajo son de las páginas oficiales de AWS leídas el 2026-12-04; antes de usarlos fuera del estudio, vuelve a comprobarlos allí."
+        },
+        {
+          "type": "list",
+          "title": "Las piezas frente a frente",
+          "items": [
+            "Clave multi-Región: mismo ID y material en varias Regiones de una partición; cifras en una y descifras en otra sin re-cifrar ni llamar a KMS entre Regiones.",
+            "Primaria y réplica: solo la primaria se replica y solo en ella se habilita la rotación automática; cada réplica lleva su propia política, grants, alias, etiquetas y estado.",
+            "Política de clave: política de recurso regional, obligatoria; sin su permiso, una política de IAM que permita no tiene efecto.",
+            "Concesión (grant): permiso temporal a un principal, solo puede permitir, se retira sin reescribir políticas; es eventualmente consistente y se acelera con un grant token.",
+            "Contexto de cifrado: pares clave-valor no secretos unidos al cifrado (AAD); condiciona políticas y concesiones y queda en claro en CloudTrail.",
+            "Custodia: almacén de claves externo (XKS) para HYOK con tu gestor fuera de AWS; CloudHSM para HSM dedicados de un solo inquilino en la nube de AWS."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Claves multi-Región: cuándo compensan y cuándo no",
+          "text": "Una clave multi-Región es una de un conjunto de claves KMS relacionadas que comparten el mismo ID y el mismo material, así que son intercambiables: cualquier réplica puede descifrar lo que cifró cualquier otra. Sirven para recuperación ante desastres (descifrar en la Región de respaldo sin interrupción), datos globales, firma distribuida y aplicaciones activo-activo. El precio es que el material existe en cada Región: pierdes el aislamiento y la residencia que dan las claves de una sola Región. Hay dos límites duros: no puedes convertir una clave de una sola Región en multi-Región (ni al revés), y no puedes crear claves multi-Región en un almacén de claves personalizado (CloudHSM o externo). Las propiedades compartidas (ID, material, origen, rotación) se sincronizan; la política de clave, los grants, los alias, las etiquetas y el estado son independientes y los gestionas Región por Región."
+        },
+        {
+          "type": "paragraph",
+          "title": "Política de clave y acceso entre cuentas",
+          "text": "La política de clave es una política de recurso que controla el acceso a una clave en su Región y toda clave la tiene. Ningún principal, ni siquiera el usuario raíz, tiene permiso salvo que se lo dé la política de clave, una política de IAM o una concesión. Para que otra cuenta use una clave hacen falta las dos mitades: la política de la clave debe permitir al principal de la otra cuenta, y la política de IAM de esa otra cuenta debe permitir la acción. Sin la primera, la política de IAM no concede nada; sin la segunda, el principal no llega. La política de clave es Regional, al contrario que la política de IAM, que es global, y no afecta a claves de otras Regiones."
+        },
+        {
+          "type": "paragraph",
+          "title": "Concesiones (grants) y contexto de cifrado",
+          "text": "Una concesión delega permiso temporal a un principal para operaciones concretas de una clave sin reescribir la política de clave ni la de IAM; solo puede permitir, nunca denegar, y se retira o revoca al terminar. El API de KMS es eventualmente consistente: una concesión recién creada puede tardar unos segundos (a veces minutos) en propagarse, y para usarla al instante se emplea el grant token que devuelve CreateGrant. Las concesiones admiten restricciones: la de contexto de cifrado (solo claves simétricas) y la de SourceArn. El contexto de cifrado es un conjunto de pares clave-valor no secretos que se une criptográficamente al texto cifrado como AAD, de modo que hace falta el mismo contexto para descifrar; se usa como condición en la política (kms:EncryptionContext:…) o como restricción en una concesión, y queda registrado en claro en CloudTrail."
+        },
+        {
+          "type": "paragraph",
+          "title": "Custodia: almacén externo y CloudHSM",
+          "text": "Cuando una norma exige que el material y las operaciones queden bajo tu control, hay dos salidas. El almacén de claves externo (XKS) respalda claves KMS en un gestor de claves que tú posees fuera de AWS, vía un proxy que tú operas (HYOK); AWS KMS no puede crear, ver ni borrar tus claves, y el cifrado es doble: KMS cifra con su material y luego tu gestor con el tuyo, así ninguno de los dos puede descifrar solo. CloudHSM da HSM dedicados de un solo inquilino en la nube de AWS. Ambas opciones desplazan hacia ti la disponibilidad, la latencia y la seguridad del material, y ninguna admite claves multi-Región ni rotación automática. Para la mayoría de las cargas, el coste operativo de la custodia supera el beneficio percibido."
+        },
+        {
+          "type": "code",
+          "title": "Una política de clave con acceso entre cuentas condicionado por contexto (identificadores ficticios)",
+          "language": "typescript",
+          "code": "// Política de clave: permite a un rol de otra cuenta descifrar SOLO con el\n// contexto de cifrado \"App\": \"Facturacion\".\nexport const keyPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowAnaliticaDecrypt\",\n      Effect: \"Allow\",\n      Principal: { AWS: \"arn:aws:iam::444455556666:role/AnaliticaRol\" },\n      Action: \"kms:Decrypt\",\n      Resource: \"*\",\n      Condition: {\n        StringEquals: { \"kms:EncryptionContext:App\": \"Facturacion\" },\n      },\n    },\n  ],\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Decidir la estrategia de claves según residencia, recuperación y custodia",
+          "code": "flowchart TD\n  A[\"Datos que hay que cifrar en la organización\"] --> B{\"¿El material debe quedar en tu gestor?\"}\n  B -->|\"Sí (custodia/HYOK)\"| C[\"Almacén externo XKS o CloudHSM: sin multi-Región\"]\n  B -->|\"No\"| D{\"¿Descifrar en otra Región sin re-cifrar?\"}\n  D -->|\"Sí\"| E[\"Claves multi-Región: primaria y réplicas\"]\n  D -->|\"No\"| F{\"¿Residencia del material?\"}\n  F -->|\"Sí\"| G[\"Claves de una sola Región + re-cifrar al replicar\"]\n  F -->|\"No\"| H[\"Claves de una sola Región por aislamiento\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la política de IAM que no basta para KMS",
+          "text": "El enunciado pide dar acceso a una clave KMS a un rol de otra cuenta, y una opción propone solo una política de IAM que permite kms:Decrypt. Comprueba la regla de oro: sin un permiso en la política de clave, la política de IAM que permite no tiene efecto. Hacen falta la política de clave (que nombre al principal de la otra cuenta) y la política de IAM de esa cuenta."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: replicar la clave sin darse cuenta de que el material viaja",
+          "text": "Causa: elegir una clave multi-Región para una recuperación ante desastres sin mirar la residencia. Consecuencia: el material de la clave queda disponible en la otra Región, y si hay una obligación de residencia se incumple. Solución: si la residencia manda, mantén claves de una sola Región y vuelve a cifrar los datos bajo una clave de la Región de destino al replicarlos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: creer que se puede convertir una clave en multi-Región",
+          "text": "Causa: suponer que una clave existente de una sola Región se puede «promover» a multi-Región para evitar re-cifrar. Consecuencia: la propiedad multi-Región se fija al crear la clave y no se cambia; el diseño falla. Solución: crea claves multi-Región nuevas y vuelve a cifrar (o firma de nuevo) lo que ya esté protegido por la clave antigua."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: ignorar la consistencia eventual de las concesiones",
+          "text": "Causa: crear una concesión y esperar que el permiso aplique al instante en todos los nodos. Consecuencia: una llamada inmediata puede devolver acceso denegado, y una concesión retirada puede seguir vigente un instante. Solución: usa el grant token que devuelve CreateGrant para usar el permiso sin esperar, y ten en cuenta el retraso al retirar."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Diseñar el cifrado de una organización multi-cuenta y multi-región eligiendo entre claves multi-Región y claves por Región, expresando el acceso con política de clave, concesiones y contexto de cifrado, y defendiendo por escrito la compensación entre recuperación entre Regiones y residencia o custodia del material. Esta unidad prepara el examen SAP-C03, dominio 2, tarea 2.2. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el requisito que la determina y por qué las otras opciones quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo de la política de clave con otro principal inventado por ti. Explica con tus palabras el diagrama «Decidir la estrategia de claves». Después responde: ¿por qué una política de IAM sola no basta para usar una clave KMS?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La estrategia que replica donde no debe» y después el laboratorio guiado «Una política de clave con contexto de cifrado»: usa el arnés para validar la política y comprobar qué descifrado pasa y cuál se deniega. Criterio de paso: las pruebas visibles pasan y conservas el nombre del valor exportado."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «La clave KMS que concede acceso a otra cuenta». Corrige la política de clave para que el rol de la otra cuenta cifre y descifre. Criterio de paso: las pruebas pasan y justificas cada sentencia con las páginas oficiales de KMS."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando un descifrado se deniega, comprueba las dos mitades: la política de clave y la política de IAM, y luego la condición de contexto. Cuando una réplica no rota o no aparece, mira si la propiedad es compartida o independiente. Contrasta tu diagnóstico con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué comparte una clave multi-Región y qué es independiente, quién concede acceso a una clave, qué es un grant y qué une el contexto de cifrado, y cuándo eliges un almacén externo o CloudHSM. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe los requisitos del enunciado y marca qué opción incumple cada uno. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la empresa firma un acuerdo que le permite usar claves multi-Región en dos Regiones, pero un nuevo cliente exige custodia HYOK para sus datos. Decide qué carga pasa a un almacén externo y qué sigues dejando en KMS estándar, y cómo separas las claves por clasificación de datos. Pregunta de cierre: ¿qué restricción te haría renunciar a la recuperación entre Regiones y cómo lo dejas escrito en tu ADR?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es una de un conjunto de claves KMS relacionadas que comparten el mismo ID y el mismo material en Regiones distintas, de modo que son intercambiables: cifras en una Región y descifras en otra sin re-cifrar ni hacer una llamada entre Regiones a KMS. Cada clave se gestiona de forma independiente, con su propia política, grants, alias, etiquetas y estado."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-2-tarjeta-01",
+      "title": "Tarjeta: claves multi-Región",
+      "statement": "¿Qué es una clave KMS multi-Región y para qué sirve?",
+      "concepts": [
+        "clave multi-Región",
+        "material de clave"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Solo la primaria se replica, y la rotación automática se habilita únicamente en ella. Una réplica es una clave plenamente funcional con su propia política de clave, grants, alias, etiquetas y estado. Las propiedades compartidas (ID, material, origen, rotación) se sincronizan; el resto son independientes y se gestionan Región por Región."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-2-tarjeta-02",
+      "title": "Tarjeta: primaria y réplica",
+      "statement": "¿Qué diferencia una clave primaria de una réplica multi-Región?",
+      "concepts": [
+        "clave primaria",
+        "réplica"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Con la política de clave, que es la vía principal: una política de recurso regional que toda clave tiene. Ningún principal tiene permiso salvo que se lo concedan la política de clave, una política de IAM o una concesión. Sin permiso en la política de clave, una política de IAM que permita no tiene efecto."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-2-tarjeta-03",
+      "title": "Tarjeta: política de clave",
+      "statement": "¿Cómo se controla el acceso a una clave KMS?",
+      "concepts": [
+        "política de clave",
+        "política de IAM"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Dan permiso temporal a un principal para operaciones concretas de una clave sin reescribir la política de clave ni la de IAM. Solo pueden permitir, nunca denegar, y se retiran o revocan al terminar. Son eventualmente consistentes; para usarlas al instante se emplea el grant token que devuelve CreateGrant."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-2-tarjeta-04",
+      "title": "Tarjeta: concesiones (grants)",
+      "statement": "¿Para qué sirven las concesiones (grants) en KMS?",
+      "concepts": [
+        "concesión",
+        "consistencia eventual"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Son pares clave-valor no secretos que se unen criptográficamente al texto cifrado como datos autenticados adicionales (AAD): hace falta el mismo contexto para descifrar. Se usa como condición en la política (kms:EncryptionContext:…) o como restricción en una concesión. Queda en claro en CloudTrail, así que no debe llevar datos sensibles."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-2-tarjeta-05",
+      "title": "Tarjeta: contexto de cifrado",
+      "statement": "¿Qué es el contexto de cifrado y cómo restringe el acceso?",
+      "concepts": [
+        "contexto de cifrado",
+        "AAD"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Cuando una norma de custodia exige que el material y las operaciones queden en un gestor de claves que tú controlas. El almacén externo (XKS) usa tu gestor fuera de AWS vía un proxy (HYOK) y cifra dos veces; CloudHSM da HSM dedicados de un solo inquilino en la nube. Ambos te trasladan la disponibilidad, la latencia y la seguridad del material."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-3-2-tarjeta-06",
+      "title": "Tarjeta: custodia con XKS o CloudHSM",
+      "statement": "¿Cuándo se elige un almacén de claves externo o CloudHSM?",
+      "concepts": [
+        "custodia",
+        "HYOK",
+        "CloudHSM"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html",
+        "https://docs.aws.amazon.com/cloudhsm/latest/userguide/introduction.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Decide la estrategia de claves KMS de una organización.\n// Multi-región: descifrar en otra Región sin re-cifrar, o firmar en varias Regiones.\n// Single-region: aislamiento/residencia, o cuando no se puede usar multi-Región.\nexport interface Requisitos {\n  descifrarEnOtraRegion: boolean;\n  firmaMultiRegion: boolean;\n  custodiaExterna: boolean;\n  claveExistente: boolean;\n}\nexport type Estrategia = \"multi-region\" | \"single-region\";\n\nexport function decidirEstrategiaDeClaves(r: Requisitos): Estrategia {\n  if (r.descifrarEnOtraRegion || r.firmaMultiRegion) {\n    return \"multi-region\";\n  }\n  return \"single-region\";\n}\n",
+      "solution": {
+        "code": "// Decide la estrategia de claves KMS de una organización.\n// Multi-región: descifrar en otra Región sin re-cifrar, o firmar en varias Regiones.\n// Single-region: aislamiento/residencia, o cuando no se puede usar multi-Región.\nexport interface Requisitos {\n  descifrarEnOtraRegion: boolean;\n  firmaMultiRegion: boolean;\n  custodiaExterna: boolean;\n  claveExistente: boolean;\n}\nexport type Estrategia = \"multi-region\" | \"single-region\";\n\nexport function decidirEstrategiaDeClaves(r: Requisitos): Estrategia {\n  if (r.claveExistente || r.custodiaExterna) {\n    return \"single-region\";\n  }\n  if (r.descifrarEnOtraRegion || r.firmaMultiRegion) {\n    return \"multi-region\";\n  }\n  return \"single-region\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba un caso con custodiaExterna en true y descifrarEnOtraRegion en true. ¿Qué estrategia devuelve? ¿Y un caso con claveExistente en true?"
+        },
+        {
+          "level": 2,
+          "text": "Un almacén de claves personalizado (externo o CloudHSM) no admite claves multi-Región, y una clave existente de una sola Región no se puede convertir en multi-Región."
+        },
+        {
+          "level": 3,
+          "text": "Comprueba primero custodiaExterna y claveExistente (fuerzan single-region); solo después mira descifrarEnOtraRegion o firmaMultiRegion para devolver multi-region, y por defecto devuelve single-region."
+        }
+      ],
+      "tests": [
+        {
+          "name": "descifrar en otra Región sin custodia exige multi-región",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(decidirEstrategiaDeClaves({ descifrarEnOtraRegion: true, firmaMultiRegion: false, custodiaExterna: false, claveExistente: false }), \"multi-region\");"
+          }
+        },
+        {
+          "name": "la custodia externa impide las claves multi-Región aunque haya que descifrar en otra Región",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(decidirEstrategiaDeClaves({ descifrarEnOtraRegion: true, firmaMultiRegion: false, custodiaExterna: true, claveExistente: false }), \"single-region\");"
+          }
+        },
+        {
+          "name": "no se puede convertir una clave existente en multi-Región",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(decidirEstrategiaDeClaves({ descifrarEnOtraRegion: true, firmaMultiRegion: false, custodiaExterna: false, claveExistente: true }), \"single-region\");"
+          }
+        },
+        {
+          "name": "firmar en varias Regiones pide multi-región",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(decidirEstrategiaDeClaves({ descifrarEnOtraRegion: false, firmaMultiRegion: true, custodiaExterna: false, claveExistente: false }), \"multi-region\");"
+          }
+        },
+        {
+          "name": "sin necesidad especial, la clave de una sola Región es la opción por defecto",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(decidirEstrategiaDeClaves({ descifrarEnOtraRegion: false, firmaMultiRegion: false, custodiaExterna: false, claveExistente: false }), \"single-region\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u6-3-2-debug-01",
+      "title": "La estrategia que replica donde no debe",
+      "statement": "La función `decidirEstrategiaDeClaves` elige entre claves multi-Región y claves de una sola Región. Reglas: se necesita multi-Región si hay que descifrar en otra Región sin re-cifrar o firmar en varias Regiones; pero NO se puede usar multi-Región si el material queda en un gestor externo (custodia, un almacén de claves personalizado) o si la clave ya existe y no se puede convertir. En esos dos casos y por defecto, la estrategia es single-region. Hoy solo mira `descifrarEnOtraRegion` y `firmaMultiRegion`, y replica la clave donde no debe. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "clave multi-Región",
+        "custodia",
+        "residencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de clave de una clave KMS que protege los datos de facturación.\n// Debe permitir kms:Decrypt SOLO al rol AppRol y ÚNICAMENTE cuando la solicitud\n// lleve el contexto de cifrado App = \"Facturacion\".\nexport const keyPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowAppRolDecrypt\",\n      Effect: \"Allow\",\n      Principal: { AWS: \"arn:aws:iam::111122223333:role/AppRol\" },\n      Action: \"kms:Decrypt\",\n      Resource: \"*\",\n    },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de clave de una clave KMS que protege los datos de facturación.\n// Debe permitir kms:Decrypt SOLO al rol AppRol y ÚNICAMENTE cuando la solicitud\n// lleve el contexto de cifrado App = \"Facturacion\".\nexport const keyPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowAppRolDecrypt\",\n      Effect: \"Allow\",\n      Principal: { AWS: \"arn:aws:iam::111122223333:role/AppRol\" },\n      Action: \"kms:Decrypt\",\n      Resource: \"*\",\n      Condition: {\n        StringEquals: { \"kms:EncryptionContext:App\": \"Facturacion\" },\n      },\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.iam.validatePolicy(keyPolicy) y aws.iam.evaluate con una solicitud de descifrado que NO lleve contexto. ¿Qué decisión devuelve?"
+        },
+        {
+          "level": 2,
+          "text": "El contexto de cifrado se comprueba en la Condition de la sentencia, no en el Principal ni en el Resource."
+        },
+        {
+          "level": 3,
+          "text": "Añade a la sentencia un Condition con StringEquals y la clave \"kms:EncryptionContext:App\" igual a \"Facturacion\"."
+        }
+      ],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(keyPolicy), []);"
+          }
+        },
+        {
+          "name": "el rol descifra con el contexto de cifrado correcto",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const req = (ctx) => ({ principal: { arn: \"arn:aws:iam::111122223333:role/AppRol\", accountId: \"111122223333\" }, action: \"kms:Decrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" }, context: ctx });\nconst r = aws.iam.evaluate({ request: req({ \"kms:EncryptionContext:App\": \"Facturacion\" }), resourcePolicy: keyPolicy });\nassert.strictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "sin el contexto de cifrado el rol no descifra",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const req = (ctx) => ({ principal: { arn: \"arn:aws:iam::111122223333:role/AppRol\", accountId: \"111122223333\" }, action: \"kms:Decrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" }, context: ctx });\nconst r = aws.iam.evaluate({ request: req({}), resourcePolicy: keyPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "un valor distinto de contexto de cifrado se deniega",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (ctx) => ({ principal: { arn: \"arn:aws:iam::111122223333:role/AppRol\", accountId: \"111122223333\" }, action: \"kms:Decrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" }, context: ctx });\nconst r = aws.iam.evaluate({ request: req({ \"kms:EncryptionContext:App\": \"Nomina\" }), resourcePolicy: keyPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "otro rol sin contexto no descifra",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = (ctx) => ({ principal: { arn: \"arn:aws:iam::111122223333:role/OtroRol\", accountId: \"111122223333\" }, action: \"kms:Decrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" }, context: ctx });\nconst r = aws.iam.evaluate({ request: req({ \"kms:EncryptionContext:App\": \"Facturacion\" }), resourcePolicy: keyPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u6-3-2-lab-guiado-01",
+      "title": "Una política de clave con contexto de cifrado",
+      "statement": "Una clave KMS protege los datos de facturación y su política de clave aún no está bien escrita. Debe permitir `kms:Decrypt` SOLO al rol `arn:aws:iam::111122223333:role/AppRol` y ÚNICAMENTE cuando la solicitud lleve el contexto de cifrado `App` igual a `Facturacion`; cualquier descifrado sin ese contexto, o con un valor distinto, debe quedar sin acceso (denegación implícita). El código inicial exporta una política sin la condición de contexto, así que el rol descifra aunque no la lleve. Corrígela con ayuda del arnés (`aws.iam.validatePolicy` y `aws.iam.evaluate`) sin cambiar el nombre del valor exportado (`export const keyPolicy = { … }`). Recuerda: la forma de la política (Version, Statement, Sid, Effect, Principal, Action, Resource y Condition con StringEquals) y la clave `kms:EncryptionContext:App` son las que modela el evaluador iam; el arnés no interpreta el identificador de la clave.",
+      "concepts": [
+        "contexto de cifrado",
+        "política de clave",
+        "kms:EncryptionContext"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Política de clave de una clave KMS en la cuenta 111122223333.\n// Debe permitir kms:Encrypt y kms:Decrypt al rol de la cuenta 444455556666.\nexport const keyPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowAnaliticaEncryptDecrypt\",\n      Effect: \"Allow\",\n      Principal: { AWS: \"arn:aws:iam::111122223333:role/AnaliticaRol\" },\n      Action: \"kms:Decrypt\",\n      Resource: \"*\",\n    },\n  ],\n};\n",
+      "solution": {
+        "code": "// Política de clave de una clave KMS en la cuenta 111122223333.\n// Debe permitir kms:Encrypt y kms:Decrypt al rol de la cuenta 444455556666.\nexport const keyPolicy = {\n  Version: \"2012-10-17\",\n  Statement: [\n    {\n      Sid: \"AllowAnaliticaEncryptDecrypt\",\n      Effect: \"Allow\",\n      Principal: { AWS: \"arn:aws:iam::444455556666:role/AnaliticaRol\" },\n      Action: [\"kms:Encrypt\", \"kms:Decrypt\"],\n      Resource: \"*\",\n    },\n  ],\n};\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "la política es válida según el validador",
+          "isHidden": false,
+          "weight": 1,
+          "spec": {
+            "code": "assert.deepStrictEqual(aws.iam.validatePolicy(keyPolicy), []);"
+          }
+        },
+        {
+          "name": "el rol de la otra cuenta descifra con su política de IAM",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const req = { principal: { arn: \"arn:aws:iam::444455556666:role/AnaliticaRol\", accountId: \"444455556666\" }, action: \"kms:Decrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" } };\nconst identity = [{ Version: \"2012-10-17\", Statement: [{ Sid: \"AllowKms\", Effect: \"Allow\", Action: [\"kms:Encrypt\", \"kms:Decrypt\"], Resource: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\" }] }];\nconst r = aws.iam.evaluate({ request: req, identityPolicies: identity, resourcePolicy: keyPolicy });\nassert.strictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "el rol de la otra cuenta también cifra",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = { principal: { arn: \"arn:aws:iam::444455556666:role/AnaliticaRol\", accountId: \"444455556666\" }, action: \"kms:Encrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" } };\nconst identity = [{ Version: \"2012-10-17\", Statement: [{ Sid: \"AllowKms\", Effect: \"Allow\", Action: [\"kms:Encrypt\", \"kms:Decrypt\"], Resource: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\" }] }];\nconst r = aws.iam.evaluate({ request: req, identityPolicies: identity, resourcePolicy: keyPolicy });\nassert.strictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "un rol con el mismo nombre en la cuenta de la clave no entra",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = { principal: { arn: \"arn:aws:iam::111122223333:role/AnaliticaRol\", accountId: \"111122223333\" }, action: \"kms:Decrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" } };\nconst r = aws.iam.evaluate({ request: req, resourcePolicy: keyPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "otro rol de la otra cuenta no descifra",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const req = { principal: { arn: \"arn:aws:iam::444455556666:role/OtroRol\", accountId: \"444455556666\" }, action: \"kms:Decrypt\", resource: { arn: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", accountId: \"111122223333\" } };\nconst identity = [{ Version: \"2012-10-17\", Statement: [{ Sid: \"AllowKms\", Effect: \"Allow\", Action: [\"kms:Encrypt\", \"kms:Decrypt\"], Resource: \"arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\" }] }];\nconst r = aws.iam.evaluate({ request: req, identityPolicies: identity, resourcePolicy: keyPolicy });\nassert.notStrictEqual(r.decision, \"Allow\");"
+          }
+        },
+        {
+          "name": "la política nombra la cuenta 444455556666",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "assert.ok(JSON.stringify(keyPolicy).includes(\"444455556666\"));"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u6-3-2-lab-autonomo-01",
+      "title": "La clave KMS que concede acceso a otra cuenta",
+      "statement": "Una clave KMS de la cuenta `111122223333` protege datos que el rol `arn:aws:iam::444455556666:role/AnaliticaRol` de otra cuenta debe cifrar y descifrar. La política de IAM de ese rol ya permite `kms:Encrypt` y `kms:Decrypt` sobre la clave (el arnés la aporta como `identityPolicies`), pero la política de clave no está bien escrita: nombra el rol en la cuenta equivocada y solo permite `kms:Decrypt`. Corrige la política de clave para que el acceso entre cuentas funcione en ambos sentidos (cifrar y descifrar), sin cambiar el nombre del valor exportado (`export const keyPolicy = { … }`). Recuerda: para el acceso entre cuentas hacen falta las dos mitades —la política de la clave, que nombre al principal de la otra cuenta, y la política de IAM de esa cuenta—; el arnés modela ambas con `identityPolicies` y `resourcePolicy`.",
+      "concepts": [
+        "acceso entre cuentas",
+        "política de clave",
+        "Principal"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": {
+        "mode": "match",
+        "pairs": [
+          {
+            "id": "clave-multi-region",
+            "term": "Clave multi-Región",
+            "definition": "Mismo ID y material en varias Regiones: cifra en una y descifra en otra"
+          },
+          {
+            "id": "clave-primaria",
+            "term": "Clave primaria",
+            "definition": "La única que se replica y donde se habilita la rotación automática"
+          },
+          {
+            "id": "replica",
+            "term": "Réplica",
+            "definition": "Clave independiente con su propia política, grants, alias y estado"
+          },
+          {
+            "id": "politica-de-clave",
+            "term": "Política de clave",
+            "definition": "Política de recurso regional que controla el acceso a una clave"
+          },
+          {
+            "id": "concesion",
+            "term": "Concesión (grant)",
+            "definition": "Permiso temporal que solo permite y se retira sin reescribir políticas"
+          },
+          {
+            "id": "contexto-de-cifrado",
+            "term": "Contexto de cifrado",
+            "definition": "Pares no secretos unidos al cifrado como AAD"
+          },
+          {
+            "id": "almacen-externo",
+            "term": "Almacén de claves externo",
+            "definition": "Custodia HYOK con tu gestor fuera de AWS mediante un proxy"
+          },
+          {
+            "id": "cloudhsm",
+            "term": "CloudHSM",
+            "definition": "HSM dedicados de un solo inquilino en la nube de AWS"
+          }
+        ],
+        "intro": {
+          "summary": "Empareja cada pieza del cifrado con lo que aporta. Si dudas entre dos definiciones, pregúntate de qué lado actúa: el material (multi-Región), el acceso (política y concesión), la condición (contexto) o la custodia (externo o CloudHSM).",
+          "list": {
+            "title": "Los cuatro lados del cifrado a escala",
+            "ordered": true,
+            "items": [
+              "Dónde vive el material: una sola Región o multi-Región",
+              "Quién usa la clave: política de clave y política de IAM",
+              "Qué condición se exige: contexto de cifrado y concesiones",
+              "Quién custodia el material: KMS estándar, externo o CloudHSM"
+            ]
+          }
+        }
+      },
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 6,
+      "type": "MEMORY",
+      "slug": "aws-u6-3-2-memoria-01",
+      "title": "Las piezas del cifrado multi-cuenta y multi-región",
+      "statement": "Empareja cada pieza del cifrado con lo que aporta al diseño de una organización.",
+      "concepts": [
+        "clave multi-Región",
+        "política de clave",
+        "concesión",
+        "contexto de cifrado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Dos claves de una sola Región con el mismo alias en cada Región",
+            "explanation": "Descartada: el alias no comparte material, así que no se descifra en la otra Región."
+          },
+          {
+            "id": "b",
+            "text": "Un conjunto de claves multi-Región con una primaria y una réplica en la otra Región",
+            "explanation": "Es la correcta: mismo material e ID, y se descifra en cualquier Región relacionada."
+          },
+          {
+            "id": "c",
+            "text": "Una clave de una sola Región y una llamada entre Regiones a KMS para descifrar",
+            "explanation": "Descartada: añade la llamada entre Regiones que el enunciado prohíbe."
+          },
+          {
+            "id": "d",
+            "text": "Convertir la clave existente de una sola Región en multi-Región",
+            "explanation": "Descartada: no se puede convertir una clave de una sola Región en multi-Región."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-01",
+      "title": "Descifrar en la Región de respaldo sin llamadas entre Regiones",
+      "statement": "Una aplicación de pagos replica sus objetos cifrados de S3 entre dos Regiones y debe poder descifrarlos en la Región de respaldo si la principal se cae, sin hacer una llamada entre Regiones a KMS ni volver a cifrar los objetos. El equipo quiere además que el material de la clave y su identificador sean los mismos en ambas Regiones, de modo que un mismo texto cifrado se descifre en cualquiera de las dos. ¿Qué elección de claves es la MÁS adecuada?",
+      "concepts": [
+        "clave multi-Región",
+        "recuperación ante desastres"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Adjuntar solo una política de IAM al rol de análisis que permita kms:Decrypt",
+            "explanation": "Descartada: sin permiso en la política de clave, la política de IAM no concede nada."
+          },
+          {
+            "id": "b",
+            "text": "Crear una concesión (grant) y olvidarse de la política de clave",
+            "explanation": "Descartada: toda clave exige su política de clave; la concesión se suma, no sustituye."
+          },
+          {
+            "id": "c",
+            "text": "Permitir al rol en la política de clave y añadir la política de IAM en su cuenta",
+            "explanation": "Es la correcta: las dos mitades deben permitir el acceso entre cuentas."
+          },
+          {
+            "id": "d",
+            "text": "Usar el usuario raíz de la cuenta de datos para descifrar en su nombre",
+            "explanation": "Descartada: el raíz tampoco tiene permiso implícito y rompe el mínimo privilegio."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-02",
+      "title": "Dar acceso a una clave a otra cuenta",
+      "statement": "Un equipo de análisis de otra cuenta de la misma organización necesita usar una clave KMS de la cuenta de datos para descifrar, y la norma exige mínimo privilegio. El equipo recuerda que ninguna identidad de AWS tiene permiso sobre una clave salvo que se lo concedan la política de clave, una política de IAM o una concesión, y quiere conceder el acceso desde la política de la propia clave sin editar usuario por usuario. ¿Qué hay que ajustar PRIMERO para que el acceso entre cuentas funcione?",
+      "concepts": [
+        "política de clave",
+        "acceso entre cuentas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Una concesión (grant) que la función crea y luego retira",
+            "explanation": "Es la correcta: permiso temporal y retirable sin reescribir la política."
+          },
+          {
+            "id": "b",
+            "text": "Añadir kms:GenerateDataKey a la política de clave de forma permanente",
+            "explanation": "Descartada: deja el permiso permanente y obliga a reescribir la política para quitarlo."
+          },
+          {
+            "id": "c",
+            "text": "Ampliar la política de IAM de la función con kms:*",
+            "explanation": "Descartada: abre más permisos de los necesarios y no es temporal."
+          },
+          {
+            "id": "d",
+            "text": "Activar la rotación automática de la clave",
+            "explanation": "Descartada: la rotación no concede ni retira permisos de uso."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-03",
+      "title": "Un permiso temporal que se quita sin reescribir políticas",
+      "statement": "Una función Lambda de aprovisionamiento debe poder llamar a GenerateDataKey sobre una clave KMS únicamente durante cada despliegue, y ese permiso debe poder quitarse al terminar sin reescribir la política de clave ni la política de IAM de la función. El equipo observa que, justo después de crear el permiso, a veces tarda unos segundos en estar disponible en todo KMS. ¿Qué mecanismo es el MÁS adecuado para este permiso temporal?",
+      "concepts": [
+        "concesión",
+        "permiso temporal"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "En el alias de la clave",
+            "explanation": "Descartada: el alias no expresa condiciones de acceso a la clave."
+          },
+          {
+            "id": "b",
+            "text": "En la política de IAM del rol, con aws:SourceArn",
+            "explanation": "Descartada: aws:SourceArn no restringe el contexto de cifrado de la solicitud."
+          },
+          {
+            "id": "c",
+            "text": "En una etiqueta de la clave",
+            "explanation": "Descartada: las etiquetas no condicionan los permisos de descifrado."
+          },
+          {
+            "id": "d",
+            "text": "En la política de clave, con kms:EncryptionContext:App",
+            "explanation": "Es la correcta: condiciona el descifrado al contexto de cifrado exigido."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-04",
+      "title": "Restringir el descifrado por el contexto de cifrado",
+      "statement": "Un servicio de facturación quiere que un rol pueda descifrar con una clave KMS ÚNICAMENTE cuando la solicitud lleve el contexto de cifrado «App» igual a «Facturacion», de modo que un descifrado con otro contexto se deniegue aunque el rol tenga permiso. El contexto no debe guardar datos sensibles porque aparece en claro en los registros de CloudTrail. ¿Dónde debe expresarse esa restricción?",
+      "concepts": [
+        "contexto de cifrado",
+        "condición de política"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Claves multi-Región con material importado",
+            "explanation": "Descartada: el material sigue en KMS y no existe multi-Región en un almacén externo."
+          },
+          {
+            "id": "b",
+            "text": "Un almacén de claves externo (XKS) con claves KMS respaldadas por su gestor",
+            "explanation": "Es la correcta: HYOK deja el material y las operaciones en tu gestor fuera de AWS."
+          },
+          {
+            "id": "c",
+            "text": "Un almacén de claves de CloudHSM dentro de AWS KMS",
+            "explanation": "Descartada: los HSM están en la nube de AWS, no en tu gestor fuera de AWS."
+          },
+          {
+            "id": "d",
+            "text": "La rotación automática de una clave administrada por AWS",
+            "explanation": "Descartada: el material sigue bajo AWS y no cumple la custodia propia."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-05",
+      "title": "Custodia HYOK para una carga regulada",
+      "statement": "Una aseguradora regulada exige que las claves que cifran sus pólizas residan y se usen en su propio gestor de claves fuera de AWS, sin que AWS KMS pueda crear, ver ni borrar ese material. Acepta asumir la operación, la latencia y la disponibilidad de su gestor y de un proxy que traduce las peticiones de KMS. ¿Qué opción es la MÁS adecuada para cumplir la custodia?",
+      "concepts": [
+        "custodia",
+        "almacén de claves externo",
+        "HYOK"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Mantener claves de una sola Región y re-cifrar los datos con una clave de destino al replicar",
+            "explanation": "Es la correcta: conserva la residencia del material y re-cifra en destino."
+          },
+          {
+            "id": "b",
+            "text": "Convertir la clave existente en multi-Región para no re-cifrar",
+            "explanation": "Descartada: no se puede convertir, y además el material quedaría en otra Región."
+          },
+          {
+            "id": "c",
+            "text": "Crear una réplica de la clave en la otra Región",
+            "explanation": "Descartada: la réplica pone el material en otra Región y rompe la residencia."
+          },
+          {
+            "id": "d",
+            "text": "Usar una clave administrada por AWS para la réplica",
+            "explanation": "Descartada: las administradas por AWS son de una sola Región y no resuelven el material."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-06",
+      "title": "Residencia del material frente a recuperación entre Regiones",
+      "statement": "Una empresa debe poder recuperar un bucket en otra Región ante un desastre, pero a la vez tiene una obligación de residencia que le prohíbe que el material de la clave esté disponible fuera de su Región. El equipo ya cifra con una clave de una sola Región y quiere mantener la residencia intacta, sin cambiar esa obligación. ¿Qué es lo MÁS adecuado para recuperarse sin romper la residencia?",
+      "concepts": [
+        "residencia",
+        "clave multi-Región",
+        "re-cifrado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Cada clave multi-Región de un conjunto relacionado comparte el mismo material y el mismo ID, así que cualquier réplica puede descifrar lo que cifró otra",
+            "explanation": "Cumple: por eso son intercambiables dentro del mismo conjunto relacionado."
+          },
+          {
+            "id": "b",
+            "text": "La política de clave y los grants se sincronizan automáticamente de la primaria a las réplicas",
+            "explanation": "No cumple: son propiedades independientes que se gestionan Región por Región."
+          },
+          {
+            "id": "c",
+            "text": "Solo la clave primaria se puede replicar, y la rotación automática solo se habilita en ella",
+            "explanation": "Cumple: es la distinción documentada entre primaria y réplica."
+          },
+          {
+            "id": "d",
+            "text": "Puedes convertir una clave de una sola Región en multi-Región sin volver a cifrar",
+            "explanation": "No cumple: la propiedad multi-Región se fija al crear la clave y no se cambia."
+          },
+          {
+            "id": "e",
+            "text": "Puedes crear claves multi-Región dentro de un almacén de claves personalizado",
+            "explanation": "No cumple: no se admiten claves multi-Región en almacenes personalizados."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-07",
+      "title": "Dos hechos sobre las claves multi-Región",
+      "statement": "Un comité de arquitectura revisa el diseño de claves multi-Región de una organización global antes de aprobar la réplica de una clave entre dos Regiones para su arquitectura activa-activa, y exige que cada afirmación del plan pueda citarse de la documentación oficial. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "clave multi-Región",
+        "réplica",
+        "clave primaria"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Una política de IAM puede conceder acceso a una clave sin que la política de clave lo permita",
+            "explanation": "No cumple: sin permiso en la política de clave, la política de IAM no concede nada."
+          },
+          {
+            "id": "b",
+            "text": "Una concesión solo puede permitir (nunca denegar) acceso a una clave, y se retira sin reescribir políticas",
+            "explanation": "Cumple: es un permiso temporal delegado, no una denegación."
+          },
+          {
+            "id": "c",
+            "text": "Las concesiones se aplican de forma inmediata y sin retraso, como las políticas de IAM",
+            "explanation": "No cumple: el API de KMS es eventualmente consistente para las concesiones."
+          },
+          {
+            "id": "d",
+            "text": "Cada clave KMS funciona sin política de clave si tiene una política de IAM",
+            "explanation": "No cumple: toda clave KMS debe tener su política de clave."
+          },
+          {
+            "id": "e",
+            "text": "El contexto de cifrado puede usarse como restricción en una concesión y como condición en una política",
+            "explanation": "Cumple: ambas vías condicionan el uso de la clave."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 2,
+        "task": "2.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-3-2-quiz-08",
+      "title": "Dos hechos sobre concesiones y políticas de clave",
+      "statement": "Un arquitecto debe documentar cómo conviven la política de clave, la política de IAM y las concesiones a la hora de autorizar el uso de una clave KMS en una organización multi-cuenta, antes de que el comité de arquitectura apruebe el esquema de permisos. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "concesión",
+        "política de clave",
+        "contexto de cifrado"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C10",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u6-3-2-reflexion-01",
+      "title": "Reflexión (ADR): recuperación entre Regiones frente a residencia y custodia de claves",
+      "statement": "Elige un sistema con datos cifrados en una organización multi-cuenta y escribe un registro de decisión de arquitectura (ADR) breve, en 6 a 8 líneas. El conflicto de requisitos es este: recuperación entre Regiones (descifrar en una Región de respaldo sin re-cifrar, con claves multi-Región) frente a residencia o custodia del material (que el material de la clave no salga de una Región o quede en tu propio gestor).\n\n1) Contexto y decisión: qué datos proteges, si eliges claves multi-Región o claves de una sola Región por Región, y qué haces al replicar (re-cifrar bajo una clave de destino, o no replicar el material).\n\n2) Alternativa descartada: la opción que parecía válida (por ejemplo, una clave multi-Región en un sistema con residencia, o un almacén externo en uno que prioriza la disponibilidad) y la restricción que incumplía.\n\n3) Compensación explícita: qué cedes a cambio de lo que ganas (por ejemplo, renunciar al descifrado directo en otra Región y pagar un re-cifrado a cambio de la residencia; o asumir la operación de un gestor externo a cambio de la custodia HYOK).\n\n4) Consecuencias y riesgo: qué tendrá que vigilar tu equipo (dónde vive el material, qué clave usa cada Región, el RTO de la recuperación, la consistencia eventual de las concesiones, qué contexto de cifrado se exige) y qué métrica o prueba te avisaría de que la decisión deja de ser válida.\n\n5) Evidencia: qué página oficial usarías para comprobar los límites citados (multi-Región, política de clave, concesiones, contexto de cifrado o almacén externo).\n\nNo hay una única respuesta correcta: cuenta que el ADR nombre las dos fuerzas en conflicto, la compensación aceptada y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "ADR",
+        "clave multi-Región",
+        "residencia",
+        "custodia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/kms/latest/developerguide/multi-region-keys-overview.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/keystore-external.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain2.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03.html"
+      ],
+      "order": 19
+    }
+  ]
+}
