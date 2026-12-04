@@ -1,0 +1,1358 @@
+{
+  "code": "AWS-U6.5.4",
+  "lessons": [
+    {
+      "slug": "aws-u6-5-4-dr-multirregion-drs-aurora-global-tablas-globales-arc",
+      "title": "DR multirregión a escala: Elastic Disaster Recovery, Aurora Global, tablas globales y Application Recovery Controller",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-dr-opciones-de-recuperacion-en-la-nube",
+          "order": 0,
+          "note": "Estrategias de recuperación: copia y restauración, luz piloto, espera templada y multi-sitio; plano de datos y de control."
+        },
+        {
+          "resourceSlug": "aws-drs-servicio-de-recuperacion-ante-desastres",
+          "order": 1,
+          "note": "Elastic Disaster Recovery: replicación continua, área provisional, RPO de segundos y RTO de minutos."
+        },
+        {
+          "resourceSlug": "aws-drs-recuperacion-y-conmutacion-inversa",
+          "order": 2,
+          "note": "Recuperación y conmutación inversa con Elastic Disaster Recovery."
+        },
+        {
+          "resourceSlug": "aws-aurora-global-database",
+          "order": 3,
+          "note": "Aurora Global Database: clúster primario y secundarios de solo lectura en otras Regiones."
+        },
+        {
+          "resourceSlug": "aws-aurora-global-transicion-y-conmutacion",
+          "order": 4,
+          "note": "Transición (RPO cero) y conmutación por error (RPO distinto de cero) en una base global de Aurora."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-tablas-globales-multiactivas",
+          "order": 5,
+          "note": "Tablas globales: réplicas con lectura y escritura, MREC y MRSC, el modo no cambia tras crearla."
+        },
+        {
+          "resourceSlug": "aws-dynamodb-tablas-globales-como-funcionan",
+          "order": 6,
+          "note": "Tablas globales: modos MREC y MRSC, testigo, conflictos y RPO."
+        },
+        {
+          "resourceSlug": "aws-arc-que-es",
+          "order": 7,
+          "note": "ARC: recuperación multirregional con cambio de región, control de enrutamiento y comprobación de preparación."
+        },
+        {
+          "resourceSlug": "aws-arc-control-de-enrutamiento",
+          "order": 8,
+          "note": "Controles de enrutamiento: conmutadores de encendido y apagado sobre Route 53 y reglas de seguridad."
+        },
+        {
+          "resourceSlug": "aws-arc-verificacion-de-preparacion",
+          "order": 9,
+          "note": "Verificación de preparación: cuotas, capacidad y enrutamiento de la réplica; no es un disparador."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-dominio-4",
+          "order": 10,
+          "note": "Guía de SAP-C03, dominio 4: tareas 4.2 y 4.3 y sus habilidades."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-guia-de-examen",
+          "order": 11,
+          "note": "Guía de SAP-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Un plan de recuperación ante desastres entre Regiones parte de dos números que fija el negocio: el RTO (cuánto tiempo puede estar caído el servicio) y el RPO (cuántos datos, medidos en tiempo, se pueden perder). Cuanto más pequeños son, más recursos hay que mantener ya encendidos y replicados en la otra Región, y más cuesta operarlos y ensayarlos. Un arquitecto profesional elige una de las cuatro estrategias (copia de seguridad y restauración, luz piloto, espera templada o multi-sitio activo-activo), decide con qué servicio se mueve cada capa (servidores, base relacional, base clave-valor) y define quién y cómo ordena la conmutación. En el examen SAP-C03, dominio 4, tareas 4.2 (diseñar arquitecturas de recuperación ante desastres) y 4.3 (continuidad y resiliencia), cada enunciado fija un RTO, un RPO, un presupuesto y un nivel de control, y cada opción incumple al menos uno. Los datos de abajo salen de las páginas oficiales de AWS leídas el 2026-12-04; antes de usarlos fuera del estudio, vuelve a comprobarlos allí, sobre todo la disponibilidad de cada función."
+        },
+        {
+          "type": "list",
+          "title": "Las piezas frente a frente",
+          "items": [
+            "Copia de seguridad y restauración: la más barata y simple; el RPO lo marca la frecuencia de la copia y hay que volver a desplegar infraestructura y código en la Región de recuperación.",
+            "Luz piloto: los datos se replican de forma continua y los servidores de aplicación existen pero apagados; al conmutar hay que encenderlos y escalarlos.",
+            "Espera templada: una copia reducida pero funcional en la otra Región atiende tráfico de inmediato a capacidad reducida y se amplía al conmutar.",
+            "Multi-sitio activo-activo: la carga corre en varias Regiones a la vez; no hay conmutación propiamente dicha, pero es lo más costoso y complejo de operar.",
+            "Elastic Disaster Recovery (DRS): replicación continua de servidores a un área de almacenamiento provisional con cómputo mínimo; recupera en minutos desde el estado más reciente o un punto anterior.",
+            "Aurora Global Database: transición planificada (RPO cero) o conmutación por error no planificada (RPO de segundos); el RTO se mide en minutos.",
+            "Tablas globales de DynamoDB: cualquier réplica lee y escribe; MREC (asíncrona, por defecto) o MRSC (síncrona, RPO cero); el modo no se cambia tras crear la tabla.",
+            "ARC: controles de enrutamiento (conmutadores sobre Route 53 con reglas de seguridad), cambio de región (planes de recuperación) y comprobación de preparación."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Las cuatro estrategias: qué se paga por reducir el RTO y el RPO",
+          "text": "El documento de opciones de recuperación ordena las estrategias de menor a mayor costo y complejidad. Con copia de seguridad y restauración, además de los datos hay que volver a desplegar infraestructura, configuración y código; hacerlo con infraestructura como código evita errores y acorta el RTO, y AWS Backup permite copiar las copias entre Regiones y cuentas. La luz piloto mantiene los datos activos y los servidores listos pero apagados. La espera templada mantiene una versión reducida ya funcional, y el multi-sitio ejecuta la carga completa en más de una Región. El documento recuerda que, si el desastre se limita a perder un centro de datos físico, puede bastar con copia y restauración, y que solo si el desastre se define como la pérdida de una Región o lo exige una norma conviene luz piloto, espera templada o multi-sitio. Añade dos matices de examen: la replicación continua no protege por sí sola de la corrupción de datos (hacen falta versionado o recuperación a un punto en el tiempo) y en un multi-sitio las pruebas se centran en cómo reacciona la carga a perder una Región, porque ya no existe una conmutación."
+        },
+        {
+          "type": "paragraph",
+          "title": "Elastic Disaster Recovery: servidores replicados con coste de espera mínimo",
+          "text": "AWS Elastic Disaster Recovery replica de forma continua, a nivel de bloque, los servidores de origen (locales, de otra nube o de otra Región de AWS) hacia una subred de área de almacenamiento provisional de tu cuenta, en la Región que elijas. Ese diseño reduce el costo porque usa almacenamiento económico y el mínimo de cómputo mientras dura la replicación. Al recuperar, lanza instancias en la Región de destino en cuestión de minutos, con el estado más reciente o con un punto anterior, y convierte los servidores para que arranquen de forma nativa en AWS. Se ensaya con simulacros que no interrumpen el origen y, cuando el problema se resuelve, se puede replicar de vuelta y hacer la conmutación inversa. AWS describe valores de RPO de segundos y de RTO de minutos, y el documento de opciones sitúa a DRS en la familia de luz piloto."
+        },
+        {
+          "type": "paragraph",
+          "title": "Aurora Global Database: transición frente a conmutación por error",
+          "text": "Una base global de Aurora tiene un clúster primario y clústeres secundarios en otras Regiones, y su continuidad se mide con un RTO del orden de minutos y un RPO normalmente de segundos, que es el retraso de la replicación asíncrona. Hay dos operaciones que se eligen según el tipo de evento. La transición (antes llamada conmutación por error planificada administrada) es para situaciones controladas, como el mantenimiento o la rotación regional que exigen algunos reguladores: sincroniza los secundarios con el primario antes de cambiar y el RPO es cero. La conmutación por error es para una interrupción imprevista: promociona un secundario y su RPO es distinto de cero, según el retraso en ese instante. En Aurora PostgreSQL el parámetro rds.global_db_rpo fija y vigila un límite de RPO, a costa de poder afectar al procesamiento de transacciones del escritor. Un clúster secundario sin instancias necesita que se le añada una antes de cualquiera de las dos operaciones."
+        },
+        {
+          "type": "paragraph",
+          "title": "Tablas globales de DynamoDB: la coherencia se decide al crearlas",
+          "text": "Cualquier réplica de una tabla global acepta lecturas y escrituras, y las aplicaciones pueden alcanzar un RPO bajo o nulo moviendo el tráfico a otra Región. Al crearla se elige el modo: MREC (coherencia final multirregión, el predeterminado, con replicación asíncrona y resolución de conflictos por última escritura) o MRSC (coherencia alta multirregión, síncrona, RPO cero y lecturas fuertes en cualquier réplica, con tres Regiones en total y mayor latencia). Una tabla no puede mezclar réplicas de modos distintos y el modo no se cambia después de crearla, así que pasar de MREC a MRSC significa crear otra tabla y migrar los datos. MRSC solo admite la configuración de una misma cuenta. La elección es la misma compensación de todo el módulo: más garantía de datos a cambio de latencia y de una dependencia de más Regiones."
+        },
+        {
+          "type": "paragraph",
+          "title": "Application Recovery Controller: quién ordena la conmutación y cómo",
+          "text": "ARC reúne tres capacidades para la recuperación multirregional. Los controles de enrutamiento son conmutadores de encendido y apagado, integrados con un tipo especial de comprobación de estado de Route 53, que mueven el tráfico de una réplica regional a otra; cada clúster de ARC es un plano de datos con puntos de enlace en cinco Regiones y se recomienda accionarlos con la API o la CLI. Las reglas de seguridad imponen barreras, por ejemplo que solo una réplica, activa o en espera, esté habilitada. El cambio de región organiza planes de recuperación para recursos de varias cuentas. La verificación de preparación vigila cuotas, capacidad y políticas de enrutamiento para avisar cuando la réplica deja de coincidir con la de producción, pero la documentación advierte que no debe usarse para saber si producción está sana ni como desencadenante principal de la conmutación, y que ya no está disponible para clientes nuevos. El documento de opciones añade dos reglas de diseño: la conmutación debe apoyarse solo en operaciones del plano de datos, que tienen objetivos de disponibilidad más altos que el plano de control, y la conmutación iniciada por una persona suele preferirse a la automática por el coste de una falsa alarma."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: plataforma de pagos que debe sobrevivir a la pérdida de una Región",
+          "text": "Una plataforma de pagos exige RTO de 5 minutos, RPO de segundos, atender tráfico nada más conmutar y un presupuesto que no permite duplicar la flota. Paso 1: un RTO de 5 minutos descarta copia y restauración y luz piloto, que primero deben encender o redesplegar; el presupuesto descarta multi-sitio; queda la espera templada. Paso 2: el libro mayor es relacional, así que se usa Aurora Global Database con una conmutación por error preparada (RPO de segundos) y transiciones trimestrales para ensayar; si no se admite perder ni una confirmación, se evalúa MRSC o Aurora DSQL a cambio de latencia. Paso 3: las sesiones, de tipo clave-valor, van a una tabla global en MREC porque toleran segundos. Paso 4: el tráfico se mueve con controles de enrutamiento de ARC y una regla que deja habilitada una sola Región, con la orden dada por una persona y solo con operaciones del plano de datos; la comprobación de preparación avisa de cuotas distintas, pero no dispara nada. Compensación aceptada: pagar una flota reducida siempre encendida y asumir un RPO de segundos a cambio de un RTO de minutos y de no duplicar el costo."
+        },
+        {
+          "type": "code",
+          "title": "Un runbook de conmutación expresado como datos, con la orden humana y las barreras de ARC (nombres ficticios)",
+          "language": "typescript",
+          "code": "export const runbook = {\n  estrategia: \"espera-templada\",\n  objetivos: { rtoMinutos: 5, rpoSegundos: 10 },\n  datos: {\n    libroMayor: { servicio: \"aurora-global\", ensayo: \"transicion\", desastre: \"conmutacion-por-error\" },\n    sesiones: { servicio: \"dynamodb-tabla-global\", modo: \"MREC\" },\n  },\n  conmutacion: {\n    controles: [\"region-a\", \"region-b\"],\n    reglaSeguridad: \"una-sola-region-habilitada\",\n    operaciones: \"solo-plano-de-datos\",\n    disparador: \"orden-de-una-persona\",\n  },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Elegir la estrategia de DR y la forma de conmutar según RTO, RPO y presupuesto",
+          "code": "flowchart TD\n  A[\"RTO y RPO fijados por el negocio\"] --> B{\"RTO de minutos y servir tráfico al conmutar\"}\n  B -->|\"No, horas\"| C[\"Copia y restauración, o luz piloto si hay que acortar\"]\n  B -->|\"Si\"| D{\"Presupuesto para duplicar la flota\"}\n  D -->|\"No\"| E[\"Espera templada\"]\n  D -->|\"Si\"| F[\"Multi-sitio activo-activo\"]\n  E --> G[\"Conmutar con controles de enrutamiento de ARC y plano de datos\"]\n  F --> G"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: la comprobación de preparación de ARC no es el disparador de la conmutación",
+          "text": "El enunciado pide detectar pronto que la réplica de reserva ya no coincide con producción. Una opción propone usar el estado de la comprobación de preparación como desencadenante automático de la conmutación, y suena a automatización completa. Comprueba el alcance: la guía dice que sirve para auditar cuotas, capacidad y enrutamiento de las réplicas y que no debe usarse para saber si producción está sana ni como desencadenante principal; la orden de conmutar sale de un control de enrutamiento."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: elegir multi-sitio porque el RTO es corto",
+          "text": "Causa: asumir que un RTO de minutos obliga a ejecutar la carga completa en dos Regiones. Consecuencia: se paga y se opera el doble de infraestructura cuando una espera templada ya cumplía el RTO y el presupuesto. Solución: compara el RTO con el tiempo que tarda cada estrategia en servir tráfico y elige la más barata que lo cumple."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: confundir la transición con la conmutación por error de Aurora",
+          "text": "Causa: tratar ambas operaciones como la misma promoción de un secundario. Consecuencia: se ensaya con conmutación por error y se pierden datos, o se espera RPO cero en un desastre real, donde el retraso de réplica sí cuenta. Solución: usa la transición en situaciones planificadas y sanas (RPO cero) y la conmutación por error ante una interrupción imprevista (RPO de segundos)."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 3: pensar que se puede subir una tabla global de MREC a MRSC más tarde",
+          "text": "Causa: suponer que el modo de coherencia es un ajuste editable como la capacidad. Consecuencia: llega la exigencia de RPO cero y no hay forma de cambiar el modo ni de mezclar réplicas de modos distintos. Solución: decide el modo antes de crear la tabla; si ya existe en MREC, crea una tabla nueva en MRSC y migra los datos."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 4: automatizar la conmutación entera sin pensar en las falsas alarmas",
+          "text": "Causa: dejar que un chequeo de estado o una alarma ordene el cambio de Región sin revisión. Consecuencia: una falsa alarma provoca una pérdida de disponibilidad y de datos innecesaria, porque el tiempo y el punto de recuperación nunca son cero. Solución: automatiza los pasos del runbook, pero deja la decisión de conmutar a una persona y limita la acción con una regla de seguridad."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Elegir entre copia y restauración, luz piloto, espera templada y multi-sitio según RTO, RPO y presupuesto, usar Elastic Disaster Recovery, Aurora Global Database y las tablas globales según su garantía de datos, y diseñar la conmutación con Application Recovery Controller, defendiendo por escrito la compensación aceptada. Esta unidad prepara el examen SAP-C03, dominio 4. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la decisión, el dato del enunciado que la determina y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la restricción del enunciado que lo justifica. Explica con tus palabras el diagrama «Elegir la estrategia de DR y la forma de conmutar según RTO, RPO y presupuesto». Después responde: ¿por qué la comprobación de preparación no puede ser el disparador de la conmutación?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «La estrategia de DR que siempre elige duplicar la flota»: hoy decide solo por el RTO y nunca tiene en cuenta el presupuesto. Usa las pistas por niveles solo si te atascas. Criterio de paso: las pruebas visibles pasan y conservas la firma."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve «La operación de Aurora global que ignora lo planificado y el secundario sin cabeza». Decide cuándo corresponde transición y cuándo conmutación por error, qué RPO esperar y qué paso previo exige un secundario sin instancias. Criterio de paso: las pruebas pasan y justificas cada regla con la página de Aurora."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Un asistente redactó un plan de DR multirregión con supuestos falsos. Audítalo en «Auditar un plan de DR multirregión generado por IA»: marca solo los defectos reales y decide si se acepta, se corrige o se descarta. Contrasta cada afirmación con las páginas oficiales."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué cambia entre luz piloto y espera templada, qué RPO tienen la transición y la conmutación por error de Aurora, qué modo de tabla global da RPO cero y por qué no se cambia después, y qué papel tiene y no tiene la comprobación de preparación de ARC. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y el calificador de cada una. Criterio de paso: tres de cuatro respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: el RTO baja de 5 minutos a 30 segundos y el RPO exigido pasa de segundos a cero, con presupuesto ilimitado. Decide qué cambia (estrategia, modo de la tabla global, operación de Aurora o Aurora DSQL, quién ordena la conmutación) y qué pierdes. Pregunta de cierre: un compañero propone automatizar la conmutación por completo con las comprobaciones de estado; ¿qué ganas, qué pierdes y cuándo lo aceptas en tu ADR?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "De menor a mayor costo y complejidad: copia y restauración (el RPO lo marca la frecuencia de la copia y hay que redesplegar), luz piloto (datos replicados y servidores apagados), espera templada (copia reducida funcional que atiende tráfico de inmediato) y multi-sitio activo-activo (carga completa en varias Regiones). Menor RTO y RPO exigen más recursos encendidos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-5-4-tarjeta-01",
+      "title": "Tarjeta: las cuatro estrategias de DR",
+      "statement": "¿Qué distingue a las cuatro estrategias de DR y qué se paga por acortar el RTO?",
+      "concepts": [
+        "copia y restauración",
+        "luz piloto",
+        "espera templada",
+        "multi-sitio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Replica de forma continua, a nivel de bloque, servidores locales, de otra nube o de otra Región a un área provisional de tu cuenta con almacenamiento económico y cómputo mínimo. Al recuperar lanza instancias en minutos, con el estado más reciente o un punto anterior. Admite simulacros sin interrupción y conmutación inversa; AWS habla de RPO de segundos y RTO de minutos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-5-4-tarjeta-02",
+      "title": "Tarjeta: Elastic Disaster Recovery",
+      "statement": "¿Cómo protege Elastic Disaster Recovery a un servidor y qué recuperación ofrece?",
+      "concepts": [
+        "Elastic Disaster Recovery",
+        "área provisional"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "La transición es para situaciones controladas (mantenimiento, rotación regional) con todo sano: sincroniza los secundarios antes de cambiar y el RPO es cero. La conmutación por error es para una interrupción imprevista: promociona un secundario y el RPO es distinto de cero (normalmente segundos). El RTO ronda los minutos. Un secundario sin instancias necesita una antes de ambas."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-5-4-tarjeta-03",
+      "title": "Tarjeta: transición y conmutación por error de Aurora",
+      "statement": "¿Cuándo se usa la transición y cuándo la conmutación por error en una base global de Aurora?",
+      "concepts": [
+        "transición",
+        "conmutación por error",
+        "RPO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Todas las réplicas leen y escriben. MREC (predeterminado) replica de forma asíncrona, con RPO de segundos; MRSC replica de forma síncrona, con RPO cero y lecturas fuertes, a cambio de más latencia y tres Regiones. Una tabla no mezcla modos y el modo no se cambia tras crearla: de MREC a MRSC hay que crear otra tabla y migrar los datos."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-5-4-tarjeta-04",
+      "title": "Tarjeta: tablas globales y recuperación entre Regiones",
+      "statement": "¿Qué garantiza cada modo de una tabla global y qué no se puede cambiar?",
+      "concepts": [
+        "MREC",
+        "MRSC",
+        "modo de coherencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Es un conmutador de encendido y apagado integrado con una comprobación de estado de Route 53 que mueve el tráfico entre réplicas regionales. El clúster de ARC es un plano de datos con puntos de enlace en cinco Regiones, accionable con la API o la CLI. Las reglas de seguridad imponen barreras, como habilitar una sola réplica. El plano de datos es más disponible que el de control."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-5-4-tarjeta-05",
+      "title": "Tarjeta: controles de enrutamiento de ARC",
+      "statement": "¿Qué es un control de enrutamiento de ARC y por qué se prefiere a editar DNS durante un desastre?",
+      "concepts": [
+        "control de enrutamiento",
+        "regla de seguridad",
+        "plano de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Vigila cuotas, capacidad y políticas de enrutamiento de las réplicas para avisar de cambios que impedirían conmutar. No indica si producción está sana ni debe ser el desencadenante principal de la conmutación; además ya no está disponible para clientes nuevos. El cambio de región, en cambio, organiza planes de recuperación de recursos de varias cuentas entre Regiones."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-5-4-tarjeta-06",
+      "title": "Tarjeta: preparación y cambio de región en ARC",
+      "statement": "¿Qué hace la comprobación de preparación de ARC y qué no debe hacerse con ella?",
+      "concepts": [
+        "comprobación de preparación",
+        "cambio de región"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Elige la estrategia de DR según el RTO y el presupuesto.\n// Convención del ejercicio: RTO hasta 5 minutos exige servir tráfico al conmutar; hasta 60 minutos, luz piloto.\nexport interface Requisitos {\n  rtoMinutos: number;\n  presupuestoDuplicar: boolean;\n}\nexport type Estrategia = \"copia-y-restauracion\" | \"pilot-light\" | \"warm-standby\" | \"multi-site\";\n\nexport function elegirEstrategia(r: Requisitos): Estrategia {\n  if (r.rtoMinutos <= 5) return \"multi-site\";\n  if (r.rtoMinutos <= 60) return \"warm-standby\";\n  return \"pilot-light\";\n}\n",
+      "solution": {
+        "code": "// Elige la estrategia de DR según el RTO y el presupuesto.\n// Convención del ejercicio: RTO hasta 5 minutos exige servir tráfico al conmutar; hasta 60 minutos, luz piloto.\nexport interface Requisitos {\n  rtoMinutos: number;\n  presupuestoDuplicar: boolean;\n}\nexport type Estrategia = \"copia-y-restauracion\" | \"pilot-light\" | \"warm-standby\" | \"multi-site\";\n\nexport function elegirEstrategia(r: Requisitos): Estrategia {\n  if (r.rtoMinutos <= 5) {\n    return r.presupuestoDuplicar ? \"multi-site\" : \"warm-standby\";\n  }\n  if (r.rtoMinutos <= 60) return \"pilot-light\";\n  return \"copia-y-restauracion\";\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Prueba un RTO de 5 minutos con presupuestoDuplicar en false. ¿Qué devuelve hoy? ¿Y con un RTO de 480 minutos?"
+        },
+        {
+          "level": 2,
+          "text": "El presupuesto solo decide en el tramo de 5 minutos o menos; para el resto manda el RTO: hasta 60 minutos, luz piloto, y por encima, copia y restauración."
+        },
+        {
+          "level": 3,
+          "text": "Si rtoMinutos <= 5 devuelve multi-site cuando presupuestoDuplicar es true y warm-standby si no; si rtoMinutos <= 60 devuelve pilot-light; en otro caso, copia-y-restauracion."
+        }
+      ],
+      "tests": [
+        {
+          "name": "un RTO de 5 minutos sin presupuesto para duplicar elige espera templada",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(elegirEstrategia({ rtoMinutos: 5, presupuestoDuplicar: false }), \"warm-standby\");"
+          }
+        },
+        {
+          "name": "un RTO de ocho horas se resuelve con copia y restauración",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.strictEqual(elegirEstrategia({ rtoMinutos: 480, presupuestoDuplicar: false }), \"copia-y-restauracion\");"
+          }
+        },
+        {
+          "name": "con presupuesto para duplicar y un RTO de 5 minutos se elige multi-sitio",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(elegirEstrategia({ rtoMinutos: 5, presupuestoDuplicar: true }), \"multi-site\");"
+          }
+        },
+        {
+          "name": "los límites de 30 y 60 minutos son luz piloto y 61 minutos ya es copia y restauración",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.strictEqual(elegirEstrategia({ rtoMinutos: 30, presupuestoDuplicar: true }), \"pilot-light\");\nassert.strictEqual(elegirEstrategia({ rtoMinutos: 60, presupuestoDuplicar: false }), \"pilot-light\");\nassert.strictEqual(elegirEstrategia({ rtoMinutos: 61, presupuestoDuplicar: false }), \"copia-y-restauracion\");"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u6-5-4-debug-01",
+      "title": "La estrategia de DR que siempre elige duplicar la flota",
+      "statement": "La función `elegirEstrategia` decide la estrategia de recuperación ante desastres entre Regiones. Convención de este ejercicio (los valores reales salen de cada negocio): con un RTO de hasta 5 minutos hay que atender tráfico al conmutar, y se elige `multi-site` solo si el presupuesto permite duplicar la flota y `warm-standby` si no; con un RTO de hasta 60 minutos se elige `pilot-light`; con un RTO mayor, `copia-y-restauracion`. Hoy elige multi-site sin mirar el presupuesto y se equivoca en los tramos siguientes. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "estrategias de DR",
+        "RTO",
+        "costo y complejidad"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain4.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Elige la operación de una base global de Aurora ante un evento.\n// transicion: planificada y con todo sano, RPO cero.\n// conmutacion-por-error: interrupción imprevista, RPO de segundos (distinto de cero).\n// Un secundario sin instancias necesita añadir una antes de cualquiera de las dos.\nexport interface Evento {\n  planificada: boolean;\n  secundarioSinInstancia: boolean;\n}\nexport interface Plan {\n  operacion: \"transicion\" | \"conmutacion-por-error\";\n  rpo: \"cero\" | \"segundos\";\n  pasosPrevios: string[];\n}\n\nexport function planConmutacion(e: Evento): Plan {\n  return { operacion: \"conmutacion-por-error\", rpo: \"cero\", pasosPrevios: [] };\n}\n",
+      "solution": {
+        "code": "// Elige la operación de una base global de Aurora ante un evento.\n// transicion: planificada y con todo sano, RPO cero.\n// conmutacion-por-error: interrupción imprevista, RPO de segundos (distinto de cero).\n// Un secundario sin instancias necesita añadir una antes de cualquiera de las dos.\nexport interface Evento {\n  planificada: boolean;\n  secundarioSinInstancia: boolean;\n}\nexport interface Plan {\n  operacion: \"transicion\" | \"conmutacion-por-error\";\n  rpo: \"cero\" | \"segundos\";\n  pasosPrevios: string[];\n}\n\nexport function planConmutacion(e: Evento): Plan {\n  const pasosPrevios = e.secundarioSinInstancia ? [\"agregar-instancia\"] : [];\n  if (e.planificada) {\n    return { operacion: \"transicion\", rpo: \"cero\", pasosPrevios };\n  }\n  return { operacion: \"conmutacion-por-error\", rpo: \"segundos\", pasosPrevios };\n}\n"
+      },
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "un evento planificado usa la transición con RPO cero",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(planConmutacion({ planificada: true, secundarioSinInstancia: false }), { operacion: \"transicion\", rpo: \"cero\", pasosPrevios: [] });"
+          }
+        },
+        {
+          "name": "una interrupción imprevista usa la conmutación por error con RPO de segundos",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "assert.deepStrictEqual(planConmutacion({ planificada: false, secundarioSinInstancia: false }), { operacion: \"conmutacion-por-error\", rpo: \"segundos\", pasosPrevios: [] });"
+          }
+        },
+        {
+          "name": "un secundario sin instancias exige añadir una antes de la transición",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(planConmutacion({ planificada: true, secundarioSinInstancia: true }).pasosPrevios, [\"agregar-instancia\"]);"
+          }
+        },
+        {
+          "name": "un secundario sin instancias exige añadir una antes de la conmutación por error",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "assert.deepStrictEqual(planConmutacion({ planificada: false, secundarioSinInstancia: true }).pasosPrevios, [\"agregar-instancia\"]);"
+          }
+        },
+        {
+          "name": "el RPO nunca es cero fuera de lo planificado",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "for (const sinInstancia of [true, false]) {\n  assert.notStrictEqual(planConmutacion({ planificada: false, secundarioSinInstancia: sinInstancia }).rpo, \"cero\");\n}"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 2,
+      "estimatedMin": 15,
+      "type": "DEBUG",
+      "slug": "aws-u6-5-4-debug-02",
+      "title": "La operación de Aurora global que ignora lo planificado y el secundario sin cabeza",
+      "statement": "La función `planConmutacion` devuelve el plan de una base global de Aurora. Reglas: si el evento es planificado se usa `transicion` con RPO `cero`; si es una interrupción imprevista se usa `conmutacion-por-error` con RPO `segundos` (distinto de cero); y si el clúster secundario no tiene instancias, `pasosPrevios` debe ser `[\"agregar-instancia\"]` en ambos casos y `[]` si ya las tiene. Hoy devuelve siempre lo mismo. Corrígela sin cambiar su firma ni los tipos.",
+      "concepts": [
+        "transición",
+        "conmutación por error",
+        "secundario sin cabeza"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": {
+        "artifact": {
+          "language": "text",
+          "content": "# plan-dr-multirregion.txt (borrador generado por un asistente de IA)\nSistema: plataforma de pagos en dos Regiones | RTO de 5 minutos, RPO de segundos\nEstrategia: espera templada en la Región de recuperación, sin duplicar la flota completa\nLa comprobación de preparación de ARC será el disparador principal de la conmutación automática\nLos servidores heredados se replican con Elastic Disaster Recovery a un área provisional con cómputo mínimo\nLa conmutación por error de Aurora Global Database tiene RPO cero porque la replicación es síncrona\nLa rotación trimestral de Región se ensaya con la transición de la base global de Aurora\nLa tabla global de DynamoDB nace en MREC y pasará a MRSC cuando el RPO deba ser cero\nUna regla de seguridad de ARC deja habilitada una sola Región a la vez\nLa conmutación se ejecuta solo con operaciones del plano de datos y la orden la da una persona"
+        },
+        "findings": [
+          {
+            "id": "f1",
+            "lines": [
+              3,
+              3
+            ],
+            "label": "Espera templada sin duplicar la flota",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la espera templada atiende tráfico de inmediato a capacidad reducida y cuesta menos que un multi-sitio completo."
+          },
+          {
+            "id": "f2",
+            "lines": [
+              4,
+              4
+            ],
+            "label": "Preparación como disparador principal",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la guía de ARC advierte que la comprobación de preparación no debe ser el desencadenante principal de la conmutación ni indicar la salud de producción."
+          },
+          {
+            "id": "f3",
+            "lines": [
+              5,
+              5
+            ],
+            "label": "Elastic Disaster Recovery con área provisional",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: replica de forma continua a un área provisional con almacenamiento económico y el mínimo de cómputo."
+          },
+          {
+            "id": "f4",
+            "lines": [
+              6,
+              6
+            ],
+            "label": "Conmutación por error con RPO cero",
+            "isDefect": true,
+            "severity": "high",
+            "explanation": "Es un error: la replicación es asíncrona y la conmutación por error tiene un RPO distinto de cero, normalmente de segundos; el RPO cero es de la transición."
+          },
+          {
+            "id": "f5",
+            "lines": [
+              7,
+              7
+            ],
+            "label": "Transición para rotar la Región",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: la transición sirve para la rotación regional planificada y deja el RPO en cero."
+          },
+          {
+            "id": "f6",
+            "lines": [
+              8,
+              8
+            ],
+            "label": "De MREC a MRSC más adelante",
+            "isDefect": true,
+            "severity": "medium",
+            "explanation": "Es un error: el modo de coherencia de una tabla global no se cambia tras crearla; habría que crear una tabla nueva en MRSC y migrar."
+          },
+          {
+            "id": "f7",
+            "lines": [
+              9,
+              9
+            ],
+            "label": "Regla de seguridad con una sola Región",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: las reglas de seguridad pueden imponer que solo una réplica esté habilitada y en uso."
+          },
+          {
+            "id": "f8",
+            "lines": [
+              10,
+              10
+            ],
+            "label": "Plano de datos y orden humana",
+            "isDefect": false,
+            "severity": null,
+            "explanation": "Es correcto: el plano de datos tiene objetivos de disponibilidad más altos y la conmutación iniciada por una persona evita pagar las falsas alarmas."
+          }
+        ],
+        "verdict": "fix"
+      },
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 3,
+      "estimatedMin": 15,
+      "type": "AUDIT",
+      "slug": "aws-u6-5-4-auditoria-01",
+      "title": "Auditar un plan de DR multirregión generado por IA",
+      "statement": "Un asistente de IA redactó este plan de DR multirregión para una plataforma de pagos. Audítalo contra las páginas oficiales de ARC, Aurora Global Database y las tablas globales de DynamoDB: marca los defectos reales (la comprobación de preparación como disparador, el RPO cero de la conmutación por error, el cambio posterior de modo de la tabla global), deja sin marcar lo correcto aunque parezca raro y decide si el plan se acepta, se corrige o se descarta.",
+      "concepts": [
+        "ARC",
+        "Aurora Global Database",
+        "tablas globales",
+        "RPO"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "correctOptionId": "c",
+        "options": [
+          {
+            "id": "a",
+            "text": "AWS Backup con copias diarias de los volúmenes enviadas a la Región de recuperación",
+            "explanation": "Descartada: una copia diaria deja un RPO de horas, no de segundos."
+          },
+          {
+            "id": "b",
+            "text": "Una flota completa duplicada y encendida en la Región de recuperación con balanceo activo-activo",
+            "explanation": "Descartada: es la flota de reserva siempre encendida que el comité rechaza pagar."
+          },
+          {
+            "id": "c",
+            "text": "Elastic Disaster Recovery con replicación continua a un área provisional y lanzamiento de instancias al recuperar",
+            "explanation": "Es la correcta: replica a nivel de bloque con almacenamiento económico y cómputo mínimo, y recupera en minutos."
+          },
+          {
+            "id": "d",
+            "text": "Exportar imágenes de los servidores cada semana y reconstruirlos con plantillas tras el desastre",
+            "explanation": "Descartada: la reconstrucción tarda horas y el RPO sería de una semana."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-01",
+      "title": "Servidores locales con RPO de segundos sin pagar un sitio de recuperación inactivo",
+      "statement": "Una aseguradora mantiene en su centro de datos cien servidores Windows y Linux con aplicaciones heredadas que no pueden reescribirse. La continuidad exige un RPO de segundos y un RTO de minutos hacia una Región de AWS, y el comité rechaza pagar todo el año una flota completa de reserva encendida. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Elastic Disaster Recovery",
+        "RPO",
+        "costo"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/drs/latest/userguide/failback.html",
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "correctOptionId": "a",
+        "options": [
+          {
+            "id": "a",
+            "text": "Ejecutar una transición de la base global hacia el clúster secundario sincronizado",
+            "explanation": "Es la correcta: sincroniza los secundarios con el primario antes del cambio y el RPO es cero."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutar una conmutación por error no planificada hacia el clúster secundario",
+            "explanation": "Descartada: su RPO es mayor que cero y depende del retraso de réplica en ese momento."
+          },
+          {
+            "id": "c",
+            "text": "Restaurar una instantánea del primario en la Región secundaria y redirigir la aplicación",
+            "explanation": "Descartada: la instantánea deja fuera los cambios posteriores y alarga el RTO."
+          },
+          {
+            "id": "d",
+            "text": "Promover a mano una réplica de lectura entre Regiones y apagar el primario",
+            "explanation": "Descartada: la promoción no garantiza un RPO cero porque la replicación es asíncrona."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-02",
+      "title": "Rotación trimestral de la Región primaria sin perder datos",
+      "statement": "Un banco debe demostrar a su regulador, cada trimestre, que puede operar desde la Región secundaria de su base global de Aurora PostgreSQL. Durante el ensayo todos los clústeres están sanos y no se admite perder ni una transacción confirmada. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "transición",
+        "Aurora Global Database",
+        "RPO cero"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "correctOptionId": "d",
+        "options": [
+          {
+            "id": "a",
+            "text": "Cambiar el modo de coherencia de la tabla a MRSC desde la consola de administración",
+            "explanation": "Descartada: el modo de coherencia no se puede cambiar después de crear la tabla."
+          },
+          {
+            "id": "b",
+            "text": "Añadir una réplica MRSC a la tabla existente para que convivan los dos modos",
+            "explanation": "Descartada: una tabla global no puede contener réplicas con modos de coherencia distintos."
+          },
+          {
+            "id": "c",
+            "text": "Activar ConsistentRead en todas las consultas de la aplicación sobre la tabla actual",
+            "explanation": "Descartada: en MREC la lectura fuerte solo es la última si el elemento se escribió en esa Región."
+          },
+          {
+            "id": "d",
+            "text": "Crear una tabla nueva en MRSC con tres Regiones y migrar a ella los datos de la actual",
+            "explanation": "Es la correcta: es la única forma de obtener MRSC, que da RPO cero y lecturas fuertes en cualquier réplica."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-03",
+      "title": "Una tabla global en MREC que ahora debe tener RPO cero",
+      "statement": "Una tabla global de DynamoDB creada con el modo predeterminado alimenta los pagos de una fintech en tres Regiones. Auditoría exige ahora RPO cero y lecturas fuertes que devuelvan siempre lo último desde cualquier Región, sin rehacer la aplicación más de lo imprescindible. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "MREC",
+        "MRSC",
+        "modo de coherencia"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "correctOptionId": "b",
+        "options": [
+          {
+            "id": "a",
+            "text": "Editar a mano los registros DNS con la API de Route 53 cuando el equipo lo decida",
+            "explanation": "Descartada: son operaciones del plano de control y ninguna regla evita habilitar ambas réplicas."
+          },
+          {
+            "id": "b",
+            "text": "Controles de enrutamiento de ARC con una regla de seguridad que exija una sola réplica habilitada",
+            "explanation": "Es la correcta: conmutan con el plano de datos de ARC y la regla impone la barrera que pide el enunciado."
+          },
+          {
+            "id": "c",
+            "text": "Comprobaciones de estado de Route 53 sobre el punto de enlace público de cada Región, sin intervención",
+            "explanation": "Descartada: reaccionan a un fallo medido, pueden dar falsas alarmas y no limitan las réplicas activas."
+          },
+          {
+            "id": "d",
+            "text": "Una plantilla de CloudFormation que recrea el balanceador en la Región de recuperación al fallar la primaria",
+            "explanation": "Descartada: crear recursos en plena interrupción usa el plano de control y alarga el RTO."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-04",
+      "title": "Conmutación entre Regiones sin depender del plano de control",
+      "statement": "Un servicio de reservas corre en dos Regiones con registros de conmutación por error de Route 53. El equipo exige que, durante una interrupción regional, mover el tráfico dependa de operaciones del plano de datos de alta disponibilidad y que una regla impida dejar las dos réplicas habilitadas a la vez. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "control de enrutamiento",
+        "regla de seguridad",
+        "plano de datos"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "correctOptionId": "c",
+        "options": [
+          {
+            "id": "a",
+            "text": "Disparador principal de la conmutación automática cuando el estado pase a no preparado",
+            "explanation": "Descartada: la guía advierte que no debe ser el desencadenante principal de la conmutación."
+          },
+          {
+            "id": "b",
+            "text": "Indicador de si la réplica de producción está sana y puede seguir atendiendo clientes",
+            "explanation": "Descartada: no está pensada para indicar la salud de la réplica de producción."
+          },
+          {
+            "id": "c",
+            "text": "Auditoría continua de que la réplica de reserva sigue alineada con la de producción, para corregir a tiempo",
+            "explanation": "Es la correcta: vigila cuotas, capacidad y enrutamiento para que la réplica pueda asumir el tráfico."
+          },
+          {
+            "id": "d",
+            "text": "Sustituto de los simulacros de conmutación, porque ya demuestra que la recuperación funciona",
+            "explanation": "Descartada: vigila configuración y cuotas, pero no ensaya el procedimiento de recuperación."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-05",
+      "title": "Detectar derivas de capacidad entre las réplicas sin usarlas como disparador",
+      "statement": "Una empresa que ya usa la comprobación de preparación de ARC modeló su aplicación en dos Regiones. Quiere enterarse pronto de los cambios de cuotas, capacidad o políticas de enrutamiento de la réplica de reserva, pero un directivo propone además que esa comprobación dispare la conmutación automática. ¿Qué papel es el MÁS adecuado para ella?",
+      "concepts": [
+        "comprobación de preparación",
+        "ARC",
+        "cuotas"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/recovery-readiness.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "correctOptionId": "b",
+        "options": [
+          {
+            "id": "a",
+            "text": "Copia de seguridad y restauración con copias entre Regiones y plantillas de infraestructura como código",
+            "explanation": "Descartada: restaurar y redesplegar tarda mucho más que 5 minutos."
+          },
+          {
+            "id": "b",
+            "text": "Espera templada: copia reducida pero funcional en la segunda Región, que se amplía al conmutar",
+            "explanation": "Es la correcta: atiende tráfico de inmediato a capacidad reducida y cuesta menos que duplicar la flota."
+          },
+          {
+            "id": "c",
+            "text": "Luz piloto con datos replicados y servidores de aplicación apagados hasta que ocurra la conmutación",
+            "explanation": "Descartada: hay que encender y escalar los servidores, así que no atiende tráfico de inmediato."
+          },
+          {
+            "id": "d",
+            "text": "Multi-sitio activo-activo con la flota completa sirviendo tráfico en ambas Regiones",
+            "explanation": "Descartada: es la opción más costosa y el presupuesto no permite duplicar la flota."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-06",
+      "title": "Elegir la estrategia con RTO de minutos sin duplicar toda la flota",
+      "statement": "Una plataforma de pagos exige un RTO de 5 minutos y un RPO de segundos ante la pérdida de una Región, y debe atender tráfico nada más conmutar, aunque sea a capacidad reducida. El presupuesto no permite pagar una flota completa duplicada y siempre activa en la segunda Región. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "espera templada",
+        "RTO",
+        "presupuesto"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain4.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "c"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Hay que añadir una instancia al clúster secundario sin cabeza antes de una transición o una conmutación por error",
+            "explanation": "Cumple: la guía lo exige para cualquiera de las dos operaciones."
+          },
+          {
+            "id": "b",
+            "text": "La conmutación por error no planificada conserva todas las transacciones, así que su RPO es cero",
+            "explanation": "No cumple: su RPO es distinto de cero y depende del retraso de réplica."
+          },
+          {
+            "id": "c",
+            "text": "La rotación planificada de Región se hace con una transición, que sincroniza los secundarios y deja el RPO en cero",
+            "explanation": "Cumple: es el uso previsto de la transición."
+          },
+          {
+            "id": "d",
+            "text": "Fijar el límite rds.global_db_rpo nunca afecta al procesamiento de transacciones del escritor primario",
+            "explanation": "No cumple: la guía avisa de que puede afectar al procesamiento de transacciones."
+          },
+          {
+            "id": "e",
+            "text": "El RTO de una base global de Aurora se mide normalmente en horas y no en minutos",
+            "explanation": "No cumple: la guía lo sitúa en el orden de minutos."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.2",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-07",
+      "title": "Runbook de una base global de Aurora con secundario sin instancias",
+      "statement": "Un equipo prepara el runbook de recuperación de una base global de Aurora PostgreSQL cuyo clúster de la Región de recuperación aún no tiene instancias. El comité exige que cada afirmación pueda citarse de la guía de la característica. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Aurora Global Database",
+        "transición",
+        "rds.global_db_rpo"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "d"
+        ],
+        "options": [
+          {
+            "id": "a",
+            "text": "Usar el estado de la comprobación de preparación como desencadenante principal de la conmutación",
+            "explanation": "No cumple: la guía lo desaconseja; sirve para auditar la réplica, no para ordenar el cambio."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutar la conmutación solo con operaciones del plano de datos, de mayor disponibilidad que el plano de control",
+            "explanation": "Cumple: el documento de opciones lo recomienda para la máxima resiliencia."
+          },
+          {
+            "id": "c",
+            "text": "Desplegar con plantillas la infraestructura de la Región de recuperación en el momento de la conmutación",
+            "explanation": "No cumple: crear recursos en plena interrupción usa el plano de control y alarga el RTO."
+          },
+          {
+            "id": "d",
+            "text": "Imponer una regla de seguridad para que solo una réplica, activa o en espera, quede habilitada y en uso",
+            "explanation": "Cumple: es el ejemplo de barrera que da la guía de controles de enrutamiento."
+          },
+          {
+            "id": "e",
+            "text": "Descartar las copias entre Regiones porque la replicación continua ya protege de la corrupción de datos",
+            "explanation": "No cumple: la replicación continua no protege por sí sola de la corrupción ni del borrado de datos."
+          }
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 4,
+        "task": "4.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-5-4-quiz-08",
+      "title": "Principios de diseño de la conmutación entre Regiones con ARC",
+      "statement": "Una revisión de arquitectura de una carga con espera templada y controles de enrutamiento de ARC debe validar el diseño de la conmutación entre Regiones frente al documento de opciones de recuperación y la guía de ARC. Selecciona DOS decisiones de diseño correctas.",
+      "concepts": [
+        "plano de datos",
+        "regla de seguridad",
+        "preparación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C11",
+        "AWS-C13"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u6-5-4-reflexion-01",
+      "title": "Reflexión (ADR): RTO y RPO casi nulos frente a costo, complejidad y control de la conmutación",
+      "statement": "Elige un sistema real que deba sobrevivir a la pérdida de una Región (una plataforma de pagos, un portal de reservas, un ERP heredado) y escribe un registro de decisión de arquitectura (ADR) breve, en 6 a 8 líneas. El conflicto de requisitos es este: RTO y RPO cercanos a cero, que empujan hacia multi-sitio activo-activo, MRSC y conmutación automática, frente al costo, la complejidad operativa y el riesgo de una falsa alarma, que empujan hacia espera templada, MREC y conmutación decidida por una persona.\n\n1) Contexto y decisión: qué sistema protegerás, con qué RTO y RPO, qué estrategia eliges (copia y restauración, luz piloto, espera templada o multi-sitio) y qué servicio mueve cada capa (Elastic Disaster Recovery para servidores, Aurora Global Database, tabla global en MREC o MRSC) y cómo se conmuta con ARC.\n\n2) Alternativa descartada: otra opción que parecía válida (por ejemplo, multi-sitio con MRSC cuando el presupuesto no lo soporta, o luz piloto cuando el RTO exige servir tráfico de inmediato) y la restricción del enunciado que incumplía.\n\n3) Compensación explícita: qué cedes a cambio de lo que ganas (por ejemplo, pagar una flota reducida siempre encendida y aceptar un RPO de segundos a cambio de un RTO de minutos; o una conmutación iniciada por una persona, más lenta, a cambio de evitar una falsa alarma).\n\n4) Consecuencias y riesgo: qué deberá vigilar tu equipo (el retraso de réplica, la deriva de cuotas y capacidad de la Región de recuperación, la frecuencia de los simulacros y las transiciones) y qué métrica o prueba te avisaría de que la decisión deja de ser válida.\n\n5) Evidencia: qué página oficial usarías para comprobar los límites citados.\n\nNo hay una única respuesta correcta: cuenta que el ADR nombre las dos fuerzas en conflicto, la compensación aceptada y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "ADR",
+        "RTO y RPO",
+        "conmutación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+        "https://aws.amazon.com/es/disaster-recovery/",
+        "https://docs.aws.amazon.com/es_es/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html",
+        "https://docs.aws.amazon.com/es_es/amazondynamodb/latest/developerguide/GlobalTables.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/what-is-route53-recovery.html",
+        "https://docs.aws.amazon.com/es_es/r53recovery/latest/dg/routing-control.html"
+      ],
+      "order": 18
+    }
+  ]
+}
