@@ -43,7 +43,7 @@
 | **S19** | Contenido A3 (DVA-C03) | A3 | — | 🔄 construido 2026-12-02 (32 unidades + banco de 198 + tres formas + proyecto + escenario SIM, sin publicar); pendientes la revisión humana, la verificación de fuentes y la publicación |
 | **S20** | Contenido A4 (SOA-C03) | A4 | — | 🔄 construido 2026-12-03 (22 unidades + banco de 195 + tres formas de 65 + proyecto + escenario SIM, sin publicar); pendientes la revisión humana, la verificación de fuentes y la publicación |
 | **S21** | Contenido A5 (DOP-C02) | A5 | — | 🔄 construido 2026-12-03 (23 unidades + banco de 225 + tres formas de 75 + proyecto + escenario SIM, sin publicar); pendientes la revisión humana, la verificación de fuentes y la publicación |
-| **S22** | Contenido A6 (SAP-C03) | A6 | — | ⬜ |
+| **S22** | Contenido A6 (SAP-C03) | A6 | — | 🔄 construido 2026-12-04 (24 unidades + banco de 225 + tres formas de 75 + proyecto + escenario SIM, sin publicar); pendientes la revisión humana, la verificación de fuentes y la publicación |
 | **S23** | Contenido A7–A8 (AIF-C01, AIP-C01) | A7–A8 | — | ⬜ |
 | **S24** | Contenido A9 (SCS-C03) | A9 | — | ⬜ |
 | **S25** | Contenido A10–A11 (DEA-C01, MLA-C02) | A10–A11 | — | ⬜ |
