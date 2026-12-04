@@ -1,0 +1,1265 @@
+{
+  "code": "AWS-U6.4.3",
+  "lessons": [
+    {
+      "slug": "aws-u6-4-3-arquitecturas-costo-eficientes-transferencia-almacenamiento-spot",
+      "title": "Arquitecturas costo-eficientes: transferencia de datos, almacenamiento por niveles y Spot a escala",
+      "estimatedMin": 60,
+      "order": 1,
+      "isPublished": false,
+      "resources": [
+        {
+          "resourceSlug": "aws-costos-transferencia-datos",
+          "order": 0,
+          "note": "Precios de transferencia de datos de EC2: salida a internet con 100 GB gratuitos, entre AZ, entre Regiones."
+        },
+        {
+          "resourceSlug": "aws-s3-clases-almacenamiento",
+          "order": 1,
+          "note": "Clases de almacenamiento de S3 e Intelligent-Tiering: capas de acceso y comparación."
+        },
+        {
+          "resourceSlug": "aws-s3-reglas-ciclo-de-vida",
+          "order": 2,
+          "note": "Reglas de ciclo de vida de S3: transición y vencimiento, y sus costos."
+        },
+        {
+          "resourceSlug": "aws-ec2-spot",
+          "order": 3,
+          "note": "Instancias de Spot: precio, capacidad sobrante, reequilibrio e interrupción con aviso de dos minutos."
+        },
+        {
+          "resourceSlug": "aws-spot-practicas",
+          "order": 4,
+          "note": "Grupos de Auto Scaling con varios tipos de instancia y opciones de compra: combinar bajo demanda y Spot."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-dominio-3",
+          "order": 5,
+          "note": "Guía SAP-C03, dominio 3: tarea 3.3 y sus habilidades de optimización de costos."
+        },
+        {
+          "resourceSlug": "aws-sap-c03-guia-de-examen",
+          "order": 6,
+          "note": "Guía de SAP-C03: dominios, tareas y alcance del examen."
+        }
+      ],
+      "content": [
+        {
+          "type": "paragraph",
+          "title": "La idea central",
+          "text": "Bajar el costo por diseño, y no solo por compromiso, significa atacar las tres fugas que no se ven en la factura de instancias: la transferencia de datos (entre zonas, entre Regiones y, sobre todo, la salida a internet), el almacenamiento que paga tarifa estándar por datos que casi nadie lee, y el cómputo que se provisiona bajo demanda para cargas que tolerarían interrupciones. El arquitecto profesional reconoce cuándo un punto de enlace de VPC, CloudFront o S3 eliminan un costo de red, decide la clase de almacenamiento de S3 por patrón de acceso (con Intelligent-Tiering cuando el patrón cambia) y gobierna el ciclo de vida con reglas de transición y vencimiento, y lleva Spot a escala con grupos de instancias mixtas sin apostar la disponibilidad de toda la carga. En el examen SAP-C03, dominio 3, tarea 3.3 (diseñar soluciones rentables y rentables a escala), cada enunciado opone ahorro a disponibilidad, a latencia o a tiempo de recuperación, y cada opción incumple una restricción. Los datos de abajo salen de las páginas oficiales de AWS leídas el 2026-12-04; vuelve a comprobarlos antes de usarlos fuera del estudio."
+        },
+        {
+          "type": "list",
+          "title": "Las tres palancas frente a frente",
+          "items": [
+            "Transferencia de datos: salir a internet cuesta (100 GB mensuales gratuitos, agregados entre servicios y Regiones); entre zonas de disponibilidad se cobra por GB en cada dirección; entre Regiones se cobra por GB.",
+            "VPC endpoints, CloudFront y S3: el endpoint de puerta de enlace de S3 es gratuito y mantiene el tráfico privado; CloudFront sirve desde el borde y reduce la salida desde el origen; un endpoint de interfaz evita salir a internet a cambio de una tarifa por hora y por GB.",
+            "Clases de S3: Standard para acceso frecuente; Standard-IA y One Zone-IA para acceso poco frecuente; Glacier Instant Retrieval, Flexible Retrieval y Deep Archive para archivo con recuperación progresivamente más lenta.",
+            "S3 Intelligent-Tiering: mueve objetos entre capas de acceso de forma automática, sin tarifas de recuperación, por una pequeña tarifa de monitorización por objeto.",
+            "Ciclo de vida: reglas de transición (a una clase más barata) y de vencimiento (eliminar), aplicadas a objetos nuevos y existentes.",
+            "Spot a escala: capacidad sobrante con descuento, aviso de interrupción de dos minutos y señal de reequilibrio; en un grupo de instancias mixtas se combina bajo demanda (o Savings Plans) con Spot."
+          ]
+        },
+        {
+          "type": "paragraph",
+          "title": "Costos de transferencia de datos: dónde se escapan los dólares",
+          "text": "La salida de datos a internet es la partida que más sorprende: AWS regala 100 GB mensuales de transferencia saliente, agregados entre todos los servicios y Regiones (salvo China y GovCloud), y a partir de ahí cobra por GB con tramos que bajan al subir el volumen. Entrar a AWS no cuesta. Dentro de la nube, la regla de diseño es la distancia: mover datos entre instancias de la misma zona con direcciones privadas no se cobra, pero cruzar de una zona a otra sí (por GB en cada dirección), y cruzar entre Regiones se cobra por GB. De ahí las tres palancas: un endpoint de puerta de enlace de S3 conecta las subredes privadas con S3 sin salir a internet y sin coste; un endpoint de interfaz (PrivateLink) elimina la salida a internet hacia otros servicios a cambio de una tarifa horaria más una por GB; y CloudFront sirve contenido desde puntos de presencia, acercando los datos al usuario y reduciendo la salida desde el origen. Elegir bien también es no pagar dos veces: la misma comunicación que se enruta por un NAT Gateway paga procesamiento y transferencia, cuando pudo ir por un endpoint."
+        },
+        {
+          "type": "paragraph",
+          "title": "Almacenamiento por niveles: elegir la clase por patrón de acceso",
+          "text": "Cada objeto de S3 vive en una clase de almacenamiento. S3 Standard es la predeterminada, con acceso en milisegundos, tres o más zonas y disponibilidad del 99,99 %. Para datos de acceso poco frecuente (una vez al mes), Standard-IA y One Zone-IA bajan el precio de almacenamiento a cambio de una tarifa de recuperación por GB y de mínimos (30 días y 128 KB); One Zone-IA es aún más barata porque guarda en una sola zona y no resiste la pérdida de esa zona. Para archivo, Glacier Instant Retrieval (recuperación en milisegundos, mínimo 90 días), Glacier Flexible Retrieval (minutos a horas) y Glacier Deep Archive (horas, mínimo 180 días) bajan el precio a cambio de restaurar antes de leer. S3 Intelligent-Tiering es la opción para patrones desconocidos o cambiantes: mueve los objetos entre una capa de acceso frecuente, otra poco frecuente (sin acceso en 30 días) y una de archivo instantáneo (90 días), con niveles opcionales de archivo y archivo profundo, sin tarifas de recuperación, por una pequeña tarifa de monitorización por objeto; los objetos de menos de 128 KB se quedan siempre en la capa frecuente."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ciclo de vida: transición y vencimiento",
+          "text": "Las reglas de ciclo de vida de S3 aplican dos tipos de acción a un grupo de objetos: la transición, que los pasa a una clase más barata (por ejemplo, a Standard-IA a los 30 días y a Glacier Flexible Retrieval al año), y el vencimiento, que los elimina. Las reglas alcanzan tanto a los objetos existentes como a los nuevos, y no hay cargo de recuperación por transicionar, aunque sí se cobra por cada solicitud de transición o ingesta. Dos trampas de costo: si un objeto se borra, se sobrescribe o transiciona antes del mínimo de la clase (30 días en IA, 90 o 180 en Glacier), se cobra el resto del mínimo prorrateado; y transicionar a Intelligent-Tiering cambia la facturación solo cuando el objeto llega a la nueva clase. El ciclo de vida es la forma de automatizar el descenso por niveles sin que cada objeto pase por una decisión manual."
+        },
+        {
+          "type": "paragraph",
+          "title": "Spot a escala: grupos de instancias mixtas e interrupciones",
+          "text": "Una instancia Spot usa la capacidad sobrante de EC2 a un precio inferior al bajo demanda, que fluctúa con la oferta y la demanda a largo plazo. Amazon EC2 la puede interrumpir (terminar, detener o hibernar) cuando vuelve a necesitar la capacidad, enviando un aviso con dos minutos de antelación, y una señal de reequilibrio cuando el riesgo de interrupción sube. Spot encaja en cargas flexibles y tolerantes a errores (lotes, análisis, renderizado, colas, servidores sin estado), no en una base de datos primaria que no pueda reiniciarse. A escala, la práctica recomendada es el grupo de instancias mixtas: un grupo de Auto Scaling que combina una base bajo demanda (cubierta por Savings Plans o reservas) con una parte Spot, diversificando tipos de instancia y zonas para repartir el riesgo, con estrategias de asignación y ponderación de instancias. Los Savings Plans no cubren Spot ni el consumo Spot cuenta para el compromiso, así que ambas palancas se complementan en lugar de superponerse."
+        },
+        {
+          "type": "paragraph",
+          "title": "Ejemplo resuelto: una plataforma de informes que paga de más por red, frío y picos",
+          "text": "Una plataforma de informes sirve paneles a clientes en tres continentes y guarda históricos en S3. Paso 1: la factura de transferencia domina porque los paneles y los descargables salen desde el origen en una sola Región; se añade CloudFront para servir desde el borde y se enruta el acceso de las instancias a S3 por un endpoint de puerta de enlace en vez de por NAT. Paso 2: los históricos solo se consultan en auditorías, así que una regla de ciclo de vida transiciona los informes de más de 30 días a Standard-IA y los de más de 180 a Glacier Flexible Retrieval, y los expira a los 7 años; para los objetos de acceso impredecible se usa Intelligent-Tiering. Paso 3: el pico nocturno de procesamiento de informes es tolerante a interrupciones y se mueve a un grupo de instancias mixtas con una base bajo demanda cubierta por un Savings Plan y elasticidad en Spot. Compensación aceptada: se acepta restaurar los históricos antes de leerlos (minutos) y soportar el aviso de dos minutos de Spot, a cambio de eliminar la mayor parte de la salida a internet y del costo de red."
+        },
+        {
+          "type": "code",
+          "title": "Un modelo de ciclo de vida y de flota mixta (nombres ficticios)",
+          "language": "typescript",
+          "code": "export const cicloDeVida = {\n  reglas: [\n    { filtro: \"informes/\", accion: { tipo: \"transicion\", clase: \"STANDARD_IA\", dias: 30 } },\n    { filtro: \"informes/\", accion: { tipo: \"transicion\", clase: \"GLACIER\", dias: 180 } },\n    { filtro: \"informes/\", accion: { tipo: \"vencimiento\", dias: 2555 } },\n  ],\n};\n\nexport const flota = {\n  capacidadBase: { opcion: \"on-demand\", instancias: 2 },\n  elasticidad: {\n    opcion: \"spot\",\n    estrategiaAsignacion: \"price-capacity-optimized\",\n    tipos: [\"m6i.large\", \"m6a.large\", \"c6i.large\"],\n  },\n};"
+        },
+        {
+          "type": "mermaid",
+          "title": "Decidir la palanca de costo según la fuga dominante",
+          "code": "flowchart TD\n  A[\"¿Qué domina la factura?\"] --> B{\"¿Tráfico que sale o cruza redes?\"}\n  B -->|\"Sí\"| C[\"VPC endpoints, CloudFront, evitar entre-AZ\"]\n  B -->|\"No\"| D{\"¿Datos con acceso poco frecuente o impredecible?\"}\n  D -->|\"Sí\"| E[\"Clases de S3, Intelligent-Tiering y ciclo de vida\"]\n  D -->|\"No\"| F{\"¿Cómputo tolerante a interrupciones?\"}\n  F -->|\"Sí\"| G[\"Spot a escala en un grupo de instancias mixtas\"]\n  F -->|\"No\"| H[\"Bajo demanda con Savings Plans o reservas\"]"
+        },
+        {
+          "type": "callout",
+          "title": "Trampa típica de examen: confundir «clase barata» con «recuperación inmediata»",
+          "text": "El enunciado exige leer los datos archivados en milisegundos y una opción propone Glacier Deep Archive «porque es la más barata». Comprueba el patrón de acceso: Deep Archive obliga a restaurar antes de leer y su recuperación tarda horas; si se necesita acceso en tiempo real, Glacier Instant Retrieval (o una clase de IA) es la correcta, y el precio más bajo no compensa el tiempo de recuperación."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 1: transicionar antes del mínimo y pagar el resto prorrateado",
+          "text": "Causa: olvidar los mínimos de duración de cada clase (30 días en IA, 90 o 180 en Glacier) al redactar la regla de ciclo de vida. Consecuencia: un objeto que se mueve o se elimina antes del mínimo genera un cargo por el resto del período. Solución: alinea los días de transición y vencimiento con los mínimos de la clase de destino y revisa el cargo de duración mínima antes de aprobar la regla."
+        },
+        {
+          "type": "callout",
+          "title": "Error común 2: poner toda la flota en Spot sin reserva de disponibilidad",
+          "text": "Causa: suponer que el descuento de Spot no tiene contrapartida y usarlo para una carga con nivel de servicio. Consecuencia: una interrupción sin aviso de más de dos minutos deja sin capacidad una parte que no puede reanudarse, y la disponibilidad cae. Solución: combina en un grupo de instancias mixtas una base bajo demanda (o con Savings Plans) con la parte Spot diversificada por tipo y zona, y escucha la señal de reequilibrio."
+        }
+      ],
+      "steps": [
+        {
+          "kind": "objective",
+          "title": "Objetivo medible",
+          "body": "Reducir el costo de una arquitectura por diseño: recortar la transferencia de datos con VPC endpoints, CloudFront y S3, elegir la clase de almacenamiento de S3 y su ciclo de vida por patrón de acceso, y llevar Spot a escala con grupos de instancias mixtas, defendiendo por escrito la compensación aceptada. Esta unidad prepara el examen SAP-C03, dominio 3. Criterio: las pruebas de los ejercicios pasan y, ante un escenario nuevo, nombras la palanca, el dato del enunciado que la decide y por qué las otras quedan fuera, sin mirar la lección."
+        },
+        {
+          "kind": "explanation",
+          "title": "Explicación y ejemplo resuelto",
+          "body": "Lee la lección y rehaz, tapando las respuestas, el ejemplo resuelto: nombra para cada paso la restricción que lo justifica. Explica con tus palabras el diagrama «Decidir la palanca de costo según la fuga dominante». Después responde: ¿por qué la clase más barata de Glacier no sirve para un dato que se lee en milisegundos?"
+        },
+        {
+          "kind": "guided_practice",
+          "title": "Práctica guiada",
+          "body": "Resuelve el ejercicio «El costo de almacenamiento que ignora los escalones por volumen» y después el laboratorio guiado «Resumen de almacenamiento por niveles»: usa el arnés aws.cost.estimate para calcular el gasto real, el costo si todo estuviera en Standard y el ahorro. Criterio de paso: las pruebas visibles pasan."
+        },
+        {
+          "kind": "independent_practice",
+          "title": "Práctica independiente",
+          "body": "Sin pistas: resuelve el laboratorio autónomo «Costo de transferencia de datos». Calcula el total y desglosa salida a internet, entre zonas y entre Regiones con el nivel gratuito de salida. Criterio de paso: las pruebas pasan y justificas cada cargo con la página oficial de precios."
+        },
+        {
+          "kind": "debug",
+          "title": "Depuración y revisión con IA",
+          "body": "Cuando una función de costo no cuadra, comprueba si aplica un solo escalón a todos los GB, si ignora el nivel gratuito o si desglosa con la unidad equivocada, en lugar de dejar que aws.cost.estimate calcule por tramos. Contrasta tu diagnóstico con las páginas oficiales de precios y de ciclo de vida."
+        },
+        {
+          "kind": "assessment",
+          "title": "Recuperación y evaluación",
+          "body": "Responde de memoria: qué cuesta y qué no en la transferencia de datos (salida, entre AZ, entre Regiones), qué hace Intelligent-Tiering y qué mínimos tienen las clases de IA y Glacier, qué dos acciones tiene el ciclo de vida, y cómo avisa EC2 antes de interrumpir una instancia Spot. Después responde sin apuntes las 8 preguntas de la unidad: antes de elegir, escribe las restricciones del enunciado y marca qué opción incumple cada una. Criterio de paso: cuatro de cinco respuestas de memoria y al menos 6 de las 8 preguntas."
+        },
+        {
+          "kind": "transfer",
+          "title": "Transferencia",
+          "body": "Variante: la plataforma exige ahora leer los históricos en milisegundos sin restauración. Decide qué cambia (clase de archivo, ciclo de vida, costo) y qué pierdes. Pregunta de cierre: un compañero propone mover toda la flota a Spot «para ahorrar al máximo»; ¿qué ganas, qué pierdes y cuándo lo aceptas en tu ADR?"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Salir a internet cuesta, con 100 GB mensuales gratuitos agregados entre todos los servicios y Regiones. Cruzar de una zona de disponibilidad a otra se cobra por GB en cada dirección; cruzar entre Regiones se cobra por GB. Mover datos entre instancias de la misma zona con direcciones privadas no se cobra, y la entrada a AWS es gratuita."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-4-3-tarjeta-01",
+      "title": "Tarjeta: qué cuesta en la transferencia de datos",
+      "statement": "¿Qué se cobra y qué no en la transferencia de datos?",
+      "concepts": [
+        "transferencia de datos",
+        "entre AZ",
+        "entre Regiones"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/ec2/pricing/on-demand/"
+      ],
+      "order": 1
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El endpoint de puerta de enlace de S3 conecta las subredes privadas con S3 sin salir a internet y no tiene costo; el endpoint de interfaz (PrivateLink) evita la salida a internet hacia un servicio a cambio de una tarifa horaria y por GB; CloudFront sirve desde puntos de presencia y reduce la salida desde el origen."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-4-3-tarjeta-02",
+      "title": "Tarjeta: endpoints, CloudFront y S3 para recortar red",
+      "statement": "¿Cómo recortan los puntos de enlace de VPC, CloudFront y S3 el costo de red?",
+      "concepts": [
+        "VPC endpoint",
+        "CloudFront",
+        "S3 gateway endpoint"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/ec2/pricing/on-demand/",
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html"
+      ],
+      "order": 2
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "S3 Standard es la predeterminada (acceso en milisegundos, 99,99 %). Standard-IA y One Zone-IA bajan el precio para acceso poco frecuente con tarifa de recuperación y mínimos de 30 días y 128 KB; One Zone-IA guarda en una sola zona. Para archivo: Glacier Instant Retrieval (milisegundos, 90 días), Flexible Retrieval (minutos a horas) y Deep Archive (horas, 180 días)."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-4-3-tarjeta-03",
+      "title": "Tarjeta: clases de almacenamiento de S3",
+      "statement": "¿Qué clases de almacenamiento de S3 hay y cuándo se usan?",
+      "concepts": [
+        "clases de almacenamiento",
+        "Standard-IA",
+        "Glacier"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html"
+      ],
+      "order": 3
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "S3 Intelligent-Tiering mueve los objetos automáticamente entre una capa de acceso frecuente, una poco frecuente (sin acceso en 30 días) y una de archivo instantáneo (90 días), con niveles opcionales de archivo y archivo profundo. No tiene tarifas de recuperación, cobra una pequeña tarifa de monitorización por objeto y deja los objetos menores de 128 KB siempre en la capa frecuente."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-4-3-tarjeta-04",
+      "title": "Tarjeta: S3 Intelligent-Tiering",
+      "statement": "¿Cómo optimiza el costo S3 Intelligent-Tiering?",
+      "concepts": [
+        "Intelligent-Tiering",
+        "capas de acceso",
+        "patrón de acceso"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html"
+      ],
+      "order": 4
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Las reglas de ciclo de vida de S3 aplican dos acciones: transición (pasar a una clase más barata) y vencimiento (eliminar). Afectan a objetos nuevos y existentes. No hay cargo de recuperación por transicionar, pero sí por cada solicitud de transición o ingesta, y si un objeto se mueve o elimina antes del mínimo de la clase, se cobra el resto prorrateado."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-4-3-tarjeta-05",
+      "title": "Tarjeta: reglas de ciclo de vida de S3",
+      "statement": "¿Qué hacen y qué cuestan las reglas de ciclo de vida?",
+      "concepts": [
+        "ciclo de vida",
+        "transición",
+        "vencimiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/object-lifecycle-mgmt.html"
+      ],
+      "order": 5
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "Una instancia Spot usa capacidad sobrante de EC2 a un precio inferior al bajo demanda, que fluctúa con la oferta y la demanda a largo plazo. Amazon EC2 la puede interrumpir (terminar, detener o hibernar) cuando vuelve a necesitar la capacidad, enviando un aviso con dos minutos de antelación y una señal de reequilibrio cuando el riesgo sube. Los Savings Plans no cubren Spot."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-4-3-tarjeta-06",
+      "title": "Tarjeta: instancias de Spot e interrupciones",
+      "statement": "¿Cómo funcionan las instancias de Spot y cómo avisan?",
+      "concepts": [
+        "Spot",
+        "interrupción",
+        "reequilibrio"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AWSEC2/latest/UserGuide/using-spot-instances.html"
+      ],
+      "order": 6
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": {
+        "back": "El conflicto central es ahorro frente a disponibilidad, latencia y tiempo de recuperación: Spot descuenta a cambio de interrupciones con dos minutos de aviso, y las clases frías de S3 bajan el precio a cambio de restaurar antes de leer o de esperar minutos u horas. La palanca correcta es la que encaja con el patrón de acceso y la tolerancia a fallos de cada carga."
+      },
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 1,
+      "estimatedMin": 1,
+      "type": "FLASHCARD",
+      "slug": "aws-u6-4-3-tarjeta-07",
+      "title": "Tarjeta: ahorro frente a disponibilidad y tiempo de recuperación",
+      "statement": "¿Qué se cede al bajar el costo con Spot o con clases frías?",
+      "concepts": [
+        "compensación",
+        "disponibilidad",
+        "tiempo de recuperación"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AWSEC2/latest/UserGuide/using-spot-instances.html",
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html"
+      ],
+      "order": 7
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Calcula el costo de almacenamiento con escalones por volumen.\n// El total debe salir de aws.cost.estimate (tramos, nivel gratuito y redondeo por línea).\nexport interface Precio {\n  item: string;\n  unit: string;\n  pricePerUnitUsd: number;\n  freeTierQuantity?: number;\n  tiers?: { from: number; to?: number; pricePerUnitUsd: number }[];\n}\nexport interface Uso {\n  item: string;\n  quantity: number;\n}\nexport function costoAlmacenamiento(priceTable: Precio[], usage: Uso[]): number {\n  const gb = usage.reduce((s, u) => s + u.quantity, 0);\n  const entrada = priceTable.find((p) => p.item === \"almacenamiento\");\n  const precio = entrada?.tiers?.[0]?.pricePerUnitUsd ?? entrada?.pricePerUnitUsd ?? 0;\n  return Math.round(gb * precio * 100) / 100;\n}\n",
+      "solution": {
+        "code": "// Calcula el costo de almacenamiento con escalones por volumen.\n// El total debe salir de aws.cost.estimate (tramos, nivel gratuito y redondeo por línea).\nexport interface Precio {\n  item: string;\n  unit: string;\n  pricePerUnitUsd: number;\n  freeTierQuantity?: number;\n  tiers?: { from: number; to?: number; pricePerUnitUsd: number }[];\n}\nexport interface Uso {\n  item: string;\n  quantity: number;\n}\nexport function costoAlmacenamiento(priceTable: Precio[], usage: Uso[]): number {\n  return aws.cost.estimate({ priceTable, usage }).totalUsd;\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.cost.estimate con una tabla de escalones y lee totalUsd. ¿La función actual aplica un solo precio a todos los GB o calcula por tramos?"
+        },
+        {
+          "level": 2,
+          "text": "El total debe salir de est.totalUsd. Con escalones, el arnés factura cada tramo a su precio; el nivel gratuito se descuenta antes de aplicar los tramos."
+        },
+        {
+          "level": 3,
+          "text": "Devuelve aws.cost.estimate({ priceTable, usage }).totalUsd; no calcules tú el precio por GB ni el redondeo."
+        }
+      ],
+      "tests": [
+        {
+          "name": "los escalones por volumen se facturan tramo a tramo",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const tabla = [{ item: \"almacenamiento\", unit: \"GB\", pricePerUnitUsd: 0, tiers: [{ from: 0, to: 100, pricePerUnitUsd: 0.5 }, { from: 100, pricePerUnitUsd: 0.25 }] }];\nassert.strictEqual(costoAlmacenamiento(tabla, [{ item: \"almacenamiento\", quantity: 150 }]), 62.5);"
+          }
+        },
+        {
+          "name": "el nivel gratuito se descuenta antes de aplicar los tramos",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [{ item: \"almacenamiento\", unit: \"GB\", pricePerUnitUsd: 0.1, freeTierQuantity: 50 }];\nassert.strictEqual(costoAlmacenamiento(tabla, [{ item: \"almacenamiento\", quantity: 150 }]), 10);"
+          }
+        },
+        {
+          "name": "un precio plano por GB funciona sin escalones",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [{ item: \"almacenamiento\", unit: \"GB\", pricePerUnitUsd: 0.2 }];\nassert.strictEqual(costoAlmacenamiento(tabla, [{ item: \"almacenamiento\", quantity: 30 }]), 6);"
+          }
+        },
+        {
+          "name": "en el límite exacto de un escalón no se genera el tramo siguiente",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [{ item: \"almacenamiento\", unit: \"GB\", pricePerUnitUsd: 0, tiers: [{ from: 0, to: 100, pricePerUnitUsd: 0.5 }, { from: 100, pricePerUnitUsd: 0.25 }] }];\nassert.strictEqual(costoAlmacenamiento(tabla, [{ item: \"almacenamiento\", quantity: 100 }]), 50);"
+          }
+        },
+        {
+          "name": "sin uso el costo es cero",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const tabla = [{ item: \"almacenamiento\", unit: \"GB\", pricePerUnitUsd: 0.2 }];\nassert.strictEqual(costoAlmacenamiento(tabla, []), 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 10,
+      "type": "DEBUG",
+      "slug": "aws-u6-4-3-debug-01",
+      "title": "El costo de almacenamiento que ignora los escalones por volumen",
+      "statement": "La función `costoAlmacenamiento` calcula el costo de almacenar GB en S3 a partir de una tabla de precios que puede traer escalones por volumen (`tiers`) y un nivel gratuito. Reglas: el total debe salir de `aws.cost.estimate`, que factura cada tramo a su precio, descuenta el nivel gratuito antes de aplicar los tramos y redondea cada línea a céntimos. Hoy la función aplica el precio del primer escalón a todos los GB y no usa el arnés. Corrígela sin cambiar su firma.",
+      "concepts": [
+        "escalones por volumen",
+        "nivel gratuito",
+        "aws.cost.estimate"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html"
+      ],
+      "order": 8
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Resume el costo de un bucket con objetos en varias clases y cuánto se ahorra frente a Standard.\nexport interface Precio {\n  item: string;\n  unit: string;\n  pricePerUnitUsd: number;\n  freeTierQuantity?: number;\n}\nexport interface Uso {\n  item: string;\n  quantity: number;\n}\nexport interface Resumen {\n  totalUsd: number;\n  estandarUsd: number;\n  ahorroUsd: number;\n}\nexport function resumenAlmacenamiento(priceTable: Precio[], usage: Uso[]): Resumen {\n  const totalGb = usage.reduce((s, u) => s + u.quantity, 0);\n  const entrada = priceTable.find((p) => p.item === \"estandar\");\n  const totalUsd = totalGb * (entrada?.pricePerUnitUsd ?? 0);\n  return { totalUsd, estandarUsd: totalUsd, ahorroUsd: 0 };\n}\n",
+      "solution": {
+        "code": "// Resume el costo de un bucket con objetos en varias clases y cuánto se ahorra frente a Standard.\nexport interface Precio {\n  item: string;\n  unit: string;\n  pricePerUnitUsd: number;\n  freeTierQuantity?: number;\n}\nexport interface Uso {\n  item: string;\n  quantity: number;\n}\nexport interface Resumen {\n  totalUsd: number;\n  estandarUsd: number;\n  ahorroUsd: number;\n}\nexport function resumenAlmacenamiento(priceTable: Precio[], usage: Uso[]): Resumen {\n  const totalUsd = aws.cost.estimate({ priceTable, usage }).totalUsd;\n  const totalGb = usage.reduce((s, u) => s + u.quantity, 0);\n  const estandarUsd = aws.cost.estimate({ priceTable, usage: [{ item: \"estandar\", quantity: totalGb }] }).totalUsd;\n  return { totalUsd, estandarUsd, ahorroUsd: Math.round((estandarUsd - totalUsd) * 100) / 100 };\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [
+        {
+          "level": 1,
+          "text": "Ejecuta aws.cost.estimate con los objetos repartidos por clase y observa totalUsd. ¿La función actual usa el precio de cada clase o un precio único por GB?"
+        },
+        {
+          "level": 2,
+          "text": "El gasto real sale de estimar el uso tal cual; el costo de referencia sale de estimar todos los GB en la clase estandar. El ahorro es la diferencia."
+        },
+        {
+          "level": 3,
+          "text": "totalUsd = aws.cost.estimate({ priceTable, usage }).totalUsd; estandarUsd = aws.cost.estimate({ priceTable, usage: [{ item: \"estandar\", quantity: totalGb }] }).totalUsd; ahorroUsd = redondea(estandarUsd - totalUsd)."
+        }
+      ],
+      "tests": [
+        {
+          "name": "el gasto real usa el precio de cada clase de almacenamiento",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"estandar\", unit: \"GB\", pricePerUnitUsd: 0.023 },\n  { item: \"ia\", unit: \"GB\", pricePerUnitUsd: 0.0125 },\n  { item: \"glacier\", unit: \"GB\", pricePerUnitUsd: 0.004 },\n];\nconst res = resumenAlmacenamiento(tabla, [\n  { item: \"estandar\", quantity: 100 },\n  { item: \"ia\", quantity: 200 },\n  { item: \"glacier\", quantity: 700 },\n]);\nassert.strictEqual(res.totalUsd, 7.6);"
+          }
+        },
+        {
+          "name": "la referencia en Standard usa el total de GB en esa clase",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"estandar\", unit: \"GB\", pricePerUnitUsd: 0.023 },\n  { item: \"ia\", unit: \"GB\", pricePerUnitUsd: 0.0125 },\n  { item: \"glacier\", unit: \"GB\", pricePerUnitUsd: 0.004 },\n];\nconst res = resumenAlmacenamiento(tabla, [\n  { item: \"estandar\", quantity: 100 },\n  { item: \"ia\", quantity: 200 },\n  { item: \"glacier\", quantity: 700 },\n]);\nassert.strictEqual(res.estandarUsd, 23);"
+          }
+        },
+        {
+          "name": "el ahorro es la diferencia entre la referencia y el gasto real",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"estandar\", unit: \"GB\", pricePerUnitUsd: 0.023 },\n  { item: \"ia\", unit: \"GB\", pricePerUnitUsd: 0.0125 },\n  { item: \"glacier\", unit: \"GB\", pricePerUnitUsd: 0.004 },\n];\nconst res = resumenAlmacenamiento(tabla, [\n  { item: \"estandar\", quantity: 100 },\n  { item: \"ia\", quantity: 200 },\n  { item: \"glacier\", quantity: 700 },\n]);\nassert.strictEqual(res.ahorroUsd, 15.4);"
+          }
+        },
+        {
+          "name": "todo en Standard no ahorra nada",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"estandar\", unit: \"GB\", pricePerUnitUsd: 0.023 },\n  { item: \"ia\", unit: \"GB\", pricePerUnitUsd: 0.0125 },\n];\nconst res = resumenAlmacenamiento(tabla, [{ item: \"estandar\", quantity: 400 }]);\nassert.strictEqual(res.totalUsd, 9.2);\nassert.strictEqual(res.ahorroUsd, 0);"
+          }
+        },
+        {
+          "name": "sin uso no hay costo ni ahorro",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const tabla = [{ item: \"estandar\", unit: \"GB\", pricePerUnitUsd: 0.023 }];\nconst res = resumenAlmacenamiento(tabla, []);\nassert.strictEqual(res.totalUsd, 0);\nassert.strictEqual(res.estandarUsd, 0);\nassert.strictEqual(res.ahorroUsd, 0);"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "GUIDED",
+      "difficulty": 2,
+      "estimatedMin": 35,
+      "type": "LAB",
+      "slug": "aws-u6-4-3-lab-guiado-01",
+      "title": "Resumen de almacenamiento por niveles: gasto real, referencia en Standard y ahorro",
+      "statement": "La función `resumenAlmacenamiento` resume el costo de un bucket cuyos objetos viven en varias clases de almacenamiento y compara con el costo si todos estuvieran en S3 Standard. Reglas: `totalUsd` es el gasto real calculado con `aws.cost.estimate` sobre el uso tal cual; `estandarUsd` es lo que costarían todos los GB en la clase `estandar`; y `ahorroUsd` es la diferencia entre ambos (redondeada a céntimos). El código inicial multiplica todos los GB por el precio de Standard y devuelve ahorro cero. Corrígelo con ayuda del arnés (`aws.cost.estimate`) sin cambiar el nombre del valor exportado (`export function resumenAlmacenamiento(...)`). Recuerda: el arnés cost solo hace la aritmética de la tabla de precios; la comparación entre clases la hace tu código.",
+      "concepts": [
+        "clases de almacenamiento",
+        "ahorro",
+        "aws.cost.estimate"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html"
+      ],
+      "order": 9
+    },
+    {
+      "language": "typescript",
+      "starterCode": "// Desglosa el costo de transferencia de datos: total, salida a internet, entre zonas y entre Regiones.\nexport interface Precio {\n  item: string;\n  unit: string;\n  pricePerUnitUsd: number;\n  freeTierQuantity?: number;\n}\nexport interface Uso {\n  item: string;\n  quantity: number;\n}\nexport interface DetalleTransferencia {\n  totalUsd: number;\n  salidaInternetUsd: number;\n  entreAzUsd: number;\n  entreRegionesUsd: number;\n}\nexport function costoTransferencia(priceTable: Precio[], usage: Uso[]): DetalleTransferencia {\n  const gb = usage.reduce((s, u) => s + u.quantity, 0);\n  return { totalUsd: gb * 0.09, salidaInternetUsd: 0, entreAzUsd: 0, entreRegionesUsd: 0 };\n}\n",
+      "solution": {
+        "code": "// Desglosa el costo de transferencia de datos: total, salida a internet, entre zonas y entre Regiones.\nexport interface Precio {\n  item: string;\n  unit: string;\n  pricePerUnitUsd: number;\n  freeTierQuantity?: number;\n}\nexport interface Uso {\n  item: string;\n  quantity: number;\n}\nexport interface DetalleTransferencia {\n  totalUsd: number;\n  salidaInternetUsd: number;\n  entreAzUsd: number;\n  entreRegionesUsd: number;\n}\nexport function costoTransferencia(priceTable: Precio[], usage: Uso[]): DetalleTransferencia {\n  const totalUsd = aws.cost.estimate({ priceTable, usage }).totalUsd;\n  const de = (item: string): number =>\n    aws.cost.estimate({ priceTable, usage: usage.filter((u) => u.item === item) }).totalUsd;\n  return {\n    totalUsd,\n    salidaInternetUsd: de(\"salida\"),\n    entreAzUsd: de(\"entreAz\"),\n    entreRegionesUsd: de(\"entreRegiones\"),\n  };\n}\n"
+      },
+      "harness": "aws",
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [
+        {
+          "name": "el total suma las tres partidas con el nivel gratuito aplicado",
+          "isHidden": false,
+          "weight": 3,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"salida\", unit: \"GB\", pricePerUnitUsd: 0.09, freeTierQuantity: 100 },\n  { item: \"entreAz\", unit: \"GB\", pricePerUnitUsd: 0.01 },\n  { item: \"entreRegiones\", unit: \"GB\", pricePerUnitUsd: 0.02 },\n];\nconst res = costoTransferencia(tabla, [\n  { item: \"salida\", quantity: 150 },\n  { item: \"entreAz\", quantity: 1000 },\n  { item: \"entreRegiones\", quantity: 50 },\n]);\nassert.strictEqual(res.totalUsd, 15.5);"
+          }
+        },
+        {
+          "name": "la salida a internet descuenta el nivel gratuito",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"salida\", unit: \"GB\", pricePerUnitUsd: 0.09, freeTierQuantity: 100 },\n  { item: \"entreAz\", unit: \"GB\", pricePerUnitUsd: 0.01 },\n  { item: \"entreRegiones\", unit: \"GB\", pricePerUnitUsd: 0.02 },\n];\nconst res = costoTransferencia(tabla, [\n  { item: \"salida\", quantity: 150 },\n  { item: \"entreAz\", quantity: 1000 },\n  { item: \"entreRegiones\", quantity: 50 },\n]);\nassert.strictEqual(res.salidaInternetUsd, 4.5);"
+          }
+        },
+        {
+          "name": "el tráfico entre zonas de disponibilidad se desglosa por separado",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"salida\", unit: \"GB\", pricePerUnitUsd: 0.09, freeTierQuantity: 100 },\n  { item: \"entreAz\", unit: \"GB\", pricePerUnitUsd: 0.01 },\n  { item: \"entreRegiones\", unit: \"GB\", pricePerUnitUsd: 0.02 },\n];\nconst res = costoTransferencia(tabla, [\n  { item: \"salida\", quantity: 150 },\n  { item: \"entreAz\", quantity: 1000 },\n  { item: \"entreRegiones\", quantity: 50 },\n]);\nassert.strictEqual(res.entreAzUsd, 10);"
+          }
+        },
+        {
+          "name": "el tráfico entre Regiones se desglosa por separado",
+          "isHidden": false,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"salida\", unit: \"GB\", pricePerUnitUsd: 0.09, freeTierQuantity: 100 },\n  { item: \"entreAz\", unit: \"GB\", pricePerUnitUsd: 0.01 },\n  { item: \"entreRegiones\", unit: \"GB\", pricePerUnitUsd: 0.02 },\n];\nconst res = costoTransferencia(tabla, [\n  { item: \"salida\", quantity: 150 },\n  { item: \"entreAz\", quantity: 1000 },\n  { item: \"entreRegiones\", quantity: 50 },\n]);\nassert.strictEqual(res.entreRegionesUsd, 1);"
+          }
+        },
+        {
+          "name": "la salida dentro del nivel gratuito no cuesta",
+          "isHidden": true,
+          "weight": 2,
+          "spec": {
+            "code": "const tabla = [{ item: \"salida\", unit: \"GB\", pricePerUnitUsd: 0.09, freeTierQuantity: 100 }];\nconst res = costoTransferencia(tabla, [{ item: \"salida\", quantity: 100 }]);\nassert.strictEqual(res.salidaInternetUsd, 0);\nassert.strictEqual(res.totalUsd, 0);"
+          }
+        },
+        {
+          "name": "sin uso todas las partidas son cero",
+          "isHidden": true,
+          "weight": 1,
+          "spec": {
+            "code": "const tabla = [\n  { item: \"salida\", unit: \"GB\", pricePerUnitUsd: 0.09, freeTierQuantity: 100 },\n  { item: \"entreAz\", unit: \"GB\", pricePerUnitUsd: 0.01 },\n  { item: \"entreRegiones\", unit: \"GB\", pricePerUnitUsd: 0.02 },\n];\nconst res = costoTransferencia(tabla, []);\nassert.deepStrictEqual(res, { totalUsd: 0, salidaInternetUsd: 0, entreAzUsd: 0, entreRegionesUsd: 0 });"
+          }
+        }
+      ],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "AUTONOMOUS",
+      "difficulty": 3,
+      "estimatedMin": 40,
+      "type": "LAB",
+      "slug": "aws-u6-4-3-lab-autonomo-01",
+      "title": "Costo de transferencia de datos: desglose de salida, entre zonas y entre Regiones",
+      "statement": "La función `costoTransferencia` desglosa el costo de transferencia de datos de una hora de uso a partir de una tabla de precios y devuelve: `totalUsd` (calculado con `aws.cost.estimate`), `salidaInternetUsd` (solo el elemento `salida`, con su nivel gratuito), `entreAzUsd` (solo `entreAz`) y `entreRegionesUsd` (solo `entreRegiones`). Cada partida debe calcularse filtrando el uso de ese elemento y pasándolo al arnés. El código inicial suma todos los GB y aplica un precio fijo, y deja las partidas en cero. Corrígelo sin cambiar el nombre del valor exportado (`export function costoTransferencia(...)`). Recuerda: el arnés cost solo hace la aritmética de la tabla de precios; el desglose por partida lo hace tu código.",
+      "concepts": [
+        "transferencia de datos",
+        "nivel gratuito",
+        "desglose de costo"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/ec2/pricing/on-demand/"
+      ],
+      "order": 10
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Distribuir el contenido con Amazon CloudFront para servir las copias cacheadas desde puntos de presencia y reducir la salida desde el origen",
+            "explanation": "Es la correcta: acerca el contenido al usuario y reduce la transferencia saliente que se cobra desde el origen."
+          },
+          {
+            "id": "b",
+            "text": "Cambiar la clase de almacenamiento de todos los objetos a S3 Standard",
+            "explanation": "Descartada: la clase de almacenamiento reduce el costo de guardar, no el de transferir hacia internet."
+          },
+          {
+            "id": "c",
+            "text": "Replicar el bucket en más Regiones con replicación entre regiones para acercar los datos",
+            "explanation": "Descartada: añade el costo de replicación entre Regiones y no elimina la salida a internet."
+          },
+          {
+            "id": "d",
+            "text": "Servir los objetos directamente desde instancias EC2 con una dirección IP elástica",
+            "explanation": "Descartada: la salida a internet desde EC2 también se cobra y no aprovecha la caché de borde."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-01",
+      "title": "Reducir la salida a internet de un contenido estático con CloudFront",
+      "statement": "Una plataforma sirve a usuarios de todo el mundo archivos estáticos alojados en un bucket de Amazon S3. La factura muestra un costo elevado de transferencia de datos hacia internet, que crece con el tráfico, y la dirección pide reducirlo sin migrar el contenido a otro proveedor ni cambiar la clase de almacenamiento de los objetos. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "CloudFront",
+        "salida a internet",
+        "transferencia de datos"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/ec2/pricing/on-demand/"
+      ],
+      "order": 11
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Añadir un NAT Gateway adicional en cada zona de disponibilidad",
+            "explanation": "Descartada: un NAT añade procesamiento y transferencia por GB en lugar de eliminarlos."
+          },
+          {
+            "id": "b",
+            "text": "Crear un endpoint de puerta de enlace de S3 en la VPC y enrutar hacia él el tráfico a S3",
+            "explanation": "Es la correcta: conecta las subredes privadas con S3 sin salir a internet y sin costo adicional."
+          },
+          {
+            "id": "c",
+            "text": "Enrutar el tráfico a S3 a través de una conexión de peering de VPC",
+            "explanation": "Descartada: el peering conecta VPC entre sí, no las subredes con el servicio S3."
+          },
+          {
+            "id": "d",
+            "text": "Desplegar una instancia NAT dedicada en la subred pública",
+            "explanation": "Descartada: sigue pasando por una instancia que cobra y no es el camino privado hacia S3."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-02",
+      "title": "Eliminar el cargo del NAT para leer S3 desde subredes privadas",
+      "statement": "Unas instancias EC2 en subredes privadas descargan a diario objetos de un bucket de Amazon S3 a través de un gateway NAT. El equipo observa que paga por cada gigabyte que cruza el NAT y por el procesamiento de datos, y quiere eliminar ese costo manteniendo el tráfico dentro de la red de AWS y sin exponer las instancias a internet. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "VPC endpoint",
+        "S3 gateway endpoint",
+        "NAT Gateway"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/ec2/pricing/on-demand/"
+      ],
+      "order": 12
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "S3 Standard para todos los objetos, sin más cambios",
+            "explanation": "Descartada: paga la tarifa estándar por objetos que casi nadie lee."
+          },
+          {
+            "id": "b",
+            "text": "S3 Standard-IA para todos los objetos del bucket",
+            "explanation": "Descartada: cobra tarifa de recuperación por cada lectura y exige un mínimo de 30 días."
+          },
+          {
+            "id": "c",
+            "text": "S3 Intelligent-Tiering para mover los objetos entre capas de acceso de forma automática",
+            "explanation": "Es la correcta: optimiza el costo según el patrón real sin análisis manual ni tarifas de recuperación."
+          },
+          {
+            "id": "d",
+            "text": "S3 One Zone-IA para abaratar el almacenamiento de todos los datos",
+            "explanation": "Descartada: guarda en una sola zona y no ajusta el costo según el patrón de acceso."
+          }
+        ],
+        "correctOptionId": "c"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-03",
+      "title": "Optimizar el costo con patrones de acceso desconocidos",
+      "statement": "Una empresa guarda en S3 millones de objetos cuyo patrón de acceso desconoce y que cambia con el tiempo: algunos se consultan cada día y otros apenas una vez al año. Quiere optimizar el costo de almacenamiento de forma automática, sin análisis manuales, sin tarifas de recuperación y sin que las aplicaciones noten un cambio de latencia en el acceso. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Intelligent-Tiering",
+        "patrón de acceso",
+        "clases de almacenamiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html"
+      ],
+      "order": 13
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Guardar los logs en S3 Standard durante todo su ciclo de vida",
+            "explanation": "Descartada: paga la tarifa estándar por datos que después nadie consulta."
+          },
+          {
+            "id": "b",
+            "text": "Archivar los logs en S3 Glacier Deep Archive desde el primer día",
+            "explanation": "Descartada: Deep Archive exige restaurar antes de leer y su recuperación tarda horas."
+          },
+          {
+            "id": "c",
+            "text": "Eliminar manualmente los logs cuando el equipo tenga tiempo",
+            "explanation": "Descartada: no garantiza la retención exigida ni el ahorro a escala."
+          },
+          {
+            "id": "d",
+            "text": "Crear reglas de ciclo de vida que transicionen a Standard-IA y luego a Glacier Flexible Retrieval, y expiren al final",
+            "explanation": "Es la correcta: automatiza el descenso por niveles y la eliminación según la política."
+          }
+        ],
+        "correctOptionId": "d"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-04",
+      "title": "Automatizar el descenso por niveles y el vencimiento de logs",
+      "statement": "Un sistema guarda logs de auditoría que durante los primeros treinta días se consultan a diario, después se leen con poca frecuencia durante noventa días y, transcurrido un año, deben archivarse para cumplir la normativa y más tarde eliminarse. El equipo quiere aplicar esta política sin intervención manual y pagando lo mínimo por almacenamiento. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "ciclo de vida",
+        "transición",
+        "vencimiento"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/object-lifecycle-mgmt.html"
+      ],
+      "order": 14
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Ejecutar el lote en instancias Spot, porque la carga es flexible, reanudable y tolerante a interrupciones",
+            "explanation": "Es la correcta: Spot aprovecha la capacidad sobrante con descuento para una carga que puede interrumpirse."
+          },
+          {
+            "id": "b",
+            "text": "Ejecutar el lote solo en instancias bajo demanda para no perder trabajo",
+            "explanation": "Descartada: no necesita la garantía bajo demanda y renuncia al descuento de Spot."
+          },
+          {
+            "id": "c",
+            "text": "Reservar instancias estándar a tres años para este lote puntual",
+            "explanation": "Descartada: un compromiso largo no encaja con una carga discontinua y sin patrón estable."
+          },
+          {
+            "id": "d",
+            "text": "Ejecutar el lote en Spot pero ignorar el aviso de interrupción de dos minutos",
+            "explanation": "Descartada: el aviso es justo lo que permite reaccionar antes de que EC2 reclame la capacidad."
+          }
+        ],
+        "correctOptionId": "a"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-05",
+      "title": "Cuándo es seguro usar Spot",
+      "statement": "Una empresa ejecuta un lote de análisis que puede detenerse y reanudarse sin perder trabajo, reparte las tareas entre muchos nodos sin estado y no tiene un acuerdo de nivel de servicio que exija terminarlo en un plazo fijo. Quiere recortar el costo de cómputo y está dispuesta a que Amazon EC2 reclame capacidad con poco aviso. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "Spot",
+        "tolerancia a interrupciones",
+        "carga reanudable"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AWSEC2/latest/UserGuide/using-spot-instances.html"
+      ],
+      "order": 15
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "single",
+        "options": [
+          {
+            "id": "a",
+            "text": "Convertir toda la flota a instancias reservadas estándar",
+            "explanation": "Descartada: fija un tipo concreto y no aprovecha la capacidad sobrante ni el descuento de Spot."
+          },
+          {
+            "id": "b",
+            "text": "Crear un grupo de Auto Scaling con instancias mixtas que combine una base bajo demanda con elasticidad en Spot",
+            "explanation": "Es la correcta: garantiza la capacidad base y reparte el resto en Spot diversificando tipos y zonas."
+          },
+          {
+            "id": "c",
+            "text": "Aprovisionar solo Spot con un único tipo de instancia y una sola zona",
+            "explanation": "Descartada: concentra el riesgo en un solo grupo de capacidad y dispara la probabilidad de interrupción."
+          },
+          {
+            "id": "d",
+            "text": "Mantener toda la flota bajo demanda sin ningún compromiso",
+            "explanation": "Descartada: no reduce el costo, que es justo lo que pide la dirección."
+          }
+        ],
+        "correctOptionId": "b"
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-06",
+      "title": "Combinar bajo demanda y Spot en un grupo de instancias mixtas",
+      "statement": "Un servicio web sin estado escala en función del tráfico y debe mantener una capacidad base siempre disponible, pero puede absorber interrupciones puntuales en una parte de sus nodos sin afectar a los usuarios. La dirección quiere el MÁXIMO ahorro en cómputo combinando capacidad garantizada con capacidad sobrante y diversificando los tipos de instancia para reducir el riesgo. ¿Qué es lo MÁS adecuado?",
+      "concepts": [
+        "grupo de instancias mixtas",
+        "Auto Scaling",
+        "Spot"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/autoscaling/ec2/userguide/asg-purchase-options.html"
+      ],
+      "order": 16
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "options": [
+          {
+            "id": "a",
+            "text": "La transferencia de datos entre zonas de disponibilidad de la misma Región se cobra por GB en cada dirección",
+            "explanation": "Cumple: cruzar de una zona a otra se cobra por GB en cada dirección."
+          },
+          {
+            "id": "b",
+            "text": "La transferencia de datos hacia internet es siempre gratuita y sin límite",
+            "explanation": "No cumple: hay 100 GB mensuales gratuitos y a partir de ahí se cobra por GB."
+          },
+          {
+            "id": "c",
+            "text": "La transferencia entre instancias de la misma zona con direcciones privadas se cobra por GB",
+            "explanation": "No cumple: mover datos dentro de la misma zona con direcciones privadas no se cobra."
+          },
+          {
+            "id": "d",
+            "text": "AWS regala 100 GB mensuales de transferencia saliente a internet, agregados entre servicios y Regiones",
+            "explanation": "Cumple: es el nivel gratuito de salida a internet documentado en precios."
+          },
+          {
+            "id": "e",
+            "text": "La transferencia de datos entre Regiones de AWS es siempre gratuita",
+            "explanation": "No cumple: la transferencia entre Regiones se cobra por GB."
+          }
+        ],
+        "selectCount": 2,
+        "correctOptionIds": [
+          "a",
+          "d"
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-07",
+      "title": "Dos hechos sobre la transferencia de datos",
+      "statement": "Un comité de arquitectura revisa cómo se cobra la transferencia de datos en AWS antes de aprobar una nueva topología de red, y exige que cada afirmación se pueda citar de la documentación oficial de precios. Compara la salida a internet, el tráfico entre zonas y el tráfico entre Regiones. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "transferencia de datos",
+        "salida a internet",
+        "entre AZ y entre Regiones"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/ec2/pricing/on-demand/"
+      ],
+      "order": 17
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": {
+        "kind": "multiple",
+        "options": [
+          {
+            "id": "a",
+            "text": "El precio de una instancia Spot es estático e igual al bajo demanda",
+            "explanation": "No cumple: el precio de Spot fluctúa con la oferta y la demanda a largo plazo."
+          },
+          {
+            "id": "b",
+            "text": "Amazon EC2 avisa con dos minutos de antelación antes de interrumpir una instancia Spot",
+            "explanation": "Cumple: el aviso de interrupción da una advertencia de dos minutos."
+          },
+          {
+            "id": "c",
+            "text": "Las instancias Spot son la opción ideal para una base de datos primaria que no tolera interrupciones",
+            "explanation": "No cumple: Spot encaja en cargas flexibles y tolerantes a errores, no en una primaria sin interrupción."
+          },
+          {
+            "id": "d",
+            "text": "Los Savings Plans cubren el consumo de las instancias Spot",
+            "explanation": "No cumple: los Savings Plans no cubren Spot y el consumo Spot no cuenta para el compromiso."
+          },
+          {
+            "id": "e",
+            "text": "Una instancia Spot usa capacidad sobrante de EC2 con un precio inferior al bajo demanda",
+            "explanation": "Cumple: es la definición documentada de las instancias de Spot."
+          }
+        ],
+        "selectCount": 2,
+        "correctOptionIds": [
+          "b",
+          "e"
+        ]
+      },
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": {
+        "certification": "SAP-C03",
+        "domain": 3,
+        "task": "3.3",
+        "pool": "unit"
+      },
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 3,
+      "type": "QUIZ",
+      "slug": "aws-u6-4-3-quiz-08",
+      "title": "Dos hechos sobre las instancias de Spot",
+      "statement": "Un comité de arquitectura evalúa el uso de instancias de Spot de Amazon EC2 para reducir el costo de cómputo y quiere dejar por escrito, con cita de la documentación oficial, cómo funcionan y cuándo convienen. Compara el precio, el aviso de interrupción y la relación con los Savings Plans. Selecciona DOS afirmaciones correctas.",
+      "concepts": [
+        "Spot",
+        "interrupción",
+        "Savings Plans"
+      ],
+      "sources": [
+        "https://docs.aws.amazon.com/es_es/AWSEC2/latest/UserGuide/using-spot-instances.html"
+      ],
+      "order": 18
+    },
+    {
+      "language": null,
+      "starterCode": null,
+      "solution": null,
+      "harness": null,
+      "quiz": null,
+      "flashcard": null,
+      "memory": null,
+      "audit": null,
+      "cloudLab": null,
+      "maxAttempts": null,
+      "isPublished": false,
+      "hints": [],
+      "tests": [],
+      "exam": null,
+      "competencies": [
+        "AWS-C12"
+      ],
+      "ladder": "SEMI",
+      "difficulty": 2,
+      "estimatedMin": 8,
+      "type": "REFLECT",
+      "slug": "aws-u6-4-3-reflexion-01",
+      "title": "Reflexión (ADR): ahorro frente a disponibilidad y tiempo de recuperación",
+      "statement": "Elige un sistema con datos y cómputo (una plataforma de informes, un pipeline de análisis, un servicio de descargas) y escribe un registro de decisión de arquitectura (ADR) breve, en 6 a 8 líneas. El conflicto de requisitos es doble: bajar el costo con Spot y con clases frías de S3, frente a la disponibilidad y el tiempo de recuperación que exigen los usuarios.\n\n1) Contexto y decisión: qué carga tienes, qué parte es tolerante a interrupciones y qué palancas eliges (Spot en un grupo de instancias mixtas, clases de S3, Intelligent-Tiering, reglas de ciclo de vida, VPC endpoints o CloudFront).\n\n2) Alternativa descartada: otra opción que parecía válida (por ejemplo, Glacier Deep Archive para datos que se leen en milisegundos, o toda la flota en Spot para una carga con nivel de servicio) y la restricción del enunciado que incumplía.\n\n3) Compensación explícita: qué cedes a cambio de qué (por ejemplo, aceptas restaurar los históricos antes de leerlos y soportar el aviso de dos minutos de Spot a cambio de eliminar la salida a internet y el costo de cómputo).\n\n4) Consecuencias y riesgo: qué deberá vigilar tu equipo (el retraso de restauración, la frecuencia de interrupciones, el mínimo de duración de las clases) y qué métrica o prueba te avisaría de que la decisión deja de ser válida.\n\n5) Evidencia: qué página oficial usarías para comprobar los límites citados.\n\nNo hay una única respuesta correcta: cuenta que el ADR nombre las dos fuerzas en conflicto, la compensación aceptada y el dato que decide. Escríbelo con tus palabras.",
+      "concepts": [
+        "ADR",
+        "ahorro frente a disponibilidad",
+        "tiempo de recuperación"
+      ],
+      "sources": [
+        "https://aws.amazon.com/es/ec2/pricing/on-demand/",
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/storage-class-intro.html",
+        "https://docs.aws.amazon.com/es_es/AmazonS3/latest/userguide/object-lifecycle-mgmt.html",
+        "https://docs.aws.amazon.com/es_es/AWSEC2/latest/UserGuide/using-spot-instances.html",
+        "https://docs.aws.amazon.com/es_es/autoscaling/ec2/userguide/asg-purchase-options.html",
+        "https://docs.aws.amazon.com/aws-certification/latest/solutions-architect-professional-03/solutions-architect-professional-03-domain3.html"
+      ],
+      "order": 19
+    }
+  ]
+}
